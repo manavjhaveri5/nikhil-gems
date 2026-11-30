@@ -12325,6 +12325,8 @@ const INTERNAL_NOTE_PATTERNS=[
   /^from\s+shipping\s+bill\b/i,
   /^buyer\s*\(from\s+sb\)\s*:/i,
   /^created\s+from\s+listing\s+manager\b/i,
+  // Dated bookkeeping notes ("28 Nov 2026: ...", "Added 28 Nov 2026 (Sir confirmed): ...") are for the books, not the buyer.
+  /^(added\s+|amended\s+)?\d{1,2}\s+[a-z]{3}\w*\s+20\d\d\b[^:]{0,40}:/i,
 ];
 const cleanInvoiceNotes=notes=>String(notes||"")
   .split(/\s*·\s*|\n+/)
