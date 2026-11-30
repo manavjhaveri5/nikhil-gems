@@ -15410,6 +15410,20 @@ function buildInvBodyHTML(inv,buyers,company="ng"){
       <td style="border:1px solid #ccc;padding:4px 6px;text-align:right;font-weight:600">${(+item.amt).toFixed(2)}</td>
     </tr>`;
   }).join("");
+  // Atyahara invoices end the items table with the quantity totals, one per unit (Sir, 30 Nov 2026).
+  const isAtyInv=company==="at"||/^AT(Y)?-/i.test(String(inv.invNo||""));
+  const qtyByUnit=[];
+  for(const it of inv.items||[]){
+    const n=Number(String(it.qty??"").replace(/,/g,""));if(!Number.isFinite(n)||!n)continue;
+    const u=String(it.unit||"pcs").trim().toLowerCase().replace(/\.$/,"");
+    const unit=["pc","pcs","piece","pieces","nos","no",""].includes(u)?"pcs":["kg","kgs","kilo"].includes(u)?"kg":["g","gm","gms","gram","grams"].includes(u)?"gm":["ct","cts","carat","carats"].includes(u)?"ct":u;
+    const hit=qtyByUnit.find(x=>x.unit===unit);if(hit)hit.qty+=n;else qtyByUnit.push({unit,qty:n});
+  }
+  const qtyTotalRow=isAtyInv&&qtyByUnit.length?`<tfoot><tr style="background:#f7f7f7;font-weight:700">
+    <td colspan="3" style="border:1px solid #ccc;padding:4px 6px;text-align:right">Total quantity</td>
+    <td style="border:1px solid #ccc;padding:4px 6px;text-align:right;white-space:nowrap">${qtyByUnit.map(x=>`${formatInvQty(String(+x.qty.toFixed(3)))} <small>${x.unit}</small>`).join("<br/>")}</td>
+    <td colspan="${gstMode==="cgst_sgst"?6:4}" style="border:1px solid #ccc;padding:4px 6px"></td>
+  </tr></tfoot>`:"";
   // The whole header block lives in the outer table's <thead> so the browser
   // repeats it at the top of every printed page when the invoice overflows.
   return `
@@ -15452,7 +15466,7 @@ ${invCancelled(inv)?`<div style="margin-top:5px;border:2px solid #B3261E;color:#
       <th style="border:1px solid #ccc;padding:4px 6px">Amount (${inv.currency})</th>
     </tr>
   </thead>
-  <tbody>${rows}</tbody>
+  <tbody>${rows}</tbody>${qtyTotalRow}
 </table>
 ${gstMode!=="none"&&totalTax>0?`<table style="width:100%;margin-bottom:3px;font-size:11px;"><tr><td style="text-align:right;padding:1px 8px">Subtotal</td><td style="text-align:right;padding:1px 0;width:120px">${inv.currency} ${subTotal.toFixed(2)}</td></tr>${gstMode==="cgst_sgst"?`<tr><td style="text-align:right;padding:1px 8px">CGST</td><td style="text-align:right;padding:1px 0">${inv.currency} ${(totalTax/2).toFixed(2)}</td></tr><tr><td style="text-align:right;padding:1px 8px">SGST</td><td style="text-align:right;padding:1px 0">${inv.currency} ${(totalTax/2).toFixed(2)}</td></tr>`:`<tr><td style="text-align:right;padding:1px 8px">IGST</td><td style="text-align:right;padding:1px 0">${inv.currency} ${totalTax.toFixed(2)}</td></tr>`}</table>`:""}
 <table style="width:100%;margin-bottom:7px;">
