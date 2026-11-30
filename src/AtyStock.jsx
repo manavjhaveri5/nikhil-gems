@@ -5,6 +5,19 @@ import { loadK, loadKFresh, saveK, upsertVersionedItemK, uid, today, mob, inr, f
 import { C, FI } from "./ui.jsx";
 import { AT_ACC_STOCK_KEY, DEFAULT_ATY_CATEGORIES, UNCATEGORISED, catId, normUnit, makeCategorizer } from "./atyStock.js";
 import { rebuildAtyStockNow, requestAtyStockRebuild } from "./atyStockSync.js";
+import { buildAtyStockRegister, registerWorkbook } from "./atyStockRegister.js";
+
+// Financial year that today falls in: 1 Apr to 31 Mar.
+const fyStart = (d = today()) => { const [y, m] = d.split("-").map(Number); return `${m >= 4 ? y : y - 1}-04-01`; };
+
+/* The day-wise stock register for the CA, as an Excel file (template layout). */
+async function downloadAtyRegister({ book, from, to }) {
+  const XLSX = await import("xlsx");
+  const invoices = (await loadKFresh("at-invoices-v1").catch(() => [])) || [];
+  const R = buildAtyStockRegister({ book, invoices, from, to });
+  XLSX.writeFile(registerWorkbook(XLSX, R), `Atyahara day-wise stock register ${from} to ${to}.xlsx`);
+  return R.rows.length;
+}
 
 const AT_INVOICES_KEY = "at-invoices-v1";
 const n = v => (+v || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 });
@@ -149,6 +162,10 @@ export default function AtyStockView({ showToast, onOpenInvoice }) {
           Atyahara's stock in pieces, by customs category, since 1 Apr 2026. <b>Bills from Nikhil Gems add</b>, <b>every Atyahara sales invoice takes away</b>, and adjustments correct a count. It rebuilds itself whenever an invoice changes. This is the ERP's own record, not for the CA.
         </div>
         <div style={{ display: "flex", gap: 8 }}>
+          <button style={ghost} disabled={busy || !book} onClick={async () => {
+            try { const from = fyStart(), to = today(); const n = await downloadAtyRegister({ book, from, to }); showToast?.(`Stock register downloaded: ${n} rows, ${fmtDate(from)} to ${fmtDate(to)}`); }
+            catch (e) { showToast?.("Couldn't make the register: " + (e.message || e)); }
+          }}>⬇ Day-wise register</button>
           <button style={ghost} onClick={() => setAdj({ desc: customs[0]?.desc || "", unit: "pcs", qty: "", note: "", date: today() })}>+ Adjustment</button>
           <button style={btn(C.ink, busy)} disabled={busy} onClick={refresh}>{busy ? "Rebuilding…" : "Rebuild"}</button>
         </div>
