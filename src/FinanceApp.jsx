@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, createContext, useContext, Fragment } from
 import { isRemittanceAdvice, parseRemittanceAdvice, linesFromTextItems } from "./remittanceAdvice.js";
 import { runningBalances, statementMonthEnds } from "./monthClose.js";
 import { applyStatementImport, locateStatementRows } from "./statementImport.js";
+import { isDematStatement, parseDematStatement, applyDematStatement } from "./dematStatement.js";
 import { supabase } from "./supabase.js";
 import { loadK, loadKFresh, saveK, onCacheRefresh } from "./utils.js";
 import ClassifyTransactionModal from "./ClassifyTransaction.jsx";
@@ -99,6 +100,7 @@ const ASSET_TYPES = [
   { id: "fixed_deposit", label: "FD", tone: C.blue, bg: C.blueBg },
   { id: "ppf", label: "PPF", tone: C.amber, bg: C.amberBg },
   { id: "epf_nps", label: "EPF / NPS", tone: C.purple, bg: C.purpleBg },
+  { id: "demat", label: "Demat", tone: C.ink, bg: C.card },
   { id: "stocks", label: "Stocks", tone: C.ink, bg: C.card },
   { id: "gold", label: "Gold", tone: C.gold, bg: C.goldLight },
   { id: "real_estate", label: "Real Estate", tone: C.red, bg: C.redBg },
@@ -119,7 +121,7 @@ function applyDelta(bals, id, delta, liabIds) {
   bals[id] = (bals[id] || 0) + (liabIds.has(id) ? -delta : delta);
 }
 
-function computeBalances(accounts, transactions) {
+export function computeBalances(accounts, transactions) {
   const bals = {};
   const liabIds = new Set(accounts.filter(isLiabilityAcc).map(a => a.id));
   accounts.forEach(a => { bals[a.id] = +(a.openingBal || 0); });
@@ -353,7 +355,7 @@ function FShell({ title, view, setView, onHome, masked, toggleMask, company, set
   const VIEWS = [
     { id: "dashboard", label: mob ? "📊" : "Dashboard", title: "Dashboard" },
     { id: "flow",      label: mob ? "💸" : "Money Flow", title: "Money Flow" },
-    { id: "assets",    label: mob ? "🧾" : "Assets",    title: "Personal Assets" },
+    { id: "assets",    label: mob ? "🧾" : "Investments", title: "Investments" },
     { id: "ledger",    label: mob ? "📋" : "Ledger",    title: "Ledger" },
     { id: "classify",  label: mob ? "🏷" : "Classify",  title: "Classify Expenses" },
     { id: "add",       label: mob ? "+" : "+ Entry",    title: "New Entry" },
@@ -983,22 +985,168 @@ function Dashboard({ accounts, transactions, rates, invoices, purchases, balance
   );
 }
 
-// ─── Personal Assets ─────────────────────────────────────────────────────────
-function AssetDashboard({ assets, rates, onSave, onDelete }) {
+// ─── Investments: money position + holdings ──────────────────────────────────
+// The next date a card's bill falls due (its billingDueDay), from today.
+function nextDueDate(day) {
+  if (!day) return "";
+  const t = new Date(today() + "T12:00:00Z");
+  let d = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), day, 12));
+  if (d < t) d = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, day, 12));
+  return d.toISOString().slice(0, 10);
+}
+const daysUntil = d => Math.round((Date.parse(d + "T12:00:00Z") - Date.parse(today() + "T12:00:00Z")) / 864e5);
+
+/* What the business has, owes and pays for it, from the ledger as it stands.
+   The manager's notes are arithmetic on these figures and the holdings: they
+   never move money, and they don't say what to buy or sell. */
+export function moneyPosition({ accounts = [], balances = {}, rates, assets = [] }) {
+  const act = accounts.filter(a => a.active !== false);
+  const cash = act.filter(a => a.type === "bank" || a.type === "cash")
+    .map(a => ({ id: a.id, name: a.name, cur: a.currency || "INR", bal: balances[a.id] || 0, inr: toINR(balances[a.id] || 0, a.currency || "INR", rates) }))
+    .filter(a => Math.abs(a.bal) >= 1).sort((a, b) => b.inr - a.inr);
+  const ods = act.filter(a => a.type === "od").map(a => {
+    const drawn = Math.max(0, balances[a.id] || 0), rate = odRate(a);
+    return { id: a.id, name: a.name, drawn, rate, limit: +a.odLimit || 0, linked: a.odLinkedAccountId, monthly: rate ? drawn * rate / 100 / 12 : null };
+  }).filter(o => o.drawn >= 1 || o.limit);
+  const cards = act.filter(a => a.type === "credit_card").map(a => {
+    const due = nextDueDate(+a.billingDueDay || 0);
+    return { id: a.id, name: a.name, owed: Math.max(0, balances[a.id] || 0), limit: +a.creditLimit || 0, due, days: due ? daysUntil(due) : null };
+  }).filter(c => c.owed >= 1).sort((a, b) => (a.days ?? 99) - (b.days ?? 99));
+  const cashINR = cash.reduce((s, a) => s + a.inr, 0);
+  const odINR = ods.reduce((s, o) => s + o.drawn, 0);
+  const cardINR = cards.reduce((s, c) => s + c.owed, 0);
+  const odMonthly = ods.reduce((s, o) => s + (o.monthly || 0), 0);
+
+  const notes = [];
+  // A current or EEFC account can't go below zero: the ledger is missing entries.
+  for (const a of cash.filter(a => a.bal < -1 && accounts.find(x => x.id === a.id)?.type === "bank")) notes.push({ tone: "red", title: `${a.name} shows ${a.cur === "INR" ? "-" + inrFmt(-a.bal) : fmtAmt(a.bal, a.cur)} in the ledger`, body: "A bank account can't be below zero, so entries are missing. Import its latest statement in Reconcile before relying on the cash figures here." });
+  // Cash sitting in the OD's own current account while the OD is drawn.
+  for (const o of ods.filter(o => o.drawn >= 1 && o.rate)) {
+    const cur = cash.find(c => c.id === o.linked);
+    const dueSoon = cards.filter(c => c.days != null && c.days <= 15).reduce((s, c) => s + c.owed, 0);
+    const spare = Math.min(o.drawn, (cur?.inr || 0) - dueSoon);
+    if (cur && spare >= 25000) notes.push({ tone: "amber", title: `${inrFmt(cur.inr)} in ${cur.name} while ${inrFmt(o.drawn)} is drawn on ${o.name} at ${o.rate}%`,
+      body: `After the card bills due in the next 15 days (${inrFmt(dueSoon)}), ${inrFmt(spare)} of it is spare. Paying that much into the OD would cut interest by about ${inrFmt(spare * o.rate / 100 / 12)} a month. Drawing it again costs nothing.` });
+  }
+  const unrated = ods.filter(o => o.drawn >= 1 && !o.rate);
+  if (unrated.length) notes.push({ tone: "amber", title: `${unrated.map(o => o.name).join(", ")}: drawn with no rate set`, body: "Set the FD rate and spread in Finance → Accounts so its interest cost shows here." });
+  for (const c of cards.filter(c => c.days != null && c.days <= 10)) notes.push({ tone: c.days <= 3 ? "red" : "amber", title: `${c.name}: ${inrFmt(c.owed)} outstanding, bill due ${fmtDate(c.due)} (${c.days}d)`, body: "Outstanding per the ledger, which can include spends after the statement date. Pay the statement's total due to avoid interest." });
+  for (const a of assets.filter(a => a.type === "demat")) {
+    if (a.dpBill?.side === "Dr" && a.dpBill.balance > 0) notes.push({ tone: a.dpBill.dueDate && daysUntil(a.dpBill.dueDate) < 0 ? "red" : "amber", title: `${a.name}: ${inrFmt(a.dpBill.balance)} owed to the DP${a.dpBill.dueDate ? `, due ${fmtDate(a.dpBill.dueDate)}` : ""}`, body: "Depository charges. The DP may charge 18% a year on unpaid dues." });
+    const age = a.valuedAt ? -daysUntil(a.valuedAt) : null;
+    if (age != null && age > 40) notes.push({ tone: "amber", title: `${a.name}: valued ${age} days ago`, body: "Upload the latest holding statement so the value is current." });
+    const top = [...(a.holdings || [])].sort((x, y) => y.value - x.value)[0];
+    if (top && a.currentValue && top.value / a.currentValue >= 0.4) notes.push({ tone: "blue", title: `${top.name} is ${Math.round(top.value / a.currentValue * 100)}% of ${a.name}`, body: `${inrFmt(top.value)} of ${inrFmt(a.currentValue)} on ${fmtDate(a.valuedAt)}. A fact for the review, not a recommendation.` });
+  }
+  for (const a of assets.filter(a => a.maturityDate && a.active !== false)) {
+    const d = daysUntil(a.maturityDate);
+    if (d >= 0 && d <= 30) notes.push({ tone: "amber", title: `${a.name} matures ${fmtDate(a.maturityDate)} (${d}d)`, body: "Decide whether it renews before the bank auto-renews it." });
+  }
+  return { cash, ods, cards, cashINR, odINR, cardINR, odMonthly, net: cashINR - odINR - cardINR, notes };
+}
+
+function MoneyPosition({ pos, m }) {
+  const tone = t => ({ red: [C.red, C.redBg], amber: [C.amber, C.amberBg], blue: [C.blue, C.blueBg] }[t] || [C.inkMid, C.card]);
+  const box = { background: C.surface, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: "16px 18px" };
+  const Line = ({ l, sub, v, c }) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "7px 0", borderBottom: `1px solid ${C.border}`, fontSize: 12 }}>
+      <div style={{ minWidth: 0 }}><div style={{ color: C.ink, fontWeight: 600 }}>{l}</div>{sub && <div style={{ fontSize: 10, color: C.inkFaint }}>{sub}</div>}</div>
+      <div style={{ fontWeight: 700, color: c || C.ink, whiteSpace: "nowrap" }}>{v}</div>
+    </div>
+  );
+  return (
+    <div style={{ marginBottom: 18 }}>
+      <div style={{ display: "grid", gridTemplateColumns: mob ? "1fr 1fr" : "repeat(4,1fr)", gap: 10, marginBottom: 12 }}>
+        {[["Cash & bank", pos.cashINR, C.green, C.greenBg, `${pos.cash.length} accounts`], ["Overdraft drawn", pos.odINR, C.red, C.redBg, pos.odMonthly ? `≈ ${inrFmt(pos.odMonthly)} interest / month` : "No rate set"], ["Cards outstanding", pos.cardINR, C.amber, C.amberBg, `${pos.cards.length} cards`], ["Net cash", pos.net, pos.net >= 0 ? C.ink : C.red, C.card, "Cash less OD and cards"]].map(([l, v, c, bg, sub]) => (
+          <div key={l} style={{ background: bg, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: "13px 15px" }}>
+            <div style={{ fontSize: 9, fontWeight: 800, color: c, textTransform: "uppercase", letterSpacing: .8, marginBottom: 6 }}>{l}</div>
+            <div style={{ fontFamily: "'Cormorant Garamond',Georgia,serif", fontSize: mob ? 20 : 25, fontWeight: 650, color: c, lineHeight: 1 }}>{m(`${v < 0 ? "-" : ""}${inrFmt(v)}`)}</div>
+            <div style={{ fontSize: 10, color: C.inkFaint, marginTop: 5 }}>{sub}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: mob ? "1fr" : "1fr 1fr 1.2fr", gap: 12 }}>
+        <div style={box}>
+          <FTag c={C.green}>Cash & bank</FTag>
+          {pos.cash.map(a => <Line key={a.id} l={a.name} sub={a.cur !== "INR" ? fmtAmt(a.bal, a.cur) : null} v={m(`${a.inr < 0 ? "-" : ""}${inrFmt(a.inr)}`)} c={a.inr < 0 ? C.red : null} />)}
+        </div>
+        <div style={box}>
+          <FTag c={C.red}>Overdrafts & cards</FTag>
+          {pos.ods.map(o => <Line key={o.id} l={o.name} sub={[o.rate ? `${o.rate}%` : "rate not set", o.limit ? `limit ${inrFmt(o.limit)}` : null, o.monthly ? `≈ ${inrFmt(o.monthly)}/mo` : null].filter(Boolean).join(" · ")} v={m(inrFmt(o.drawn))} c={o.drawn ? C.red : C.inkFaint} />)}
+          {pos.cards.map(c => <Line key={c.id} l={c.name} sub={c.due ? `bill due ${fmtDate(c.due)} · ${c.days}d` : "no due day set"} v={m(inrFmt(c.owed))} c={C.amber} />)}
+          {!pos.ods.length && !pos.cards.length && <div style={{ fontSize: 12, color: C.inkFaint, padding: "10px 0" }}>Nothing owed.</div>}
+        </div>
+        <div style={box}>
+          <FTag c={C.gold}>Manager's notes</FTag>
+          {pos.notes.length ? pos.notes.map((n, i) => {
+            const [c, bg] = tone(n.tone);
+            return <div key={i} style={{ background: bg, borderLeft: `3px solid ${c}`, borderRadius: 6, padding: "8px 10px", marginBottom: 8 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: c }}>{m(n.title)}</div>
+              <div style={{ fontSize: 11, color: C.inkMid, marginTop: 3, lineHeight: 1.45 }}>{n.body}</div>
+            </div>;
+          }) : <div style={{ fontSize: 12, color: C.inkFaint, padding: "10px 0" }}>Nothing needs attention.</div>}
+          <div style={{ fontSize: 10, color: C.inkFaint, marginTop: 6 }}>Figures from the ledger and the latest statements. The notes never move money or say what to buy or sell.</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Reads a demat holding statement PDF in the browser and returns its text.
+async function pdfText(file) {
+  const pdfjsLib = await import("pdfjs-dist");
+  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+  const data = new Uint8Array(await file.arrayBuffer());
+  let pdf;
+  try { pdf = await pdfjsLib.getDocument({ data: data.slice() }).promise; }
+  catch (e) {
+    if (e?.name !== "PasswordException") throw e;
+    const pw = window.prompt(`${file.name} is password-protected. Type its password to read it (it isn't saved):`);
+    if (!pw) throw new Error("No password given.");
+    pdf = await pdfjsLib.getDocument({ data: data.slice(), password: pw }).promise;
+  }
+  let text = "";
+  for (let p = 1; p <= pdf.numPages; p++) text += linesFromTextItems((await (await pdf.getPage(p)).getTextContent()).items) + "\n";
+  return text;
+}
+
+export function AssetDashboard({ assets, rates, onSave, onDelete, onSaveAll, company, accounts = [], balances = {} }) {
   const masked = useMasked();
   const m = makeMask(masked);
   const [form, setForm] = useState(null);
   const [typeFilter, setTypeFilter] = useState("all");
   const [ownerFilter, setOwnerFilter] = useState("all");
   const [sortBy, setSortBy] = useState("value");
+  const [open, setOpen] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef(null);
   const FI = { width: "100%", border: `1.5px solid ${C.border}`, borderRadius: 7, padding: "9px 11px", fontSize: 13, background: C.surface, color: C.ink };
+  const pos = company === "ng" ? moneyPosition({ accounts, balances, rates, assets }) : null;
+  const importDemat = async file => {
+    if (!file) return;
+    setImporting(true);
+    try {
+      const text = await pdfText(file);
+      if (!isDematStatement(text)) throw new Error("This isn't a demat holding statement.");
+      const st = parseDematStatement(text);
+      const old = assets.find(a => a.type === "demat" && String(a.folio) === st.boId);
+      const ok = window.confirm(`${st.dp} · BO ${st.boId}\n${st.holder}${st.joint ? ` (joint: ${st.joint})` : ""}\n\n${st.holdings.length} holdings worth ${inrFmt(st.total)} on ${fmtDate(st.valuedAt)}` +
+        (old ? `\nLast statement: ${inrFmt(old.currentValue)} on ${fmtDate(old.valuedAt)}` : "\nNew demat account") +
+        (st.dpBill?.balance ? `\nDP bill: ${inrFmt(st.dpBill.balance)} ${st.dpBill.side}` : "") + "\n\nSave it?");
+      if (ok) await onSaveAll(applyDematStatement(assets, st, { uid, fileName: file.name }), `${st.holdings.length} holdings saved`);
+    } catch (e) { window.alert(e.message || String(e)); }
+    setImporting(false);
+    if (fileRef.current) fileRef.current.value = "";
+  };
 
   const typeMeta = id => ASSET_TYPES.find(t => t.id === id) || ASSET_TYPES[ASSET_TYPES.length - 1];
   const valueOf = a => toINR(+a.currentValue || +a.investedAmount || 0, a.currency || "INR", rates);
   const investedOf = a => toINR(+a.investedAmount || 0, a.currency || "INR", rates);
   const totalValue = assets.reduce((s, a) => s + valueOf(a), 0);
-  const totalInvested = assets.reduce((s, a) => s + investedOf(a), 0);
-  const gain = totalValue - totalInvested;
+  // Gain only counts holdings whose cost is known; a demat statement has none.
+  const costed = assets.filter(a => +a.investedAmount > 0);
+  const totalInvested = costed.reduce((s, a) => s + investedOf(a), 0);
+  const gain = costed.reduce((s, a) => s + valueOf(a), 0) - totalInvested;
   const monthlySip = assets.filter(a => a.active !== false).reduce((s, a) => s + toINR(+a.sipAmount || 0, a.currency || "INR", rates), 0);
   const owners = [...new Set(assets.map(a => a.owner).filter(Boolean))].sort();
   const allocation = ASSET_TYPES.map(t => {
@@ -1051,16 +1199,21 @@ function AssetDashboard({ assets, rates, onSave, onDelete }) {
     <div>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16, flexWrap: "wrap" }}>
         <div style={{ flex: 1, minWidth: 240 }}>
-          <div style={{ fontFamily: "'Cormorant Garamond',Georgia,serif", fontSize: 26, fontWeight: 650 }}>Personal Assets</div>
-          <div style={{ fontSize: 12, color: C.inkFaint, marginTop: 2 }}>MFs, SIPs, FDs, PPFs, stocks, gold, property and long-term personal holdings.</div>
+          <div style={{ fontFamily: "'Cormorant Garamond',Georgia,serif", fontSize: 26, fontWeight: 650 }}>Investments</div>
+          <div style={{ fontSize: 12, color: C.inkFaint, marginTop: 2 }}>{pos ? "The business's cash, overdrafts and card dues, then the family's holdings: demat, MFs, FDs, gold, property." : "Demat, MFs, SIPs, FDs, PPFs, gold, property and long-term personal holdings."}</div>
         </div>
+        <input ref={fileRef} type="file" accept="application/pdf" style={{ display: "none" }} onChange={e => importDemat(e.target.files?.[0])} />
+        <button className="fbs" disabled={importing} onClick={() => fileRef.current?.click()}>{importing ? "Reading…" : "Upload demat statement"}</button>
         <button className="fbp" onClick={() => setForm(blank())}>+ Add Asset</button>
       </div>
 
+      {pos && <MoneyPosition pos={pos} m={m} />}
+      {pos && <div style={{ fontFamily: "'Cormorant Garamond',Georgia,serif", fontSize: 21, fontWeight: 650, margin: "6px 0 10px" }}>Holdings</div>}
+
       <div style={{ display: "grid", gridTemplateColumns: mob ? "1fr 1fr" : "repeat(4,1fr)", gap: 10, marginBottom: 16 }}>
         <Stat label="Net Worth Tracked" value={m(inrFmt(totalValue))} sub={`${assets.length} asset${assets.length !== 1 ? "s" : ""}`} color={C.ink} bg={C.card} />
-        <Stat label="Invested" value={m(inrFmt(totalInvested))} sub="Original capital" color={C.blue} bg={C.blueBg} />
-        <Stat label="Gain / Loss" value={m(`${gain >= 0 ? "+" : "-"}${inrFmt(gain)}`)} sub={totalInvested ? `${gain >= 0 ? "+" : ""}${Math.round(gain / totalInvested * 100)}% overall` : "Add invested amount"} color={gain >= 0 ? C.green : C.red} bg={gain >= 0 ? C.greenBg : C.redBg} />
+        <Stat label="Invested" value={totalInvested ? m(inrFmt(totalInvested)) : "—"} sub={costed.length < assets.length ? `Cost known for ${costed.length} of ${assets.length}` : "Original capital"} color={C.blue} bg={C.blueBg} />
+        <Stat label="Gain / Loss" value={totalInvested ? m(`${gain >= 0 ? "+" : "-"}${inrFmt(gain)}`) : "—"} sub={totalInvested ? `${gain >= 0 ? "+" : ""}${Math.round(gain / totalInvested * 100)}% on ${costed.length} with a cost` : "Add invested amount"} color={gain >= 0 ? C.green : C.red} bg={gain >= 0 ? C.greenBg : C.redBg} />
         <Stat label="Monthly SIP" value={m(inrFmt(monthlySip))} sub="Active recurring investments" color={C.teal} bg={C.tealBg} />
       </div>
 
@@ -1122,23 +1275,26 @@ function AssetDashboard({ assets, rates, onSave, onDelete }) {
           const inv = investedOf(a);
           const pnl = val - inv;
           return (
-            <div key={a.id} onClick={() => setForm(a)} style={{ display: "grid", gridTemplateColumns: mob ? "1fr 96px" : "1.3fr 120px 120px 120px 110px 90px", gap: 10, padding: "12px 14px", borderBottom: `1px solid ${C.border}`, alignItems: "center", cursor: "pointer" }}>
+            <Fragment key={a.id}>
+            <div onClick={() => a.holdings?.length ? setOpen(o => o === a.id ? null : a.id) : setForm(a)} style={{ display: "grid", gridTemplateColumns: mob ? "1fr 96px" : "1.3fr 120px 120px 120px 110px 90px", gap: 10, padding: "12px 14px", borderBottom: `1px solid ${C.border}`, alignItems: "center", cursor: "pointer" }}>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{a.name}</div>
-                <div style={{ fontSize: 10, color: C.inkFaint, marginTop: 2 }}>{[a.institution, a.owner, a.goal].filter(Boolean).join(" · ") || "Personal"}</div>
+                <div style={{ fontSize: 13, fontWeight: 700, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{a.holdings?.length ? `${open === a.id ? "▾" : "▸"} ` : ""}{a.name}</div>
+                <div style={{ fontSize: 10, color: C.inkFaint, marginTop: 2 }}>{[a.institution, a.folio && a.type === "demat" ? `BO ${a.folio}` : null, a.owner, a.goal, a.holdings?.length ? `${a.holdings.length} holdings` : null].filter(Boolean).join(" · ") || "Personal"}</div>
                 {mob && <div style={{ fontSize: 11, color: pnl >= 0 ? C.green : C.red, marginTop: 4 }}>{m(inrFmt(val))} {inv ? `(${pnl >= 0 ? "+" : "-"}${m(inrFmt(pnl))})` : ""}</div>}
               </div>
               <div><span style={{ fontSize: 10, fontWeight: 750, color: meta.tone, background: meta.bg, borderRadius: 4, padding: "3px 7px" }}>{meta.label}</span></div>
               {!mob && <div style={{ fontSize: 12, color: C.inkMid }}>{m(inrFmt(inv))}</div>}
               {!mob && <div><div style={{ fontSize: 13, fontWeight: 750, color: C.ink }}>{m(inrFmt(val))}</div><div style={{ fontSize: 10, color: pnl >= 0 ? C.green : C.red }}>{inv ? `${pnl >= 0 ? "+" : "-"}${m(inrFmt(pnl))}` : "—"}</div></div>}
-              {!mob && <div style={{ fontSize: 12, color: a.maturityDate ? C.inkMid : C.inkFaint }}>{a.maturityDate ? fmtDate(a.maturityDate) : "—"}</div>}
+              {!mob && <div style={{ fontSize: 12, color: a.maturityDate || a.valuedAt ? C.inkMid : C.inkFaint }}>{a.maturityDate ? fmtDate(a.maturityDate) : a.valuedAt ? `as of ${fmtDate(a.valuedAt)}` : "—"}</div>}
               {!mob && <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }} onClick={e => e.stopPropagation()}>
                 <button className="fbs" style={{ fontSize: 11, padding: "4px 8px" }} onClick={() => setForm(a)}>Edit</button>
                 <button className="fbs" style={{ fontSize: 11, padding: "4px 8px", color: C.red }} onClick={() => removeAsset(a.id)}>Delete</button>
               </div>}
             </div>
+            {open === a.id && <Holdings a={a} m={m} />}
+            </Fragment>
           );
-        }) : <div style={{ textAlign: "center", padding: "52px 20px", color: C.inkFaint, fontSize: 13 }}>No personal assets yet.</div>}
+        }) : <div style={{ textAlign: "center", padding: "52px 20px", color: C.inkFaint, fontSize: 13 }}>No holdings yet. Upload a demat statement or add an asset.</div>}
       </div>
 
       {form && (
@@ -1181,6 +1337,32 @@ function AssetDashboard({ assets, rates, onSave, onDelete }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function Holdings({ a, m }) {
+  const list = [...(a.holdings || [])].sort((x, y) => y.value - x.value);
+  const prev = (a.valuations || []).slice(-2)[0];
+  const cols = mob ? "1fr 90px" : "1.6fr 80px 90px 120px 60px";
+  return (
+    <div style={{ background: C.card, borderBottom: `1px solid ${C.border}`, padding: "6px 14px 12px 30px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: cols, gap: 10, padding: "6px 0", borderBottom: `1px solid ${C.border}` }}>
+        {["Company", "Qty", "Rate", "Value", "Share"].slice(0, mob ? 2 : 5).map(h => <div key={h} style={{ fontSize: 9, fontWeight: 800, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .7, textAlign: h === "Company" ? "left" : "right" }}>{h}</div>)}
+      </div>
+      {list.map(h => (
+        <div key={h.isin} style={{ display: "grid", gridTemplateColumns: cols, gap: 10, padding: "6px 0", borderBottom: `1px solid ${C.border}`, fontSize: 12, alignItems: "center" }}>
+          <div style={{ minWidth: 0 }}><div style={{ fontWeight: 600, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{h.name}</div><div style={{ fontSize: 9, color: C.inkFaint }}>{h.isin}</div></div>
+          {!mob && <div style={{ textAlign: "right", color: C.inkMid }}>{m(h.qty.toLocaleString("en-IN"))}</div>}
+          {!mob && <div style={{ textAlign: "right", color: C.inkMid }}>{h.rate.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</div>}
+          <div style={{ textAlign: "right", fontWeight: 700 }}>{m(inrFmt(h.value))}</div>
+          {!mob && <div style={{ textAlign: "right", color: C.inkFaint }}>{a.currentValue ? `${(h.value / a.currentValue * 100).toFixed(1)}%` : "—"}</div>}
+        </div>
+      ))}
+      <div style={{ fontSize: 10, color: C.inkFaint, marginTop: 8 }}>
+        Valued at the statement's closing rates on {fmtDate(a.valuedAt)}{a.statementFile ? ` (${a.statementFile})` : ""}.
+        {prev && prev.date !== a.valuedAt ? ` Previous statement ${fmtDate(prev.date)}: ${m(inrFmt(prev.value))}.` : ""}
+      </div>
     </div>
   );
 }
@@ -4650,6 +4832,11 @@ export default function FinanceApp({ onHome }) {
     await saveK(PERSONAL_ASSETS_KEY, list);
     showToast("Asset saved");
   };
+  const saveAssets = async (list, msg = "Investments saved") => {
+    setAssets(list);
+    await saveK(PERSONAL_ASSETS_KEY, list);
+    showToast(msg);
+  };
   const deleteAsset = async id => {
     const list = assets.filter(a => a.id !== id);
     setAssets(list);
@@ -4860,7 +5047,7 @@ export default function FinanceApp({ onHome }) {
           })()}
           {view === "dashboard"  && <Dashboard accounts={accounts} transactions={txns} rates={rates} invoices={invoices} purchases={purchases} balances={balances} totalINR={totalINR} onAddTxn={() => setView("add")} />}
           {view === "flow"       && <MoneyFlowView transactions={txns} accounts={accounts} rates={rates} totalINR={totalINR} invoices={invoices} purchases={purchases} onUpdate={updateTxn} />}
-          {view === "assets"     && <AssetDashboard assets={assets} rates={rates} onSave={saveAsset} onDelete={deleteAsset} />}
+          {view === "assets"     && <AssetDashboard assets={assets} rates={rates} onSave={saveAsset} onDelete={deleteAsset} onSaveAll={saveAssets} company={company} accounts={accounts} balances={balances} />}
           {view === "ledger"     && <LedgerView transactions={txns} accounts={accounts} rates={rates} onDelete={deleteTxn} onUpdate={updateTxn} vendors={vendors} purchases={purchases} expenses={expenses} invoices={invoices} buyers={buyers} onClassify={handleClassify} />}
           {view === "add"        && <AddTxnForm accounts={accounts} invoices={invoices} purchases={purchases} ledgerTxns={txns} vendors={vendors} buyers={buyers} rates={rates} expenseCats={EXP_CATS} onSave={saveTxn} onSaveClassified={saveTxnClassified} onCancel={() => setView("dashboard")} />}
           {view === "accounts"   && <AccountsSettings accounts={accounts} rates={rates} balances={balances} onUpdate={saveAccounts} onUpdateRates={saveRates} onFetchRates={()=>fetchLiveRates(rates)} fetchingRates={fetchingRates} onAdjustBalance={adjustBalance} onReassignTxns={async (fromId, toId) => { const updated = txns.map(t => ({ ...t, accountFrom: t.accountFrom===fromId ? toId : t.accountFrom, accountTo: t.accountTo===fromId ? toId : t.accountTo })); setTxns(updated); await saveK(companyKeys(company).transactions, updated); showToast("Transactions moved"); }} />}
