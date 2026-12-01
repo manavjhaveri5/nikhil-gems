@@ -3,13 +3,14 @@
    Two boards share one store (ng-team-board-v1, an app_data array written one
    item at a time with upsertItemK, never as a whole array):
    - Tasks: To do → In progress → Done.
-   - Photography plan, a journey nothing drops out of:
-     To photograph → Photographed → Images entered → Listed.
-     A plan item can point at a stock card. Its stage moves forward by itself:
-     Photographed once a weight, size or Drive folder is put on it; Images
-     entered once photos are uploaded to it, the stock card gets new photos, or
-     a listing is made from the card after it was planned; Listed once that
-     listing is live anywhere. A stage set by hand is never pulled back.
+   - Photography plan: To photograph → Photographed → Listed.
+     Sir puts pieces to be photographed (from stock cards, or typed). Bapu
+     photographs them and, in Photographed, adds the Google Drive folder, the
+     box they are stored in and the size/weight; he can also add a card there
+     by hand. Madiha moves them to Listed. A card moves on by itself: to
+     Photographed once any of those details (or new stock-card photos) are on
+     it, to Listed once a listing made from its stock card is live anywhere.
+     A stage set by hand is never pulled back.
      Every plan item is visible to the whole team, whoever it is assigned to.
 
    Who sees what: the admin sees everything. Anyone else sees what is assigned
@@ -38,12 +39,11 @@ const TASK_COLS = [
 const SHOOT_COLS = [
   { key: "plan", label: "To photograph", icon: "📷", color: "#A85E08", bg: "rgba(168,94,8,.10)" },
   { key: "photographed", label: "Photographed", icon: "🖼", color: "#1A4A8A", bg: "rgba(26,74,138,.10)" },
-  { key: "images", label: "Images entered", icon: "⬆", color: "#5A3A8A", bg: "rgba(90,58,138,.10)" },
   { key: "listed", label: "Listed", icon: "✓", color: "#2A6845", bg: "rgba(42,104,69,.10)" },
 ];
 const STAGE_ORDER = SHOOT_COLS.map(c => c.key);
-// "listing" was the third stage's old name.
-const normStage = st => st === "listing" ? "images" : (STAGE_ORDER.includes(st) ? st : "plan");
+// "listing" and "images" were stages once; both now count as Photographed.
+const normStage = st => st === "listing" || st === "images" ? "photographed" : (STAGE_ORDER.includes(st) ? st : "plan");
 const laterStage = (a, b) => STAGE_ORDER.indexOf(normStage(a)) >= STAGE_ORDER.indexOf(normStage(b)) ? normStage(a) : normStage(b);
 // Our platforms, with the Listing Manager's keys (the old Shopify Earth shop left out).
 const PLATFORMS = [
@@ -55,7 +55,7 @@ const PLATFORMS = [
   { key: "ebay", label: "eBay" },
 ];
 const LISTING_TYPES = [["unique", "Unique"], ["repeatable", "Repeatable"]];
-const sizeText = it => [it.weight ? `${it.weight} g` : "", (it.dimL || it.dimW || it.dimH) ? `${[it.dimL, it.dimW, it.dimH].filter(Boolean).join(" × ")} ${it.dimUnit || "cm"}` : ""].filter(Boolean).join(" · ");
+const sizeText = it => [it.weight ? `${it.weight} g` : "", (it.dimL || it.dimW || it.dimH) ? `${[it.dimL, it.dimW, it.dimH].filter(Boolean).join(" × ")} ${it.dimUnit || "cm"}` : "", it.sizeNote || ""].filter(Boolean).join(" · ");
 const PALETTE = ["#2B2620", "#B07D12", "#1A6A6A", "#8B2020", "#5A3A8A", "#1A4A8A", "#3D7A5A", "#A85E08"];
 const RECUR = { "": "Doesn't repeat", daily: "Daily", weekly: "Weekly", monthly: "Monthly" };
 
@@ -166,12 +166,13 @@ function BoardCard({ it, info, col, people, me, isNew, onOpen, onToggle, onDragS
             {it.notes && <div style={{ fontSize: 12, color: C.inkMid, lineHeight: 1.4, marginTop: 4, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", whiteSpace: "pre-wrap" }}>{shoot && <span style={{ fontWeight: 700, color: C.purple }}>Make: </span>}{it.notes}</div>}
           </div>
         </div>
-        {shoot && (it.listingType || sizeText(it) || it.driveUrl || (it.photos || []).length > 0) && (
+        {shoot && (it.listingType || sizeText(it) || it.driveUrl || it.box || (it.photos || []).length > 0) && (
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 7 }}>
             {it.listingType && <span style={{ fontSize: 10, fontWeight: 700, color: C.purple, background: C.purpleBg, borderRadius: 5, padding: "1px 6px" }}>{it.listingType === "repeatable" ? "Repeatable" : "Unique"}</span>}
             {sizeText(it) && <span style={{ fontSize: 10, fontWeight: 600, color: C.blue, background: C.blueBg, borderRadius: 5, padding: "1px 6px" }}>📏 {sizeText(it)}</span>}
             {(it.photos || []).length > 0 && <span style={{ fontSize: 10, fontWeight: 600, color: C.inkMid, background: C.card, borderRadius: 5, padding: "1px 6px" }}>🖼 {it.photos.length}</span>}
-            {it.driveUrl && <span style={{ fontSize: 10, fontWeight: 600, color: C.green, background: C.greenBg, borderRadius: 5, padding: "1px 6px" }}>📁 Drive</span>}
+            {it.box && <span style={{ fontSize: 10, fontWeight: 600, color: C.amber, background: C.amberBg, borderRadius: 5, padding: "1px 6px" }}>📦 {it.box}</span>}
+            {it.driveUrl && <a href={it.driveUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} style={{ fontSize: 10, fontWeight: 600, color: C.green, background: C.greenBg, borderRadius: 5, padding: "1px 6px", textDecoration: "none" }}>📁 Drive</a>}
           </div>
         )}
         {shoot && (it.platforms || []).length > 0 && (
@@ -256,9 +257,8 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
     const live = isLiveListing(listing);
     const photos = photosOf(card);
     const newStockPhotos = !!card && photos.length > (+it.photosAtPlan || 0);
-    const entered = (it.photos || []).length > 0 || newStockPhotos || !!listing;
-    const measured = !!(it.weight || it.dimL || it.dimW || it.dimH || it.driveUrl);
-    const auto = live ? "listed" : entered ? "images" : measured ? "photographed" : "plan";
+    const shot = newStockPhotos || (it.photos || []).length > 0 || !!(it.weight || it.dimL || it.dimW || it.dimH || it.driveUrl || it.box || it.sizeNote);
+    const auto = live ? "listed" : shot ? "photographed" : "plan";
     return { card, cands, listing, live, auto, stage: laterStage(it.stage || "plan", auto), photo: (it.photos || [])[0] || photos[0] || "", listingImg: (listing?.images || [])[0] || "" };
   }, [stockById, listingsByStock, listings]);
 
@@ -339,6 +339,13 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
     setDraft(""); setDraftDue("");
     await save(it);
     say(draftWho.length ? `Added for ${draftWho.map(k => k === me ? "you" : people.find(p => p.key === k)?.name.split(" ")[0] || k).join(", ")}` : "Added to common");
+  };
+
+  // Bapu's own card straight into Photographed: a piece shot without a plan card.
+  const addPhotographed = async () => {
+    const it = { id: uid(), kind: "shoot", title: "New photographed piece", notes: "", assignees: [me], shared: true, stage: "photographed", status: "todo", createdBy: me, createdAt: iso(), comments: [] };
+    await save(it);
+    setOpenId(it.id);
   };
 
   /* ── old to-do list ── */
@@ -484,6 +491,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
                   <span style={{ width: 26, height: 26, borderRadius: 13, background: c.bg, color: c.color, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 800 }}>{c.icon}</span>
                   <span style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{c.label}</span>
                   <span style={{ fontSize: 12, fontWeight: 700, color: c.color, background: c.bg, borderRadius: 10, padding: "1px 8px" }}>{byCol[c.key].length}</span>
+                  {view === "photo" && c.key === "photographed" && <><span style={{ flex: 1 }} /><button onClick={addPhotographed} style={{ border: `1px solid ${C.border}`, background: C.surface, borderRadius: 14, padding: "3px 10px", fontSize: 12, fontWeight: 700, color: C.blue, cursor: "pointer", fontFamily: "inherit" }}>＋ Add card</button></>}
                 </div>
               )}
               <div className="tb-col" style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: mob ? "none" : "calc(100vh - 330px)", overflowY: mob ? "visible" : "auto", paddingRight: mob ? 0 : 2, paddingBottom: 4 }}>
@@ -575,7 +583,7 @@ function DetailPanel({ it, info, stage, people, me, isAdmin, onClose, onSave, on
           </div>
           {shoot && info && info.auto !== "plan" && STAGE_ORDER.indexOf(info.auto) > STAGE_ORDER.indexOf(normStage(it.stage)) && (
             <div style={{ fontSize: 11.5, color: C.teal, background: C.tealBg, borderRadius: 8, padding: "7px 10px", marginTop: -6, marginBottom: 12 }}>
-              Moved to <b>{SHOOT_COLS.find(c => c.key === info.auto)?.label}</b> by itself: {info.auto === "listed" ? "its listing is live" : info.auto === "images" ? "photos are on it, on its stock card, or in a listing made from the card" : "its weight, size or Drive folder was entered"}.
+              Moved to <b>{SHOOT_COLS.find(c => c.key === info.auto)?.label}</b> by itself: {info.auto === "listed" ? "its listing is live" : "its Drive folder, box, size or new stock-card photos were entered"}.
             </div>
           )}
 
@@ -694,35 +702,12 @@ function DetailPanel({ it, info, stage, people, me, isAdmin, onClose, onSave, on
   );
 }
 
-/* ─── After the shoot: size, photos, Drive folder ─────────────── */
+/* ─── Photographed: Drive folder, box, size ───────────────────── */
 function AfterShoot({ it, onSave, label, section }) {
-  const [f, setF] = useState({ weight: it.weight || "", dimL: it.dimL || "", dimW: it.dimW || "", dimH: it.dimH || "", dimUnit: it.dimUnit || "cm", driveUrl: it.driveUrl || "" });
-  useEffect(() => { setF({ weight: it.weight || "", dimL: it.dimL || "", dimW: it.dimW || "", dimH: it.dimH || "", dimUnit: it.dimUnit || "cm", driveUrl: it.driveUrl || "" }); }, [it.id]);
-  const [uploading, setUploading] = useState(0);
-  const [err, setErr] = useState("");
-  const fileRef = useRef(null);
+  const init = () => ({ weight: it.weight || "", dimL: it.dimL || "", dimW: it.dimW || "", dimH: it.dimH || "", dimUnit: it.dimUnit || "cm", driveUrl: it.driveUrl || "", box: it.box || "", sizeNote: it.sizeNote || "" });
+  const [f, setF] = useState(init);
+  useEffect(() => { setF(init()); }, [it.id]);
   const commitField = k => { if (String(f[k]) !== String(it[k] || (k === "dimUnit" ? "cm" : ""))) onSave(it, { [k]: f[k] }); };
-  // Photos and their list are written against a fresh copy, so two phones uploading at once both land.
-  const patchPhotos = async fn => {
-    const fresh = await loadKFresh(BOARD_KEY).catch(() => null);
-    const cur = (Array.isArray(fresh) ? fresh : []).find(x => x.id === it.id) || it;
-    await onSave(cur, { photos: fn(cur.photos || []) });
-  };
-  const addFiles = async files => {
-    const list = [...(files || [])].filter(x => /^image\//.test(x.type));
-    if (!list.length) return;
-    setErr(""); setUploading(n => n + list.length);
-    const { uploadToStorage } = await import("./storageUtils.js");
-    const urls = [];
-    for (const file of list) {
-      try {
-        const ext = (file.name || "").split(".").pop().toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
-        urls.push(await uploadToStorage(`team-board/${it.id}/${uid()}.${ext}`, file));
-      } catch (e) { setErr(e.message || "Upload failed"); }
-      setUploading(n => n - 1);
-    }
-    if (urls.length) await patchPhotos(ph => [...ph, ...urls.filter(Boolean)]);
-  };
   const driveOk = /^https?:\/\//i.test(f.driveUrl.trim());
   const num = (k, ph, w = 70) => (
     <input inputMode="decimal" value={f[k]} placeholder={ph} onChange={e => setF(v => ({ ...v, [k]: e.target.value.replace(/[^0-9.]/g, "") }))} onBlur={() => commitField(k)}
@@ -730,7 +715,16 @@ function AfterShoot({ it, onSave, label, section }) {
   );
   return (
     <div style={section}>
-      <div style={label}>After the shoot</div>
+      <div style={label}>Photographed — Bapu fills this in</div>
+      <div style={{ marginBottom: 14 }}>
+        <div style={{ fontSize: 12, color: C.inkMid, marginBottom: 4 }}>Google Drive folder</div>
+        <div style={{ display: "flex", gap: 6 }}>
+          <input value={f.driveUrl} onChange={e => setF(v => ({ ...v, driveUrl: e.target.value }))} onBlur={() => commitField("driveUrl")} placeholder="Paste the Drive folder link" style={{ ...FI, flex: 1 }} />
+          {driveOk && <a href={f.driveUrl.trim()} target="_blank" rel="noreferrer" style={{ display: "inline-flex", alignItems: "center", border: `1px solid ${C.border}`, background: C.card, borderRadius: 8, padding: "0 12px", fontSize: 12, fontWeight: 700, color: C.green, textDecoration: "none", whiteSpace: "nowrap" }}>Open 📁</a>}
+        </div>
+      </div>
+      <label style={{ display: "block", marginBottom: 14, fontSize: 12, color: C.inkMid }}><div style={{ marginBottom: 4 }}>Box stored in</div>
+        <input value={f.box} onChange={e => setF(v => ({ ...v, box: e.target.value }))} onBlur={() => commitField("box")} placeholder="e.g. STK72 or Box 14" style={{ ...FI, maxWidth: 240 }} /></label>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "flex-end" }}>
         <label style={{ fontSize: 12, color: C.inkMid }}><div style={{ marginBottom: 4 }}>Approx. weight (g)</div>{num("weight", "g", 90)}</label>
         <div style={{ fontSize: 12, color: C.inkMid }}>
@@ -744,32 +738,13 @@ function AfterShoot({ it, onSave, label, section }) {
         </div>
       </div>
 
-      <div style={{ marginTop: 14 }}>
-        <div style={{ fontSize: 12, color: C.inkMid, marginBottom: 4 }}>Google Drive folder</div>
-        <div style={{ display: "flex", gap: 6 }}>
-          <input value={f.driveUrl} onChange={e => setF(v => ({ ...v, driveUrl: e.target.value }))} onBlur={() => commitField("driveUrl")} placeholder="Paste the Drive folder link" style={{ ...FI, flex: 1 }} />
-          {driveOk && <a href={f.driveUrl.trim()} target="_blank" rel="noreferrer" style={{ display: "inline-flex", alignItems: "center", border: `1px solid ${C.border}`, background: C.card, borderRadius: 8, padding: "0 12px", fontSize: 12, fontWeight: 700, color: C.green, textDecoration: "none", whiteSpace: "nowrap" }}>Open 📁</a>}
+      <label style={{ display: "block", marginTop: 12, fontSize: 12, color: C.inkMid }}><div style={{ marginBottom: 4 }}>Or size in words</div>
+        <input value={f.sizeNote} onChange={e => setF(v => ({ ...v, sizeNote: e.target.value }))} onBlur={() => commitField("sizeNote")} placeholder="e.g. palm-sized, about 5 cm" style={FI} /></label>
+      {(it.photos || []).length > 0 && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+          {it.photos.map(u => <a key={u} href={u} target="_blank" rel="noreferrer"><img src={thumb(u, 200)} alt="" style={{ width: 70, height: 70, borderRadius: 8, objectFit: "cover" }} /></a>)}
         </div>
-      </div>
-
-      <div style={{ marginTop: 14 }}>
-        <div style={{ fontSize: 12, color: C.inkMid, marginBottom: 6 }}>Photos {(it.photos || []).length ? `(${it.photos.length})` : ""}</div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {(it.photos || []).map(u => (
-            <div key={u} style={{ position: "relative" }}>
-              <a href={u} target="_blank" rel="noreferrer"><img src={thumb(u, 200)} alt="" style={{ width: 84, height: 84, borderRadius: 9, objectFit: "cover", display: "block" }} /></a>
-              <button onClick={() => { if (window.confirm("Remove this photo from the card?")) patchPhotos(ph => ph.filter(x => x !== u)); }} aria-label="Remove photo"
-                style={{ position: "absolute", top: 3, right: 3, width: 22, height: 22, borderRadius: 11, border: "none", background: "rgba(20,15,8,.7)", color: "#fff", fontSize: 13, lineHeight: "20px", cursor: "pointer", padding: 0 }}>×</button>
-            </div>
-          ))}
-          <button onClick={() => fileRef.current?.click()} disabled={uploading > 0}
-            style={{ width: 84, height: 84, borderRadius: 9, border: `1.5px dashed ${C.border}`, background: C.surface, color: C.inkMid, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", lineHeight: 1.3 }}>
-            {uploading > 0 ? `Uploading ${uploading}…` : <>＋<br />Add photos</>}
-          </button>
-          <input ref={fileRef} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={e => { addFiles(e.target.files); e.target.value = ""; }} />
-        </div>
-        {err && <div style={{ fontSize: 11.5, color: C.red, marginTop: 6 }}>{err}</div>}
-      </div>
+      )}
     </div>
   );
 }
