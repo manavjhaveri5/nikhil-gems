@@ -673,6 +673,9 @@ function DetailPanel({ it, info, stage, people, me, isAdmin, onClose, onSave, on
 function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onClose, onCreate }) {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("nophoto");
+  const sortKey = `ng-team-picker-sort-${me}`;
+  const [sortBy, setSortBy] = useState(() => { try { return localStorage.getItem(sortKey) || "listed"; } catch { return "listed"; } });
+  useEffect(() => { try { localStorage.setItem(sortKey, sortBy); } catch {} }, [sortKey, sortBy]);
   const [limit, setLimit] = useState(60);
   const [sel, setSel] = useState([]);            // [{id, note}]
   const [whoFor, setWhoFor] = useState(() => isAdmin ? [] : [me]);
@@ -685,6 +688,16 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
   const ql = q.trim().toLowerCase();
   const physical = useMemo(() => stock.filter(s => s?.id && s.type !== "accounting" && !s.archived && !s.deleted), [stock]);
   const listed = s => (listingsByStock.get(s.id) || []).some(isLiveListing);
+  const ts = v => Date.parse(v || "") || 0;
+  const addedAt = s => ts(s.createdAt) || ts(s.addedDate);
+  // When this card's newest live listing went live anywhere.
+  const listedAt = s => {
+    const live = (listingsByStock.get(s.id) || []).filter(isLiveListing);
+    if (!live.length) return 0;
+    const t = Math.max(0, ...live.flatMap(l => [ts(l.live_at), ts(l.first_listed_at),
+      ...Object.values(l.platforms || {}).filter(p => p?.status === "active").flatMap(p => [ts(p.live_at), ts(p.first_listed_at)])]));
+    return t || 1;   // live, but no date on record: after the dated ones
+  };
   const shown = useMemo(() => physical.filter(s => {
     if (filter === "nophoto" && photosOf(s).length) return false;
     if (filter === "unlisted" && (listed(s) || s.postedEtsy)) return false;
@@ -693,7 +706,12 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
     if (filter !== "all" && !(+s.qty > 0) && !(+s.qty2 > 0)) return false;
     if (!ql) return true;
     return [s.material, s.shape, s.size, s.location, s.sku, s.notes, s.vendor, s.origin].some(v => String(v || "").toLowerCase().includes(ql));
-  }).sort((a, b) => String(b.addedDate || b.createdAt || "").localeCompare(String(a.addedDate || a.createdAt || ""))), [physical, filter, ql, listingsByStock]);
+  }).map(s => ({ s, added: addedAt(s), live: listedAt(s) })).sort((a, b) =>
+    sortBy === "az" ? stockLabel(a.s).localeCompare(stockLabel(b.s))
+    : sortBy === "added" ? b.added - a.added
+    // Recently listed: listed cards first, newest to go live at the top; then the rest, newest added first.
+    : (b.live ? 1 : 0) - (a.live ? 1 : 0) || (b.live - a.live) || (b.added - a.added)
+  ).map(x => x.s), [physical, filter, ql, listingsByStock, sortBy]);
   const selIds = new Set(sel.map(x => x.id));
   const toggle = s => setSel(v => selIds.has(s.id) ? v.filter(x => x.id !== s.id) : [...v, { id: s.id, note: "" }]);
   const byId = new Map(physical.map(s => [s.id, s]));
@@ -767,6 +785,12 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
           <div style={{ display: "flex", gap: 6, overflowX: "auto", width: "100%", scrollbarWidth: "none" }}>
             {FILTERS.map(([k, l]) => <Chip key={k} on={filter === k} onClick={() => { setFilter(k); setLimit(60); }}>{l}</Chip>)}
             <span style={{ fontSize: 12, color: C.inkFaint, alignSelf: "center", marginLeft: 6, whiteSpace: "nowrap" }}>{shown.length} cards</span>
+            <select value={sortBy} onChange={e => { setSortBy(e.target.value); setLimit(60); }} aria-label="Sort cards"
+              style={{ ...FI, width: "auto", padding: "4px 8px", fontSize: mob ? 16 : 12, borderRadius: 20, marginLeft: 6, flexShrink: 0 }}>
+              <option value="listed">Recently listed</option>
+              <option value="added">Newest added</option>
+              <option value="az">A–Z</option>
+            </select>
           </div>
         </div>
         <div style={{ flex: 1, display: "flex", minHeight: 0 }}>
