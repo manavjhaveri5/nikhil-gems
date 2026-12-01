@@ -264,7 +264,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
 
   const matchesWho = it => {
     const a = it.assignees || [];
-    if (who === "all") return true;
+    if (!isAdmin || who === "all") return true;
     if (who === "mine") return a.includes(me);
     if (who === "common") return it.shared || !a.length;
     return a.includes(who);
@@ -414,9 +414,12 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
 
         {/* People strip + search */}
         <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 11, overflowX: "auto", paddingBottom: 2, scrollbarWidth: "none" }}>
-          <Chip on={who === "all"} onClick={() => setWho("all")}>{isAdmin ? "Everyone" : "All I can see"}</Chip>
+          {/* Staff get one view: their own cards and the common ones together, no filters. */}
+          {isAdmin && <>
+          <Chip on={who === "all"} onClick={() => setWho("all")}>Everyone</Chip>
           <Chip on={who === "mine"} onClick={() => setWho("mine")}>Mine <span style={{ opacity: .7 }}>{openOf(me)}</span></Chip>
           <Chip on={who === "common"} onClick={() => setWho("common")} color="#1A6A6A">Common <span style={{ opacity: .7 }}>{commonOpen}</span></Chip>
+          </>}
           {isAdmin && <span style={{ width: 1, height: 20, background: C.border, margin: "0 4px", flexShrink: 0 }} />}
           {isAdmin && people.filter(p => p.key !== me).map(p => (
             <button key={p.key} onClick={() => setWho(who === p.key ? "all" : p.key)}
