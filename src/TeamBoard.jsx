@@ -223,7 +223,8 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
   const [q, setQ] = useState("");
   const [openId, setOpenId] = useState(null);
   const [picker, setPicker] = useState(false);
-  const [mobCol, setMobCol] = useState(0);
+  const [mobCol, setMobColMap] = useState({ tasks: 0, photo: 0 });
+  const setMobCol = (kind, i) => setMobColMap(m => ({ ...m, [kind]: i }));
   const [dragId, setDragId] = useState(null);
   const [overCol, setOverCol] = useState(null);
   const [showAllDone, setShowAllDone] = useState(false);
@@ -279,15 +280,23 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
   const infos = new Map(shoots.map(it => [it.id, shootInfo(it)]));
   const stageOf = it => it.kind === "shoot" ? infos.get(it.id)?.stage || "plan" : (it.status || "todo");
 
-  const cols = view === "photo" ? SHOOT_COLS : TASK_COLS;
-  const lastCol = cols[cols.length - 1].key;
-  const pool = (view === "photo" ? shoots : tasks).filter(matchesWho).filter(matchesQ);
   const sortItems = list => [...list].sort((a, b) =>
     (b.priority ? 1 : 0) - (a.priority ? 1 : 0) ||
     (a.dueDate || "9999").localeCompare(b.dueDate || "9999") ||
     String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
-  const byCol = Object.fromEntries(cols.map(c => [c.key, sortItems(pool.filter(it => stageOf(it) === c.key && (c.key !== lastCol || isRecent(it))))]));
-  const hiddenDone = pool.filter(it => stageOf(it) === lastCol && !isRecent(it)).length;
+  // Tasks and the photography plan sit on one page, one board under the other.
+  const boardOf = kind => {
+    const cols = kind === "photo" ? SHOOT_COLS : TASK_COLS;
+    const lastCol = cols[cols.length - 1].key;
+    const pool = (kind === "photo" ? shoots : tasks).filter(matchesWho).filter(matchesQ);
+    return {
+      kind, cols, lastCol,
+      byCol: Object.fromEntries(cols.map(c => [c.key, sortItems(pool.filter(it => stageOf(it) === c.key && (c.key !== lastCol || isRecent(it))))])),
+      hiddenDone: pool.filter(it => stageOf(it) === lastCol && !isRecent(it)).length,
+      open: pool.filter(it => stageOf(it) !== lastCol).length,
+    };
+  };
+  const boards = [boardOf("tasks"), boardOf("photo")];
 
   // Open work per person, for the people strip.
   const openOf = key => visible.filter(it => (it.assignees || []).includes(key) && stageOf(it) !== (it.kind === "shoot" ? "listed" : "done")).length;
@@ -317,7 +326,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
   };
   const toggleDone = it => moveTo(it, it.status === "done" ? "todo" : "done");
   const advance = it => {
-    const keys = cols.map(c => c.key);
+    const keys = (it.kind === "shoot" ? SHOOT_COLS : TASK_COLS).map(c => c.key);
     const i = keys.indexOf(stageOf(it));
     if (i < keys.length - 1) moveTo(it, keys[i + 1]);
   };
@@ -398,14 +407,6 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
             <div style={{ fontSize: 11, color: C.inkFaint, marginTop: 3 }}>{myName ? `Hi ${myName} · ` : ""}{todayLabel}</div>
           </div>
           {!mob && <div style={{ flex: 1 }} />}
-          <div style={{ display: "flex", background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: 3, order: mob ? 5 : 0, width: mob ? "100%" : "auto" }}>
-            {[["tasks", "✓ Tasks", tasks.filter(t => (t.status || "todo") !== "done").length], ["photo", "📷 Photography plan", shoots.filter(s => stageOf(s) !== "listed").length]].map(([k, label, n]) => (
-              <button key={k} onClick={() => { setView(k); setMobCol(0); }}
-                style={{ flex: 1, border: "none", borderRadius: 9, padding: mob ? "8px 10px" : "7px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", background: view === k ? C.surface : "transparent", color: view === k ? C.ink : C.inkMid, boxShadow: view === k ? "0 1px 3px rgba(0,0,0,.1)" : "none", whiteSpace: "nowrap" }}>
-                {label} <span style={{ color: C.inkFaint, fontWeight: 600 }}>{n}</span>
-              </button>
-            ))}
-          </div>
           <button onClick={() => setPicker(true)}
             style={{ border: "none", background: C.ink, color: "#FAF0DC", borderRadius: 10, padding: mob ? "9px 12px" : "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap", boxShadow: "0 4px 14px rgba(26,19,8,.18)" }}>
             💎 {mob ? "Plan" : "Plan from stock cards"}
@@ -446,7 +447,12 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
         {/* Composer */}
         <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 16, padding: mob ? 10 : 12, marginBottom: 16, boxShadow: "0 1px 2px rgba(26,19,8,.04)" }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <span style={{ fontSize: 18, color: C.inkFaint, paddingLeft: 4 }}>{view === "photo" ? "📷" : "＋"}</span>
+            <div style={{ display: "flex", background: C.card, borderRadius: 10, padding: 2, flexShrink: 0 }}>
+              {[["tasks", mob ? "✓" : "✓ Task"], ["photo", mob ? "📷" : "📷 To photograph"]].map(([k, l]) => (
+                <button key={k} type="button" onClick={() => setView(k)} title={k === "photo" ? "Add to the photography plan" : "Add a task"}
+                  style={{ border: "none", borderRadius: 8, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", background: view === k ? C.surface : "transparent", color: view === k ? C.ink : C.inkMid, boxShadow: view === k ? "0 1px 3px rgba(0,0,0,.1)" : "none", whiteSpace: "nowrap" }}>{l}</button>
+              ))}
+            </div>
             <input id="ng-team-input" value={draft} onChange={e => setDraft(e.target.value)} onFocus={() => setDraftOpts(true)}
               onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addDraft(); } }}
               placeholder={view === "photo" ? "Add a shoot — e.g. “Shoot the 6 labradorite spheres on the grey cloth”" : "Add a task for the team, press Enter…"}
@@ -469,35 +475,42 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
 
         {mob && <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search the board…" style={{ ...FI, borderRadius: 20, padding: "8px 14px", marginBottom: 12 }} />}
 
+        {boards.map(({ kind, cols, lastCol, byCol, hiddenDone, open: openCount }) => (
+        <section key={kind} style={{ marginBottom: mob ? 22 : 26 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10, margin: "0 2px 10px" }}>
+          <div style={{ fontFamily: SERIF, fontSize: mob ? 21 : 24, fontWeight: 600, color: C.ink }}>{kind === "photo" ? "Photography plan" : "Tasks"}</div>
+          <span style={{ fontSize: 12, color: C.inkFaint }}>{openCount} open</span>
+        </div>
         {/* Phone: one column at a time */}
         {mob && (
           <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 12, scrollbarWidth: "none" }}>
             {cols.map((c, i) => (
-              <button key={c.key} onClick={() => setMobCol(i)}
-                style={{ flexShrink: 0, border: `1px solid ${mobCol === i ? c.color : C.border}`, background: mobCol === i ? c.color : C.surface, color: mobCol === i ? "#fff" : C.inkMid, borderRadius: 20, padding: "7px 13px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+              <button key={c.key} onClick={() => setMobCol(kind, i)}
+                style={{ flexShrink: 0, border: `1px solid ${mobCol[kind] === i ? c.color : C.border}`, background: mobCol[kind] === i ? c.color : C.surface, color: mobCol[kind] === i ? "#fff" : C.inkMid, borderRadius: 20, padding: "7px 13px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
                 {c.label} <span style={{ opacity: .75 }}>{byCol[c.key].length}</span>
               </button>
             ))}
+            {kind === "photo" && <button onClick={addPhotographed} style={{ flexShrink: 0, border: `1px dashed ${C.blue}`, background: C.surface, color: C.blue, borderRadius: 20, padding: "7px 13px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>＋ Photographed card</button>}
           </div>
         )}
 
         {/* Columns */}
         <div style={{ display: mob ? "block" : "grid", gridTemplateColumns: `repeat(${cols.length}, minmax(250px, 1fr))`, gap: 16, alignItems: "start", overflowX: mob ? "visible" : "auto" }}>
-          {cols.map((c, i) => (mob && i !== mobCol) ? null : (
+          {cols.map((c, i) => (mob && i !== mobCol[kind]) ? null : (
             <div key={c.key}
-              onDragOver={e => { if (!dragId) return; e.preventDefault(); setOverCol(c.key); }}
-              onDragLeave={() => setOverCol(o => o === c.key ? null : o)}
-              onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData("text/plain") || dragId; const it = items.find(x => x.id === id); setOverCol(null); setDragId(null); if (it) moveTo(it, c.key); }}
-              style={{ background: overCol === c.key ? c.bg : mob ? "transparent" : "rgba(140,126,102,.06)", border: mob ? "none" : `1px solid ${overCol === c.key ? c.color : "transparent"}`, borderRadius: 18, padding: mob ? 0 : 10, transition: "background .12s, border-color .12s", minHeight: mob ? 0 : 320 }}>
+              onDragOver={e => { const d = items.find(x => x.id === dragId); if (!d || (d.kind === "shoot") !== (kind === "photo")) return; e.preventDefault(); setOverCol(kind + c.key); }}
+              onDragLeave={() => setOverCol(o => o === kind + c.key ? null : o)}
+              onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData("text/plain") || dragId; const it = items.find(x => x.id === id); setOverCol(null); setDragId(null); if (it && (it.kind === "shoot") === (kind === "photo")) moveTo(it, c.key); }}
+              style={{ background: overCol === kind + c.key ? c.bg : mob ? "transparent" : "rgba(140,126,102,.06)", border: mob ? "none" : `1px solid ${overCol === kind + c.key ? c.color : "transparent"}`, borderRadius: 18, padding: mob ? 0 : 10, transition: "background .12s, border-color .12s", minHeight: mob ? 0 : 180 }}>
               {!mob && (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 6px 10px" }}>
                   <span style={{ width: 26, height: 26, borderRadius: 13, background: c.bg, color: c.color, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 800 }}>{c.icon}</span>
                   <span style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{c.label}</span>
                   <span style={{ fontSize: 12, fontWeight: 700, color: c.color, background: c.bg, borderRadius: 10, padding: "1px 8px" }}>{byCol[c.key].length}</span>
-                  {view === "photo" && c.key === "photographed" && <><span style={{ flex: 1 }} /><button onClick={addPhotographed} style={{ border: `1px solid ${C.border}`, background: C.surface, borderRadius: 14, padding: "3px 10px", fontSize: 12, fontWeight: 700, color: C.blue, cursor: "pointer", fontFamily: "inherit" }}>＋ Add card</button></>}
+                  {kind === "photo" && c.key === "photographed" && <><span style={{ flex: 1 }} /><button onClick={addPhotographed} style={{ border: `1px solid ${C.border}`, background: C.surface, borderRadius: 14, padding: "3px 10px", fontSize: 12, fontWeight: 700, color: C.blue, cursor: "pointer", fontFamily: "inherit" }}>＋ Add card</button></>}
                 </div>
               )}
-              <div className="tb-col" style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: mob ? "none" : "calc(100vh - 330px)", overflowY: mob ? "visible" : "auto", paddingRight: mob ? 0 : 2, paddingBottom: 4 }}>
+              <div className="tb-col" style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: mob ? "none" : "62vh", overflowY: mob ? "visible" : "auto", paddingRight: mob ? 0 : 2, paddingBottom: 4 }}>
                 {byCol[c.key].map(it => (
                   <div key={it.id} style={{ animation: "tbIn .18s ease both" }}>
                     <BoardCard it={it} info={it.kind === "shoot" ? infos.get(it.id) : null} col={c} people={people} me={me} isNew={isNew(it)}
@@ -507,7 +520,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
                 ))}
                 {byCol[c.key].length === 0 && (
                   <div style={{ border: `1.5px dashed ${C.border}`, borderRadius: 14, padding: "22px 12px", textAlign: "center", fontSize: 12, color: C.inkFaint, lineHeight: 1.5 }}>
-                    {i === 0 ? (view === "photo" ? <>Nothing to photograph.<br /><button onClick={() => setPicker(true)} style={{ marginTop: 8, border: "none", background: "none", color: C.gold, fontWeight: 700, cursor: "pointer", fontSize: 12, fontFamily: "inherit" }}>Pick stock cards →</button></> : "All clear 🎉") : mob ? "Nothing here" : "Drag cards here"}
+                    {i === 0 ? (kind === "photo" ? <>Nothing to photograph.<br /><button onClick={() => setPicker(true)} style={{ marginTop: 8, border: "none", background: "none", color: C.gold, fontWeight: 700, cursor: "pointer", fontSize: 12, fontFamily: "inherit" }}>Pick stock cards →</button></> : "All clear 🎉") : mob ? "Nothing here" : "Drag cards here"}
                   </div>
                 )}
                 {c.key === lastCol && hiddenDone > 0 && (
@@ -517,6 +530,8 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
             </div>
           ))}
         </div>
+        </section>
+        ))}
       </div>
 
       {open && <DetailPanel it={open} info={open.kind === "shoot" ? shootInfo(open) : null} stage={stageOf(open)} people={people} me={me} isAdmin={isAdmin}
@@ -524,7 +539,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
       {picker && <StockPicker stock={stock} listingsByStock={listingsByStock} planned={plannedStockIds} people={people} me={me} isAdmin={isAdmin}
         onClose={() => setPicker(false)}
         onCreate={async made => {
-          try { await upsertItemsK(BOARD_KEY, made); broadcast(); setPicker(false); setView("photo"); setMobCol(0); say(`${made.length} added to the photography plan`); }
+          try { await upsertItemsK(BOARD_KEY, made); broadcast(); setPicker(false); setMobCol("photo", 0); say(`${made.length} added to the photography plan`); }
           catch (e) { say(`Couldn't add: ${e.message || e}`); }
         }} />}
       {toast && <div style={{ position: "fixed", left: "50%", transform: "translateX(-50%)", bottom: mob ? "calc(84px + env(safe-area-inset-bottom))" : 28, zIndex: 3000, background: C.ink, color: "#FAF0DC", padding: "10px 18px", borderRadius: 12, fontSize: 13, boxShadow: "0 10px 30px rgba(0,0,0,.25)", animation: "tbIn .15s ease" }}>{toast}</div>}
