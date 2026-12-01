@@ -26521,6 +26521,44 @@ export default function Root({onSignOut}){
          counts as a failed read: a device already confirmed as admin goes on
          offline, anyone else gets "Couldn't confirm your account" and Try again. */
       const within=(p,ms)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error("timed out")),ms))]);
+      const applyLang=profile=>{
+        const savedLang=localStorage.getItem("ng-user-lang");
+        if(profile?.language==="mr")setActiveLang(savedLang==="en"||savedLang==="mr"?savedLang:"mr");
+        else{localStorage.setItem("ng-user-lang","en");setActiveLang("en");}
+      };
+      /* Open at once from this device's last confirmed staff list, then check the
+         server in the background. The read below has taken 5–9 s when the
+         database is busy, and the whole ERP sat on "Loading…" for it. Only a
+         list this device read from the server itself is trusted, and only for
+         the email it was read for; the server's answer replaces it when it comes. */
+      let cachedUsers=null;
+      try{const c=JSON.parse(localStorage.getItem("ng-users-cache-v1")||"null");if(c&&c.email===em&&Array.isArray(c.users))cachedUsers=c.users;}catch{}
+      let verifiedAdminEarly=null;
+      try{verifiedAdminEarly=localStorage.getItem("ng-verified-admin-v1");}catch{}
+      const cachedProfile=cachedUsers?.find(u=>u.email?.toLowerCase()===em)||null;
+      if(cachedUsers&&(cachedProfile||verifiedAdminEarly===em)){
+        setAllUsers(cachedUsers);
+        applyLang(cachedProfile);
+        setUserProfile(cachedProfile||false);
+        (async()=>{
+          try{
+            const{data,error}=await within(supabase.from("app_data").select("value").eq("key","ng-users-v1").maybeSingle(),30000);
+            if(error||!data||!Array.isArray(data.value))return;
+            const users=data.value;
+            const profile=users.find(u=>u.email?.toLowerCase()===em)||null;
+            try{
+              localStorage.setItem("ng-users-cache-v1",JSON.stringify({email:em,users}));
+              if(profile)localStorage.removeItem("ng-verified-admin-v1");else localStorage.setItem("ng-verified-admin-v1",em);
+            }catch{}
+            setAllUsers(users);
+            setUserProfile(prev=>{
+              const next=profile||false;
+              return JSON.stringify(prev)===JSON.stringify(next)?prev:next;
+            });
+          }catch{}
+        })();
+        return;
+      }
       let fresh=null;
       try{
         const{data,error}=await within(supabase.from("app_data").select("value").eq("key","ng-users-v1").maybeSingle(),8000);
@@ -26541,10 +26579,9 @@ export default function Root({onSignOut}){
       try{
         if(fresh&&next===false)localStorage.setItem("ng-verified-admin-v1",em);
         else if(fresh&&profile)localStorage.removeItem("ng-verified-admin-v1");
+        if(fresh)localStorage.setItem("ng-users-cache-v1",JSON.stringify({email:em,users:fresh}));
       }catch{}
-      const savedLang=localStorage.getItem("ng-user-lang");
-      if(profile?.language==="mr")setActiveLang(savedLang==="en"||savedLang==="mr"?savedLang:"mr");
-      else{localStorage.setItem("ng-user-lang","en");setActiveLang("en");}
+      applyLang(profile);
       setUserProfile(next);
     };
     // Identity from the local session first (no network → can't hang).
