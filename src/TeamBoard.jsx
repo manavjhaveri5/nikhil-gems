@@ -3,11 +3,14 @@
    Two boards share one store (ng-team-board-v1, an app_data array written one
    item at a time with upsertItemK, never as a whole array):
    - Tasks: To do → In progress → Done.
-   - Photography plan: To photograph → Photographed → Being listed → Listed.
-     A plan item can point at a stock card. Its stage moves forward by itself
-     when the card gets new photos (more than it had when it was planned), when
-     a listing is made from that card after it was planned, and when that
-     listing goes live anywhere. A stage set by hand is never pulled back.
+   - Photography plan, a journey nothing drops out of:
+     To photograph → Photographed → Images entered → Listed.
+     A plan item can point at a stock card. Its stage moves forward by itself:
+     Photographed once a weight, size or Drive folder is put on it; Images
+     entered once photos are uploaded to it, the stock card gets new photos, or
+     a listing is made from the card after it was planned; Listed once that
+     listing is live anywhere. A stage set by hand is never pulled back.
+     Every plan item is visible to the whole team, whoever it is assigned to.
 
    Who sees what: the admin sees everything. Anyone else sees what is assigned
    to them, what they created, and the common items (marked "common", or
@@ -35,17 +38,24 @@ const TASK_COLS = [
 const SHOOT_COLS = [
   { key: "plan", label: "To photograph", icon: "📷", color: "#A85E08", bg: "rgba(168,94,8,.10)" },
   { key: "photographed", label: "Photographed", icon: "🖼", color: "#1A4A8A", bg: "rgba(26,74,138,.10)" },
-  { key: "listing", label: "Being listed", icon: "✍️", color: "#5A3A8A", bg: "rgba(90,58,138,.10)" },
+  { key: "images", label: "Images entered", icon: "⬆", color: "#5A3A8A", bg: "rgba(90,58,138,.10)" },
   { key: "listed", label: "Listed", icon: "✓", color: "#2A6845", bg: "rgba(42,104,69,.10)" },
 ];
 const STAGE_ORDER = SHOOT_COLS.map(c => c.key);
-const laterStage = (a, b) => STAGE_ORDER.indexOf(a) >= STAGE_ORDER.indexOf(b) ? a : b;
+// "listing" was the third stage's old name.
+const normStage = st => st === "listing" ? "images" : (STAGE_ORDER.includes(st) ? st : "plan");
+const laterStage = (a, b) => STAGE_ORDER.indexOf(normStage(a)) >= STAGE_ORDER.indexOf(normStage(b)) ? normStage(a) : normStage(b);
+// Our platforms, with the Listing Manager's keys (the old Shopify Earth shop left out).
 const PLATFORMS = [
   { key: "etsy", label: "Etsy" },
-  { key: "store", label: "Earth Editions" },
+  { key: "etsy_ee", label: "Etsy · EE" },
   { key: "shopify_aty", label: "Atyahara" },
+  { key: "store", label: "EE store" },
+  { key: "trade", label: "Trade site" },
   { key: "ebay", label: "eBay" },
 ];
+const LISTING_TYPES = [["unique", "Unique"], ["repeatable", "Repeatable"]];
+const sizeText = it => [it.weight ? `${it.weight} g` : "", (it.dimL || it.dimW || it.dimH) ? `${[it.dimL, it.dimW, it.dimH].filter(Boolean).join(" × ")} ${it.dimUnit || "cm"}` : ""].filter(Boolean).join(" · ");
 const PALETTE = ["#2B2620", "#B07D12", "#1A6A6A", "#8B2020", "#5A3A8A", "#1A4A8A", "#3D7A5A", "#A85E08"];
 const RECUR = { "": "Doesn't repeat", daily: "Daily", weekly: "Weekly", monthly: "Monthly" };
 
@@ -133,7 +143,7 @@ function BoardCard({ it, info, col, people, me, isNew, onOpen, onToggle, onDragS
   const img = shoot ? (info?.listingImg || info?.photo || it.stockPhoto) : (it.photos || [])[0];
   const comments = (it.comments || []).length;
   const done = shoot ? info?.stage === "listed" : it.status === "done";
-  const autoMoved = shoot && info && info.auto !== "plan" && STAGE_ORDER.indexOf(info.auto) > STAGE_ORDER.indexOf(it.stage || "plan");
+  const autoMoved = shoot && info && info.auto !== "plan" && STAGE_ORDER.indexOf(info.auto) > STAGE_ORDER.indexOf(normStage(it.stage));
   return (
     <div draggable={!mob} onDragStart={e => { e.dataTransfer.setData("text/plain", it.id); e.dataTransfer.effectAllowed = "move"; onDragStart?.(it.id); }}
       onClick={() => onOpen(it.id)} className="tb-card"
@@ -156,6 +166,14 @@ function BoardCard({ it, info, col, people, me, isNew, onOpen, onToggle, onDragS
             {it.notes && <div style={{ fontSize: 12, color: C.inkMid, lineHeight: 1.4, marginTop: 4, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", whiteSpace: "pre-wrap" }}>{shoot && <span style={{ fontWeight: 700, color: C.purple }}>Make: </span>}{it.notes}</div>}
           </div>
         </div>
+        {shoot && (it.listingType || sizeText(it) || it.driveUrl || (it.photos || []).length > 0) && (
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 7 }}>
+            {it.listingType && <span style={{ fontSize: 10, fontWeight: 700, color: C.purple, background: C.purpleBg, borderRadius: 5, padding: "1px 6px" }}>{it.listingType === "repeatable" ? "Repeatable" : "Unique"}</span>}
+            {sizeText(it) && <span style={{ fontSize: 10, fontWeight: 600, color: C.blue, background: C.blueBg, borderRadius: 5, padding: "1px 6px" }}>📏 {sizeText(it)}</span>}
+            {(it.photos || []).length > 0 && <span style={{ fontSize: 10, fontWeight: 600, color: C.inkMid, background: C.card, borderRadius: 5, padding: "1px 6px" }}>🖼 {it.photos.length}</span>}
+            {it.driveUrl && <span style={{ fontSize: 10, fontWeight: 600, color: C.green, background: C.greenBg, borderRadius: 5, padding: "1px 6px" }}>📁 Drive</span>}
+          </div>
+        )}
         {shoot && (it.platforms || []).length > 0 && (
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 7 }}>
             {it.platforms.map(k => <span key={k} style={{ fontSize: 10, fontWeight: 600, color: C.inkMid, background: C.card, border: `1px solid ${C.border}`, borderRadius: 5, padding: "1px 6px" }}>{PLATFORMS.find(p => p.key === k)?.label || k}</span>)}
@@ -218,7 +236,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
   const isNew = it => !!seenAt && (it.assignees || []).includes(me) && it.createdBy !== me && it.createdAt > seenAt;
 
   // Staff see only what is assigned to them, and common items (visible to all).
-  const canSee = it => isAdmin || it.shared || !(it.assignees || []).length || (it.assignees || []).includes(me);
+  const canSee = it => isAdmin || it.kind === "shoot" || it.shared || !(it.assignees || []).length || (it.assignees || []).includes(me);
   const visible = items.filter(canSee);
 
   // Stock and listings, for the photography plan.
@@ -237,9 +255,11 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
       : cands.filter(l => (Date.parse(l.created_at || 0) || 0) >= planned && l.status !== "deleted").sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0];
     const live = isLiveListing(listing);
     const photos = photosOf(card);
-    const shot = !!card && photos.length > (+it.photosAtPlan || 0);
-    const auto = live ? "listed" : listing ? "listing" : shot ? "photographed" : "plan";
-    return { card, cands, listing, live, auto, stage: laterStage(it.stage || "plan", auto), photo: photos[0] || "", listingImg: (listing?.images || [])[0] || "" };
+    const newStockPhotos = !!card && photos.length > (+it.photosAtPlan || 0);
+    const entered = (it.photos || []).length > 0 || newStockPhotos || !!listing;
+    const measured = !!(it.weight || it.dimL || it.dimW || it.dimH || it.driveUrl);
+    const auto = live ? "listed" : entered ? "images" : measured ? "photographed" : "plan";
+    return { card, cands, listing, live, auto, stage: laterStage(it.stage || "plan", auto), photo: (it.photos || [])[0] || photos[0] || "", listingImg: (listing?.images || [])[0] || "" };
   }, [stockById, listingsByStock, listings]);
 
   const matchesWho = it => {
@@ -553,9 +573,9 @@ function DetailPanel({ it, info, stage, people, me, isAdmin, onClose, onSave, on
               );
             })}
           </div>
-          {shoot && info && info.auto !== "plan" && STAGE_ORDER.indexOf(info.auto) > STAGE_ORDER.indexOf(it.stage || "plan") && (
+          {shoot && info && info.auto !== "plan" && STAGE_ORDER.indexOf(info.auto) > STAGE_ORDER.indexOf(normStage(it.stage)) && (
             <div style={{ fontSize: 11.5, color: C.teal, background: C.tealBg, borderRadius: 8, padding: "7px 10px", marginTop: -6, marginBottom: 12 }}>
-              Moved to <b>{SHOOT_COLS.find(c => c.key === info.auto)?.label}</b> by itself: {info.auto === "listed" ? "its listing is live" : info.auto === "listing" ? "a listing was made from this stock card" : "the stock card has new photos"}.
+              Moved to <b>{SHOOT_COLS.find(c => c.key === info.auto)?.label}</b> by itself: {info.auto === "listed" ? "its listing is live" : info.auto === "images" ? "photos are on it, on its stock card, or in a listing made from the card" : "its weight, size or Drive folder was entered"}.
             </div>
           )}
 
@@ -583,12 +603,17 @@ function DetailPanel({ it, info, stage, people, me, isAdmin, onClose, onSave, on
 
           {shoot && (
             <div style={section}>
-              <div style={label}>Make it for</div>
+              <div style={label}>List on</div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {PLATFORMS.map(p => { const on = (it.platforms || []).includes(p.key); return <Chip key={p.key} on={on} onClick={() => commit({ platforms: on ? it.platforms.filter(x => x !== p.key) : [...(it.platforms || []), p.key] })}>{p.label}</Chip>; })}
+                {PLATFORMS.map(p => { const on = (it.platforms || []).includes(p.key); return <Chip key={p.key} on={on} onClick={() => commit({ platforms: on ? it.platforms.filter(x => x !== p.key) : [...(it.platforms || []), p.key] })}>{on ? "✓ " : ""}{p.label}</Chip>; })}
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                {LISTING_TYPES.map(([k, l]) => <Chip key={k} on={it.listingType === k} color="#5A3A8A" onClick={() => commit({ listingType: it.listingType === k ? "" : k })}>{l}</Chip>)}
               </div>
             </div>
           )}
+
+          {shoot && <AfterShoot it={it} onSave={onSave} label={label} section={section} />}
 
           {shoot && it.stockId && (
             <div style={section}>
@@ -631,7 +656,7 @@ function DetailPanel({ it, info, stage, people, me, isAdmin, onClose, onSave, on
             </div>
           )}
 
-          {(it.photos || []).length > 0 && (
+          {!shoot && (it.photos || []).length > 0 && (
             <div style={section}>
               <div style={label}>Photos</div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{it.photos.map(u => <a key={u} href={u} target="_blank" rel="noreferrer"><img src={thumb(u, 200)} alt="" style={{ width: 84, height: 84, borderRadius: 9, objectFit: "cover" }} /></a>)}</div>
@@ -664,6 +689,86 @@ function DetailPanel({ it, info, stage, people, me, isAdmin, onClose, onSave, on
             {canDelete && <button onClick={() => { if (window.confirm("Delete this card for everyone?")) onDelete(it); }} style={{ border: `1px solid ${C.border}`, background: "none", color: C.red, borderRadius: 8, padding: "5px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Delete</button>}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* ─── After the shoot: size, photos, Drive folder ─────────────── */
+function AfterShoot({ it, onSave, label, section }) {
+  const [f, setF] = useState({ weight: it.weight || "", dimL: it.dimL || "", dimW: it.dimW || "", dimH: it.dimH || "", dimUnit: it.dimUnit || "cm", driveUrl: it.driveUrl || "" });
+  useEffect(() => { setF({ weight: it.weight || "", dimL: it.dimL || "", dimW: it.dimW || "", dimH: it.dimH || "", dimUnit: it.dimUnit || "cm", driveUrl: it.driveUrl || "" }); }, [it.id]);
+  const [uploading, setUploading] = useState(0);
+  const [err, setErr] = useState("");
+  const fileRef = useRef(null);
+  const commitField = k => { if (String(f[k]) !== String(it[k] || (k === "dimUnit" ? "cm" : ""))) onSave(it, { [k]: f[k] }); };
+  // Photos and their list are written against a fresh copy, so two phones uploading at once both land.
+  const patchPhotos = async fn => {
+    const fresh = await loadKFresh(BOARD_KEY).catch(() => null);
+    const cur = (Array.isArray(fresh) ? fresh : []).find(x => x.id === it.id) || it;
+    await onSave(cur, { photos: fn(cur.photos || []) });
+  };
+  const addFiles = async files => {
+    const list = [...(files || [])].filter(x => /^image\//.test(x.type));
+    if (!list.length) return;
+    setErr(""); setUploading(n => n + list.length);
+    const { uploadToStorage } = await import("./storageUtils.js");
+    const urls = [];
+    for (const file of list) {
+      try {
+        const ext = (file.name || "").split(".").pop().toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+        urls.push(await uploadToStorage(`team-board/${it.id}/${uid()}.${ext}`, file));
+      } catch (e) { setErr(e.message || "Upload failed"); }
+      setUploading(n => n - 1);
+    }
+    if (urls.length) await patchPhotos(ph => [...ph, ...urls.filter(Boolean)]);
+  };
+  const driveOk = /^https?:\/\//i.test(f.driveUrl.trim());
+  const num = (k, ph, w = 70) => (
+    <input inputMode="decimal" value={f[k]} placeholder={ph} onChange={e => setF(v => ({ ...v, [k]: e.target.value.replace(/[^0-9.]/g, "") }))} onBlur={() => commitField(k)}
+      style={{ ...FI, width: w, textAlign: "center", padding: "7px 6px" }} />
+  );
+  return (
+    <div style={section}>
+      <div style={label}>After the shoot</div>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <label style={{ fontSize: 12, color: C.inkMid }}><div style={{ marginBottom: 4 }}>Approx. weight (g)</div>{num("weight", "g", 90)}</label>
+        <div style={{ fontSize: 12, color: C.inkMid }}>
+          <div style={{ marginBottom: 4 }}>Size L × W × H</div>
+          <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+            {num("dimL", "L", 56)}<span style={{ color: C.inkFaint }}>×</span>{num("dimW", "W", 56)}<span style={{ color: C.inkFaint }}>×</span>{num("dimH", "H", 56)}
+            <select value={f.dimUnit} onChange={e => { setF(v => ({ ...v, dimUnit: e.target.value })); onSave(it, { dimUnit: e.target.value }); }} style={{ ...FI, width: "auto", padding: "7px 6px" }}>
+              <option value="cm">cm</option><option value="mm">mm</option><option value="in">in</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <div style={{ fontSize: 12, color: C.inkMid, marginBottom: 4 }}>Google Drive folder</div>
+        <div style={{ display: "flex", gap: 6 }}>
+          <input value={f.driveUrl} onChange={e => setF(v => ({ ...v, driveUrl: e.target.value }))} onBlur={() => commitField("driveUrl")} placeholder="Paste the Drive folder link" style={{ ...FI, flex: 1 }} />
+          {driveOk && <a href={f.driveUrl.trim()} target="_blank" rel="noreferrer" style={{ display: "inline-flex", alignItems: "center", border: `1px solid ${C.border}`, background: C.card, borderRadius: 8, padding: "0 12px", fontSize: 12, fontWeight: 700, color: C.green, textDecoration: "none", whiteSpace: "nowrap" }}>Open 📁</a>}
+        </div>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <div style={{ fontSize: 12, color: C.inkMid, marginBottom: 6 }}>Photos {(it.photos || []).length ? `(${it.photos.length})` : ""}</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {(it.photos || []).map(u => (
+            <div key={u} style={{ position: "relative" }}>
+              <a href={u} target="_blank" rel="noreferrer"><img src={thumb(u, 200)} alt="" style={{ width: 84, height: 84, borderRadius: 9, objectFit: "cover", display: "block" }} /></a>
+              <button onClick={() => { if (window.confirm("Remove this photo from the card?")) patchPhotos(ph => ph.filter(x => x !== u)); }} aria-label="Remove photo"
+                style={{ position: "absolute", top: 3, right: 3, width: 22, height: 22, borderRadius: 11, border: "none", background: "rgba(20,15,8,.7)", color: "#fff", fontSize: 13, lineHeight: "20px", cursor: "pointer", padding: 0 }}>×</button>
+            </div>
+          ))}
+          <button onClick={() => fileRef.current?.click()} disabled={uploading > 0}
+            style={{ width: 84, height: 84, borderRadius: 9, border: `1.5px dashed ${C.border}`, background: C.surface, color: C.inkMid, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", lineHeight: 1.3 }}>
+            {uploading > 0 ? `Uploading ${uploading}…` : <>＋<br />Add photos</>}
+          </button>
+          <input ref={fileRef} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={e => { addFiles(e.target.files); e.target.value = ""; }} />
+        </div>
+        {err && <div style={{ fontSize: 11.5, color: C.red, marginTop: 6 }}>{err}</div>}
       </div>
     </div>
   );
@@ -713,7 +818,8 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
     : (b.live ? 1 : 0) - (a.live ? 1 : 0) || (b.live - a.live) || (b.added - a.added)
   ).map(x => x.s), [physical, filter, ql, listingsByStock, sortBy]);
   const selIds = new Set(sel.map(x => x.id));
-  const toggle = s => setSel(v => selIds.has(s.id) ? v.filter(x => x.id !== s.id) : [...v, { id: s.id, note: "" }]);
+  const toggle = s => setSel(v => selIds.has(s.id) ? v.filter(x => x.id !== s.id) : [...v, { id: s.id, note: "", platforms: plats, listingType: "" }]);
+  const patchSel = (id, patch) => setSel(v => v.map(y => y.id === id ? { ...y, ...patch } : y));
   const byId = new Map(physical.map(s => [s.id, s]));
   const create = async () => {
     if (!sel.length || busy) return;
@@ -725,7 +831,7 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
       return {
         id: uid(), kind: "shoot", title: stockLabel(s), notes: note,
         stockId: s.id, stockLabel: stockLabel(s), stockLocation: s.location || "", stockSku: s.sku || "", stockPhoto: photosOf(s)[0] || "",
-        photosAtPlan: photosOf(s).length, platforms: plats,
+        photosAtPlan: photosOf(s).length, platforms: x.platforms || plats, listingType: x.listingType || "",
         assignees: whoFor, shared: !whoFor.length, dueDate: due,
         stage: "plan", status: "todo", createdBy: me, createdAt: new Date(Date.parse(at) - i).toISOString(), comments: [],
       };
@@ -738,7 +844,7 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div style={{ padding: "14px 16px 10px", borderBottom: `1px solid ${C.border}` }}>
         <div style={{ fontFamily: SERIF, fontSize: 20, fontWeight: 600 }}>{sel.length ? `${sel.length} card${sel.length === 1 ? "" : "s"} picked` : "Pick cards on the left"}</div>
-        <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 2 }}>Say what listing to make from each one.</div>
+        <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 2 }}>Say what listing to make from each one, and tick where it goes.</div>
       </div>
       <div style={{ flex: 1, overflowY: "auto", padding: "10px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
         {sel.map(x => { const s = byId.get(x.id) || {}; const ph = photosOf(s)[0]; return (
@@ -754,14 +860,26 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
             <textarea value={x.note} onChange={e => setSel(v => v.map(y => y.id === x.id ? { ...y, note: e.target.value } : y))} rows={2}
               placeholder="What listing to make — e.g. “3 unique listings, the big one for Atyahara”"
               style={{ ...FI, resize: "vertical", fontSize: mob ? 16 : 12.5, lineHeight: 1.4 }} />
+            <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 7 }}>
+              {PLATFORMS.map(p => { const on = (x.platforms || []).includes(p.key); return (
+                <button key={p.key} type="button" onClick={() => patchSel(x.id, { platforms: on ? x.platforms.filter(k => k !== p.key) : [...(x.platforms || []), p.key] })}
+                  style={{ border: `1px solid ${on ? C.ink : C.border}`, background: on ? C.ink : C.surface, color: on ? "#FAF0DC" : C.inkMid, borderRadius: 14, padding: mob ? "6px 10px" : "3px 9px", fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>{on ? "✓ " : ""}{p.label}</button>
+              ); })}
+            </div>
+            <div style={{ display: "flex", gap: 5, marginTop: 6 }}>
+              {LISTING_TYPES.map(([k, l]) => { const on = x.listingType === k; return (
+                <button key={k} type="button" onClick={() => patchSel(x.id, { listingType: on ? "" : k })}
+                  style={{ border: `1px solid ${on ? "#5A3A8A" : C.border}`, background: on ? "#5A3A8A" : C.surface, color: on ? "#fff" : C.inkMid, borderRadius: 14, padding: mob ? "6px 10px" : "3px 9px", fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>{on ? "✓ " : ""}{l}</button>
+              ); })}
+            </div>
           </div>
         ); })}
       </div>
       <div style={{ padding: "12px 16px", paddingBottom: "calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, display: "flex", flexDirection: "column", gap: 10 }}>
         <div><div style={{ fontSize: 10, fontWeight: 800, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .9, marginBottom: 6 }}>For</div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}><PersonPicker people={people} value={whoFor} onChange={setWhoFor} me={me} /><Chip on={!whoFor.length} onClick={() => setWhoFor([])} color="#1A6A6A">Common</Chip></div></div>
-        <div><div style={{ fontSize: 10, fontWeight: 800, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .9, marginBottom: 6 }}>List on</div>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>{PLATFORMS.map(p => { const on = plats.includes(p.key); return <Chip key={p.key} on={on} onClick={() => setPlats(on ? plats.filter(x => x !== p.key) : [...plats, p.key])}>{p.label}</Chip>; })}</div></div>
+        <div><div style={{ fontSize: 10, fontWeight: 800, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .9, marginBottom: 6 }}>List on — all picked cards</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>{PLATFORMS.map(p => { const on = plats.includes(p.key); return <Chip key={p.key} on={on} onClick={() => { const next = on ? plats.filter(x => x !== p.key) : [...plats, p.key]; setPlats(next); setSel(v => v.map(y => ({ ...y, platforms: on ? (y.platforms || []).filter(k => k !== p.key) : [...new Set([...(y.platforms || []), p.key])] }))); }}>{p.label}</Chip>; })}</div></div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <label style={{ fontSize: 12, color: C.inkMid, display: "flex", alignItems: "center", gap: 6 }}>Due <input type="date" value={due} onChange={e => setDue(e.target.value)} style={{ ...FI, width: "auto", padding: "5px 8px" }} /></label>
           <span style={{ flex: 1 }} />
