@@ -153,7 +153,7 @@ function AutoCard({ onSent }) {
   const [a, setA] = useState(null), [busy, setBusy] = useState(false);
   const call = (action, extra = {}) => fetch("/api/mail", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, ...extra }) }).then(r => r.json());
   const load = () => call("gmail_outreach_auto").then(setA).catch(() => {});
-  useEffect(() => { load(); const t = setInterval(load, 60_000); return () => clearInterval(t); }, []);
+  useEffect(() => { load(); const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, 60_000); return () => clearInterval(t); }, []);
   if (!a?.settings) return null;
   const on = a.settings.on, last = a.last || {}, c = a.counts || {};
   const hm = iso => iso ? new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "";

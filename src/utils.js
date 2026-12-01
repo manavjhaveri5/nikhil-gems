@@ -9,7 +9,19 @@ export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true";
 // ── In-memory cache: fetch only requested keys, serve everything from RAM ──
 const _cache=new Map();
 let _lastFetchAt=0;
-const CACHE_TTL=10*60*1000; // 10 min — only re-hit Supabase after this long
+/* How long a copy counts as current without being re-read. It used to be 10
+   minutes, so every open tab downloaded every big key (stock 1.8 MB, orders
+   2.6 MB, finance 0.8 MB…) six times an hour whether or not anything had
+   changed; with a few tabs open that, plus re-reads on every save, wore out the
+   Micro database's disk and CPU until it stopped answering (1 Dec 2026). Every
+   write to app_data and app_rows bumps app_data_versions (a trigger), which tabs
+   check once a minute, so a key is now re-read when its version moves, not on
+   a timer. The TTL is only a safety net. */
+const CACHE_TTL=6*60*60*1000;
+const _serverRev=new Map(); // key → newest rev seen in app_data_versions
+const _keyRev=new Map();    // key → rev the cached copy is known to be at least as new as
+const _keyGen=new Map();    // key → bumped on each invalidation; a read begun before it is stale
+const _inflight=new Map();  // key → the read already under way
 const LS_CACHE_KEY="ng-sb-cache-v1";
 const LS_CACHE_TS ="ng-sb-cache-ts-v1";
 const LS_VERSION_TS="ng-appdata-version-ts-v1";
@@ -104,13 +116,25 @@ const _applyRows=async(k,items,deletes)=>{
   return true;
 };
 const _isFresh=k=>_cache.has(k)&&(Date.now()-(_keyFetchedAt.get(k)||0))<CACHE_TTL;
+/* Out of date: the copy stays on screen (stale-while-revalidate) and the next
+   loadK reads the new one behind it. Before the stored copy is read back, the
+   key is dropped instead, so an old stored copy can't come back over it.
+   A tab nobody is looking at doesn't re-read at all until it is looked at:
+   every save used to send every open tab, hidden or not, to download the
+   whole key again. */
+const _pendingNotify=new Set();
+const _isHidden=()=>typeof document!=="undefined"&&document.visibilityState==="hidden";
 const _invalidateKeys=keys=>{
   const wanted=[...new Set((keys||[]).filter(k=>k&&!DEPRECATED_KEYS.includes(k)))];
   if(!wanted.length)return;
-  // A row key keeps what it holds, so the refetch asks only for what changed.
-  wanted.forEach(k=>{if(_isRowKey(k)&&_cache.has(k)&&_rowMark.has(k)){_keyFetchedAt.delete(k);return;}_cache.delete(k);_keyFetchedAt.delete(k);if(!_hydrateDone)_droppedEarly.add(k);});
-  _lastFetchAt=0;
+  wanted.forEach(k=>{
+    _keyGen.set(k,(_keyGen.get(k)||0)+1);
+    _keyFetchedAt.delete(k);
+    _keyRev.delete(k);
+    if(!_hydrateDone){_cache.delete(k);_droppedEarly.add(k);}
+  });
   _persistCache();
+  if(_isHidden()){wanted.forEach(k=>_pendingNotify.add(k));return;}
   _notifyRefresh(wanted);
 };
 const _rememberVersionTs=ts=>{
@@ -169,7 +193,10 @@ const _flushCache=async()=>{
     const db=await _idb();
     await new Promise((res,rej)=>{
       const tx=db.transaction(IDB_STORE,"readwrite"),st=tx.objectStore(IDB_STORE);
-      puts.forEach(([k,v])=>st.put({v:_safeForLocalCache(v),ts:_keyFetchedAt.get(k)||Date.now()},k));
+      // rev: which version this copy is, so the next start can trust it without a download.
+      // mark/pos: a row key (listings) then asks only for rows changed since, not all 5 MB.
+      puts.forEach(([k,v])=>st.put({v:_safeForLocalCache(v),ts:_keyFetchedAt.get(k)||Date.now(),rev:_keyRev.get(k),
+        ...(_isRowKey(k)&&_rowMark.has(k)?{mark:_rowMark.get(k),pos:[..._posOf(k)]}:{})},k));
       dels.forEach(k=>st.delete(k));
       tx.oncomplete=res;tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error);
     });
@@ -203,6 +230,8 @@ const _hydrate=async()=>{
     _cache.set(k,row.v);
     _keyFetchedAt.set(k,0);
     _persistedRef.set(k,row.v);
+    if(row.rev!=null)_keyRev.set(k,row.rev);
+    if(row.mark&&Array.isArray(row.pos)&&_isRowKey(k)){_rowMark.set(k,row.mark);_rowPos.set(k,new Map(row.pos));}
   });
 };
 /* The localStorage copy older versions kept: read once for this first paint,
@@ -230,6 +259,7 @@ const _hydrated=DEMO_MODE?Promise.resolve():Promise.race([
   _hydrate().catch(()=>{}).finally(()=>{_hydrateDone=true;_persistCache();}),
   new Promise(r=>setTimeout(r,2000)),
 ]);
+let _ready=_hydrated; // + the first versions read, set up below
 if(typeof window!=="undefined"&&!DEMO_MODE)window.addEventListener("pagehide",()=>{_flushCache();});
 
 /* ── Loading from Supabase: a time limit, and retries ──────────────────────
@@ -239,7 +269,7 @@ if(typeof window!=="undefined"&&!DEMO_MODE)window.addEventListener("pagehide",()
    tried again after a pause that grows to 20s. An error the server actually
    returned (no access, a bad query) is not retried. */
 const _LOAD_LIMITS=[25000,40000,60000];
-const _LOAD_PAUSES=[2000,5000,10000,20000];
+const _LOAD_PAUSES=[2000,5000,10000,20000,40000];
 const _transient=e=>e?.name==="AbortError"||e?.transient||e instanceof TypeError||/fetch|network|timed out|load failed/i.test(e?.message||"");
 const _fetchKeys=async(keys,{silent=false,timeoutMs=_LOAD_LIMITS[0]}={})=>{
   const wanted=[...new Set(keys.filter(k=>k&&!DEPRECATED_KEYS.includes(k)))];
@@ -248,10 +278,18 @@ const _fetchKeys=async(keys,{silent=false,timeoutMs=_LOAD_LIMITS[0]}={})=>{
   const timer=setTimeout(()=>ctl.abort(),timeoutMs);
   const plain=[];
   let res={data:[]};
+  // The version known before reading: the copy that comes back is at least that new.
+  const revAt=new Map(wanted.map(k=>[k,_serverRev.get(k)]));
+  const genAt=new Map(wanted.map(k=>[k,_keyGen.get(k)||0]));
+  const settle=(k,now)=>{
+    if((_keyGen.get(k)||0)!==genAt.get(k))return; // changed while reading: stays stale, read again
+    _keyFetchedAt.set(k,now);
+    if(revAt.get(k)!=null)_keyRev.set(k,revAt.get(k));else _keyRev.delete(k);
+  };
   try{
     for(const k of wanted){
       if(!_isRowKey(k)){plain.push(k);continue;}
-      try{await _fetchRowKey(k,ctl.signal);_keyFetchedAt.set(k,Date.now());}
+      try{await _fetchRowKey(k,ctl.signal);settle(k,Date.now());}
       catch(e){if(_missingRowsTable(e)){_rowsMissing=true;plain.push(k);}else throw e;}
     }
     if(plain.length)res=await supabase.from("app_data").select("key,value").in("key",plain).abortSignal(ctl.signal);
@@ -269,13 +307,13 @@ const _fetchKeys=async(keys,{silent=false,timeoutMs=_LOAD_LIMITS[0]}={})=>{
   (data||[]).forEach(r=>{
     if(DEPRECATED_KEYS.includes(r.key))return;
     _cache.set(r.key,r.value);
-    _keyFetchedAt.set(r.key,now);
+    settle(r.key,now);
     found.add(r.key);
   });
   plain.forEach(k=>{
     if(!found.has(k)){
       _cache.set(k,[]);
-      _keyFetchedAt.set(k,now);
+      settle(k,now);
     }
   });
   _lastFetchAt=now;
@@ -289,12 +327,16 @@ const _fetchKeysRetrying=async(keys,opts={},attempts=Infinity)=>{
     try{return await _fetchKeys(keys,{...opts,timeoutMs:_LOAD_LIMITS[Math.min(i,_LOAD_LIMITS.length-1)]});}
     catch(e){
       if(!_transient(e)||i+1>=attempts)throw e;
-      await new Promise(r=>setTimeout(r,_LOAD_PAUSES[Math.min(i,_LOAD_PAUSES.length-1)]));
+      // Jittered, so tabs that failed together don't all come back at the same moment.
+      await new Promise(r=>setTimeout(r,_LOAD_PAUSES[Math.min(i,_LOAD_PAUSES.length-1)]*(0.75+Math.random()*0.5)));
     }
   }
 };
 
-const _queueKeyFetch=k=>new Promise((resolve,reject)=>{
+// A key already being read is joined, not read a second time: screens that
+// mount together, or one that re-renders while the database is slow, used to
+// stack up parallel downloads of the same multi-MB key.
+const _queueKeyFetch=k=>_inflight.has(k)?_inflight.get(k).then(()=>_cache.get(k)||[]):new Promise((resolve,reject)=>{
   if(!_batchResolvers.has(k))_batchResolvers.set(k,[]);
   _batchResolvers.get(k).push({resolve,reject});
   _batchKeys.add(k);
@@ -305,12 +347,16 @@ const _queueKeyFetch=k=>new Promise((resolve,reject)=>{
     _batchKeys=new Set();
     _batchResolvers=new Map();
     _batchTimer=null;
+    // A screen waiting on this has nothing to show without it: keep trying.
+    const run=_fetchKeysRetrying(keys);
+    keys.forEach(key=>_inflight.set(key,run));
     try{
-      // A screen waiting on this has nothing to show without it: keep trying.
-      await _fetchKeysRetrying(keys);
+      await run;
       keys.forEach(key=>(resolvers.get(key)||[]).forEach(r=>r.resolve(_cache.get(key)||[])));
     }catch(e){
       keys.forEach(key=>(resolvers.get(key)||[]).forEach(r=>r.reject(e)));
+    }finally{
+      keys.forEach(key=>{if(_inflight.get(key)===run)_inflight.delete(key);});
     }
   },0);
 });
@@ -330,6 +376,8 @@ export const warmCache=()=>{
 if(typeof document!=="undefined"&&!DEMO_MODE){
   document.addEventListener("visibilitychange",()=>{
     if(document.visibilityState!=="visible")return;
+    // What changed while nobody was looking is read now, once.
+    if(_pendingNotify.size){const ks=[..._pendingNotify];_pendingNotify.clear();_notifyRefresh(ks);}
     _catchUpVersions().catch(()=>{});
     if((Date.now()-_lastFetchAt)<CACHE_TTL)return;
     _lastFetchAt=Date.now();
@@ -341,16 +389,35 @@ if(typeof document!=="undefined"&&!DEMO_MODE){
   window.addEventListener("online",()=>_catchUpVersions().catch(()=>{}));
 }
 
+/* The first read takes the whole versions table (one small row per key): a
+   copy kept on this device whose version still matches is current, and is
+   used without downloading it again. After that, only what changed since. */
+let _versionsKnown=false;
 const _catchUpVersions=async()=>{
   if(DEMO_MODE)return;
+  const full=!_versionsKnown;
+  const before=_lastVersionTs;
   let q=supabase.from("app_data_versions").select("key,ts,rev").order("ts",{ascending:true});
-  if(_lastVersionTs)q=q.gt("ts",_lastVersionTs);
+  if(!full&&before)q=q.gt("ts",before);
   const{data,error}=await q;
   if(error)return; // migration may not be applied yet; broadcast fallback still works
+  if(full)await _hydrated;
   const rows=(data||[]).filter(r=>r?.key&&!DEPRECATED_KEYS.includes(r.key));
-  if(!rows.length)return;
-  rows.forEach(r=>_rememberVersionTs(r.ts));
-  _invalidateKeys(rows.map(r=>r.key));
+  const changed=[];
+  const now=Date.now();
+  rows.forEach(r=>{
+    _rememberVersionTs(r.ts);
+    _serverRev.set(r.key,r.rev);
+    if(_cache.has(r.key)&&_keyRev.get(r.key)===r.rev){
+      if(!_inflight.has(r.key)&&!_isFresh(r.key))_keyFetchedAt.set(r.key,now); // the copy here is this version
+      return;
+    }
+    // Full read: a copy without a known version is only out of date if it changed since we last looked.
+    if(full&&!(before&&new Date(r.ts).getTime()>new Date(before).getTime()))return;
+    changed.push(r.key);
+  });
+  _versionsKnown=true;
+  if(changed.length)_invalidateKeys(changed);
 };
 
 // Invalidation. Each tab broadcasts its own saves on "ng-appdata-invalidate"
@@ -360,7 +427,8 @@ const _catchUpVersions=async()=>{
 // whole WAL, including every large app_data write; on 20 Nov 2026 those reads hit
 // statement timeouts and exhausted the DB pool for ~30 min. Polling avoids that.
 if(!DEMO_MODE){
-  _catchUpVersions().catch(()=>{});
+  // Screens wait for this (at most 4s) so a current copy on the device isn't downloaded again.
+  _ready=Promise.race([_catchUpVersions().catch(()=>{}),new Promise(r=>setTimeout(r,4000))]).then(()=>_hydrated);
   setInterval(()=>{
     if(typeof document!=="undefined"&&document.visibilityState!=="visible")return;
     _catchUpVersions().catch(()=>{});
@@ -403,7 +471,7 @@ export const loadK=async k=>{
     const{DEMO_DATA}=await import("./demoData.js");
     return DEMO_DATA[k]||[];
   }
-  await _hydrated;
+  await _ready;
   if(_isFresh(k))return _cache.get(k);
   if(_cache.has(k)){
     _queueKeyFetch(k).catch(()=>{});
@@ -415,7 +483,15 @@ export const loadK=async k=>{
 
 export const loadKFresh=async k=>{
   if(DEMO_MODE)return loadK(k);
-  // Read just before a write: three tries, then the caller's fallback takes over.
+  await _ready;
+  /* Read just before a write. If the copy here is the version the server has,
+     it is the current one: one tiny row is read instead of the whole key (a
+     stock save used to download all 1.8 MB first). */
+  if(!_isRowKey(k)&&_cache.has(k)&&_keyRev.has(k)&&!_inflight.has(k)){
+    const{data,error}=await supabase.from("app_data_versions").select("rev").eq("key",k).maybeSingle();
+    if(!error&&data&&data.rev===_keyRev.get(k))return _cache.get(k);
+  }
+  // Three tries, then the caller's fallback takes over.
   await _fetchKeysRetrying([k],{silent:true},3);
   return _cache.has(k)?_cache.get(k):[];
 };
@@ -449,7 +525,7 @@ export const syncOfflineQueue=async()=>{
       }
       const value=Array.isArray(item.v)?await _mergeArrayAgainstFresh(item.k,item.v,item.base):item.v;
       _cache.set(item.k,value);
-      _keyFetchedAt.set(item.k,Date.now());
+      _keyFetchedAt.set(item.k,Date.now());_keyRev.delete(item.k);
       _persistCache();
       await _putValueK(item.k,value);
     }catch{failed.push(item);}
@@ -507,7 +583,7 @@ export const saveK=async(k,d,{merge=true}={})=>{
   const prev=_cache.has(k)?_cache.get(k):undefined;
   const persisted=_safeForLocalCache(d);
   _cache.set(k,persisted);            // update cache immediately so UI stays snappy
-  _keyFetchedAt.set(k,Date.now());
+  _keyFetchedAt.set(k,Date.now());_keyRev.delete(k);
   _persistCache();            // keep the device copy in sync so next load is fresh
 
   // If offline: queue the write and return — UI already has the latest data
@@ -523,7 +599,7 @@ export const saveK=async(k,d,{merge=true}={})=>{
 
   const value=merge&&Array.isArray(persisted)?await _mergeArrayAgainstFresh(k,persisted,prev):persisted;
   _cache.set(k,value);
-  _keyFetchedAt.set(k,Date.now());
+  _keyFetchedAt.set(k,Date.now());_keyRev.delete(k);
   _persistCache();
   await _putValueK(k,value);
   /* The merge can bring back rows this device never had — an invoice another
@@ -546,7 +622,7 @@ const _upsertLocalItem=(arr,item,{prepend=true}={})=>{
 const _deleteLocalItem=(arr,id)=>_arrayValue(arr).filter(x=>x?.id!==id);
 const _setCachedValue=(k,value)=>{
   _cache.set(k,_safeForLocalCache(value));
-  _keyFetchedAt.set(k,Date.now());
+  _keyFetchedAt.set(k,Date.now());_keyRev.delete(k);
   _persistCache();
   _notifyRefresh([k]);
 };
@@ -742,7 +818,7 @@ export const logActivity=async(entry)=>{
     const rec={id:uid(),ts:new Date().toISOString(),...entry};
     const next=[rec,...curr].slice(0,200);
     _cache.set(ACT_KEY,next);
-    _keyFetchedAt.set(ACT_KEY,Date.now());
+    _keyFetchedAt.set(ACT_KEY,Date.now());_keyRev.delete(ACT_KEY);
     saveK(ACT_KEY,next).catch(()=>{});
     _actChannel.send({type:"broadcast",event:"act",payload:rec}).catch(()=>{});
   }catch(e){console.warn("logActivity:",e);}

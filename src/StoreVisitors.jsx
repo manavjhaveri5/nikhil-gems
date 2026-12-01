@@ -77,8 +77,9 @@ export default function VisitorsTab({ showToast, site }) {
       else { showToast("⚠ " + e.message); setEvents([]); }
     }
   }, [range, staff, showToast]);
-  useEffect(() => { load(); const t = setInterval(load, 60e3); return () => clearInterval(t); }, [load]);
-  useEffect(() => { loadLive(); const t = setInterval(loadLive, 10e3); return () => clearInterval(t); }, [loadLive]);
+  // Only while someone can see the page: a tab left open in the background kept reading every 10 seconds.
+  useEffect(() => { load(); const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, 60e3); return () => clearInterval(t); }, [load]);
+  useEffect(() => { loadLive(); const t = setInterval(() => { if (document.visibilityState === "visible") loadLive(); }, 10e3); return () => clearInterval(t); }, [loadLive]);
 
   const s = useMemo(() => {
     // Turned-away visits (blocked cities, VPNs) are counted on their own, never as visits.
