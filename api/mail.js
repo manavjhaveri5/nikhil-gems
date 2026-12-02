@@ -4,6 +4,7 @@ import { outreachSend, outreachCheck, outreachCounts, outreachScan, outreachTick
 import { tradeApproved, checkoutFollowup, orderShipped } from "../lib/mailTemplates.js";
 import * as list from "../lib/mailList.js";
 import * as weekly from "../lib/weekly.js";
+import { reviewTick, buildMail as reviewMail, dueOrders as reviewsDue } from "../lib/reviewAsk.js";
 import { omniList, rowsOf, buildCampaignHtml } from "./omnisend.js";
 
 const STORE = "https://eartheditions.co";
@@ -59,6 +60,8 @@ export default async function handler(req, res) {
     const t0 = Date.now(), bridge = bridgeCall(), out = {};
     try { out.weekly = await weekly.tick({ bridge }); } catch (e) { console.error("weekly tick", e.message); out.weekly = { error: e.message }; }
     try { out.outreach = await outreachTick({ bridge, budgetMs: Math.max(0, 280_000 - (Date.now() - t0)) }); } catch (e) { console.error("outreach tick", e.message); out.outreach = { error: e.message }; }
+    // Thank-you + review email a day after an eartheditions.co order is delivered (lib/reviewAsk.js).
+    try { out.reviews = await reviewTick({ send: sendTx }); } catch (e) { console.error("review tick", e.message); out.reviews = { error: e.message }; }
     // The daily outreach note to Sir on Telegram (09:00 IST, once a day).
     try { const d = await outreachDigest(); if (!d.skipped) out.digest = { sent: !!d.sent, error: d.error }; } catch (e) { console.error("outreach digest", e.message); out.digest = { error: e.message }; }
     return res.status(out.weekly?.error && out.outreach?.error ? 502 : 200).json(out);
@@ -70,6 +73,19 @@ export default async function handler(req, res) {
   if (req.body?.action === "store_mail") return storeMail(req, res);
   if (String(req.body?.action || "").startsWith("gmail_")) return gmail(req, res);
   if (req.body?.template === "order_shipped") return shipStoreOrder(req, res);
+  // The review email for one order, to check it: dry returns it; test_to sends it to a team address
+  // (or the signed-in user) without touching the order. due lists the orders the next tick would email.
+  if (req.body?.template === "review_ask") {
+    const db = adminClient();
+    if (req.body.due) return res.json({ due: (await reviewsDue(db, { ignoreHours: true })).map(o => o.number) });
+    const { data: o } = await db.from("store_orders").select("number,name,lines").eq("number", String(req.body.number || "")).maybeSingle();
+    if (!o) return res.status(404).json({ error: "No such order" });
+    const mail = reviewMail(o);
+    const to = String(req.body.test_to || "").trim().toLowerCase();
+    if (!to) return res.json(mail);
+    if (!/@eartheditions\.co$/.test(to) && to !== String(req.user?.email || "").toLowerCase()) return res.status(403).json({ error: "Test emails only go to a team address" });
+    return res.json(await sendTx({ to, ...mail, subject: `[Test] ${mail.subject}` }));
+  }
   let b = req.body;
   if (typeof b === "string") { try { b = JSON.parse(b); } catch { b = {}; } }
   let to = String(b?.to || "").trim();
