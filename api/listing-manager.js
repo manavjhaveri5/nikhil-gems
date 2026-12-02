@@ -16,6 +16,7 @@ import { endEbayItem } from "./ebay.js";
 import { storeOrderRows } from "../lib/storeOrderRows.js";
 import { withStandLine } from "../lib/standLine.js";
 import { rajSnapshot, rajFallback } from "../lib/raj.js";
+import { runAgent } from "../lib/agents.js";
 import { rajAudit } from "../lib/raj-audit.js";
 import { draftFixes } from "../lib/raj-fixes.js";
 import { EE_SECTIONS, eeSectionFor } from "../lib/eeSections.js";
@@ -2170,6 +2171,15 @@ async function listingHandler(req, res) {
       const snap = await rajSnapshot({ sb: adminClient(), base });
       return res.json({ ok: true, id: snap.id, day: snap.day, errors: snap.errors });
     } catch (e) { console.error("raj:", e); return res.status(500).json({ error: e.message || String(e) }); }
+  }
+
+  /* Raj's morning briefing and Alex's / Soniya's Monday work, written by Claude on the
+     server (lib/agents.js), so they run with the Mac asleep. Postgres knocks with the 'raj'
+     key; `dry` returns the output without writing anything or messaging Sir. */
+  if (action === "agent_run") {
+    if (!(await cronKeyOk(req, "raj"))) return res.status(401).json({ error: "Unauthorized" });
+    try { return res.json({ ok: true, ...(await runAgent({ sb: adminClient(), base: `https://${req.headers.host}`, job: String(body.job || ""), dry: body.dry === true, force: body.force === true })) }); }
+    catch (e) { console.error("agent:", e); return res.status(500).json({ error: e.message || String(e) }); }
   }
 
   if (action === "etsy_queue_tick") {

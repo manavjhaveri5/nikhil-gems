@@ -19,7 +19,8 @@
       "maxDuration": 300
     },
     "api/listing-manager.js": {
-      "maxDuration": 300
+      "maxDuration": 300,
+      "includeFiles": "{scripts/raj/RAJ.md,scripts/soniya/SONIYA.md,scripts/alex/ALEX.md,scripts/ads/AD-HISTORY.md,src/soniya/brief.md,src/alex/brief.md}"
     },
     "api/ebay.js": {
       "maxDuration": 300
