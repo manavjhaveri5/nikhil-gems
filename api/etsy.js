@@ -1407,7 +1407,41 @@ async function etsyHandler(req, res) {
       return res.json(putData);
     }
 
-    return res.status(400).json({ error: "Unknown action. Use: ping, shop, orders, pulse, listing_pulse, published, listing_brief, renewal_queue, renewal_stats, renewal_ledger, renewal_listing, link_check, receipt, complete_order, add_tracking, listings, listings_all, listing_images, listing, upload_listing_image, upload_listing_video, delete_listing_image, update_listing, update_inventory" });
+    // ── get_inventory / set_inventory: read or replace a listing's whole inventory.
+    // update_inventory only sets one price/quantity on every product; adding or
+    // reshaping variation options (e.g. facet choices on the gold wand) needs the
+    // full products array. set_inventory checks the listing belongs to this shop,
+    // then PUTs the body as given (products + *_on_property), nothing merged.
+    if (action === "get_inventory" || action === "set_inventory") {
+      if (!token) return res.status(401).json({ error: "OAuth token required" });
+      const { listing_id } = req.query;
+      if (!/^\d+$/.test(String(listing_id || ""))) return res.status(400).json({ error: "listing_id required" });
+      const inventoryUrl = `https://openapi.etsy.com/v3/application/listings/${listing_id}/inventory`;
+      if (action === "get_inventory") {
+        const r = await fetch(inventoryUrl, { headers: authHeaders });
+        const { data } = await readJsonish(r);
+        return res.status(r.ok ? 200 : r.status).json(r.ok ? data : { error: etsyMessage(data), details: data });
+      }
+      if (req.method !== "POST") return res.status(405).json({ error: "POST required" });
+      const body = req.body || {};
+      if (!Array.isArray(body.products) || !body.products.length) return res.status(400).json({ error: "products[] required" });
+      const lr = await fetch(`https://openapi.etsy.com/v3/application/listings/${listing_id}`, { headers: pubHeaders });
+      const { data: ld } = await readJsonish(lr);
+      if (!lr.ok || String(ld.shop_id) !== String(sid)) return res.status(403).json({ error: `Listing ${listing_id} is not in ${etsyShop().name}` });
+      const put = {
+        products: body.products,
+        price_on_property: body.price_on_property || [],
+        quantity_on_property: body.quantity_on_property || [],
+        sku_on_property: body.sku_on_property || [],
+      };
+      if (Array.isArray(body.readiness_state_on_property)) put.readiness_state_on_property = body.readiness_state_on_property;
+      const r = await fetch(inventoryUrl, { method: "PUT", headers: { ...authHeaders, "Content-Type": "application/json" }, body: JSON.stringify(put) });
+      const { text, data } = await readJsonish(r);
+      console.log("[etsy set_inventory]", listing_id, r.status, text.slice(0, 300));
+      return res.status(r.ok ? 200 : r.status).json(r.ok ? data : { error: `Inventory update failed: ${etsyMessage(data)}`, details: data });
+    }
+
+    return res.status(400).json({ error: "Unknown action. Use: ping, shop, orders, pulse, listing_pulse, published, listing_brief, renewal_queue, renewal_stats, renewal_ledger, renewal_listing, link_check, receipt, complete_order, add_tracking, listings, listings_all, listing_images, listing, upload_listing_image, upload_listing_video, delete_listing_image, update_listing, update_inventory, get_inventory, set_inventory" });
   } catch (e) {
     return res.status(500).json({ error: e.message });
   }
