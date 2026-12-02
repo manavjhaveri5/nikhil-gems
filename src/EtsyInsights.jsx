@@ -209,7 +209,8 @@ function ActionCard({ id, icon, title, why, rows, render, empty, accent }) {
    the high end doesn't, test the rest. */
 const PRIOR_VIEWS = 300, Z80 = 1.2816;
 function adPlan(live, { margin, cpc, offsiteShare }) {
-  const fees = 0.11 + offsiteShare; // Etsy's 6.5% + payment processing ~4% + the listing fee, and offsite fees spread over sales
+  // Etsy's whole cut is 30% (Sir, 2 Dec 2026), offsite fees included; never less than what the orders show.
+  const fees = Math.max(0.30, 0.11 + offsiteShare);
   const contrib = Math.max(0.05, margin - fees);
   const rows = live.map(l => ({ ...l, v180: Math.max(l.units180, Math.round(l.views * Math.min(1, 180 / Math.max(1, l.age)))) }));
   const V = rows.reduce((a, r) => a + r.v180, 0), U = rows.reduce((a, r) => a + r.units180, 0);
@@ -664,7 +665,7 @@ function AdStrategy({ m, onPrice, hist }) {
         <label>Margin on the stone <input style={inp} value={Math.round(as.margin * 100)} onChange={e => setA("margin", Math.min(95, +e.target.value || 0) / 100)} />%</label>
         <label>Cost per click $<input style={inp} value={as.cpc} onChange={e => setA("cpc", e.target.value.replace(/[^\d.]/g, ""))} /></label>
         <span>→ each $1 of sales leaves <b style={{ color: C.ink }}>{usd2(plan.contrib)}</b> · break-even <b style={{ color: C.ink }}>{usd2(plan.breakEvenRoas)}</b> sales per $1 of ads · shop converts <b style={{ color: C.ink }}>{(plan.m * 100).toFixed(2)}%</b> of views</span>
-        <span style={{ fontSize: 11, color: C.inkFaint, flexBasis: "100%" }}>Cost per click: Etsy Ads shows spend and clicks — divide one by the other. Margin: what's left after what the stone cost you. Fees (Etsy ~11%, plus offsite fees at {pct(m.offsiteShare)} of sales) are taken off already.</span>
+        <span style={{ fontSize: 11, color: C.inkFaint, flexBasis: "100%" }}>Cost per click: Etsy Ads shows spend and clicks — divide one by the other. Margin: what's left after what the stone cost you. Fees (Etsy's 30% all in, offsite fees included — they run at {pct(m.offsiteShare)} of sales) are taken off already.</span>
       </div>
 
       {/* the budget call */}

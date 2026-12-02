@@ -38,13 +38,16 @@ export function etsyNow(orders = []) {
   return { sale, orders: recent.length, tax, taxShare: last100.length ? taxed.length / last100.length : 0, taxWhere };
 }
 
-/* What each platform keeps of a sale — fixed, so never asked for. Etsy:
-   transaction, payment processing and listing fees together; eBay: final
+/* What each platform keeps of a sale — fixed, so never asked for. Etsy: 30%
+   all in, per Sir (2 Dec 2026). The order itself shows ~17-18% (transaction,
+   processing, offsite ads); listing and renewal fees, Etsy Ads, GST on fees and
+   currency conversion take it to 30%. At 11% Etsy prices looked profitable and
+   were a loss on the books, so the floor price now covers the whole cut. eBay: final
    value fee and payments; the two sites: card processing. */
 /* Wholesale is paid by wire, not by card, so there is no percentage to take.
    Charging 3% of a $600 kilo invented a Rs 1,734 cost that nobody pays. */
-const FEES = { etsy: .11, etsy_ee: .11, ebay: .15, store: .03, trade: 0, store_in: .0236 };
-const FEE_NAME = { etsy: "Etsy fees", etsy_ee: "Etsy fees", ebay: "eBay fees", store: "Card fees", trade: "Card fees", store_in: "Razorpay 2% + GST" };
+const FEES = { etsy: .30, etsy_ee: .30, ebay: .15, store: .03, trade: 0, store_in: .0236 };
+const FEE_NAME = { etsy: "Etsy fees, ads & charges", etsy_ee: "Etsy fees, ads & charges", ebay: "eBay fees", store: "Card fees", trade: "Card fees", store_in: "Razorpay 2% + GST" };
 
 const PLACE = {
   etsy: "Retail, worldwide · Atyahara shop",
