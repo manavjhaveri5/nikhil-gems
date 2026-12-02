@@ -432,8 +432,13 @@ async function postTikTok({ text, video, mode = "draft", tt = {} }) {
     return d.data || {};
   };
   const { buf } = await download(video);
-  const size = buf.length, CHUNK = 10 * 1024 * 1024;
-  const chunk = size <= CHUNK ? size : CHUNK, count = Math.max(1, Math.floor(size / chunk));
+  // TikTok's chunk rules: a file up to 64 MB goes up whole (chunk_size equal to
+  // video_size: when the count is 1, TikTok rejects any other chunk_size, which
+  // is what broke 10–20 MB videos); a bigger one in 10 MB chunks, the count
+  // rounded down, and the last chunk takes the remainder.
+  const size = buf.length, MB = 1024 * 1024, WHOLE = 64 * MB, CHUNK = 10 * MB;
+  if (!size) fail(502, "TikTok: the video file came back empty");
+  const chunk = size <= WHOLE ? size : CHUNK, count = Math.max(1, Math.floor(size / chunk));
   const source_info = { source: "FILE_UPLOAD", video_size: size, chunk_size: chunk, total_chunk_count: count };
   let init, privacy = "";
   if (mode === "post") {
