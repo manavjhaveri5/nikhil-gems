@@ -24517,15 +24517,17 @@ function BoiRemittanceForm({showToast}){
     return"";
   };
   const docKind=(label,name)=>kindIn(label)||kindIn(name)||"other";
-  const kindName=k=>({adv:"Inward Remittance Advice",sb:"Shipping Bill",inv:form.purpose==="a"?"Commercial Invoice":"Invoice / Proforma / PO",awb:"AWB / Bill of Lading",other:"Other document"})[k];
-  const kindLabel=k=>({adv:"Inward Advice",sb:"Shipping Bill",inv:form.purpose==="a"?"Commercial Invoice":"Proforma / PO",awb:"AWB",other:""})[k];
+  const kindName=k=>({adv:"Inward Remittance Advice",sb:"Shipping Bill",inv:form.purpose==="a"?"Commercial Invoice":"Invoice / Proforma / PO",awb:"AWB / Bill of Lading",ebf:"BOI Export Bill form",other:"Other document"})[k];
+  const kindLabel=k=>({adv:"Inward Advice",sb:"Shipping Bill",inv:form.purpose==="a"?"Commercial Invoice":"Proforma / PO",awb:"AWB",ebf:"BOI Export Bill form",other:""})[k];
   // Keyed by file, so one AWB on two invoices is one tick and goes in once.
   const boiInvDocs=boiLinked.flatMap(inv=>(inv.attachments||[]).filter(a=>a?.url&&!/^boi\b/i.test(a.label||"")).map(a=>({...a,key:`att:${a.url}`,invId:inv.id,invNo:inv.invNo,kind:docKind(a.label,a.fileName||a.name)})));
   const docPicked=d=>docPicks[d.key]??d.kind!=="other";
   const boiSet=(()=>{
     // The inward advice goes straight after the form: it is the payment the form disposes of.
     const needs=form.purpose==="a"?["adv","sb","inv","awb"]:form.purpose==="b"?["adv","inv"]:[];
-    const order=form.purpose==="a"?["adv","sb","inv","awb","other"]:["adv","inv","sb","awb","other"];
+    // Against a shipment, each invoice's BOI Export Bill form (Export Recon's
+    // generator) goes in too, made from the same invoice record the check reads.
+    const order=form.purpose==="a"?["adv","sb","inv","awb","ebf","other"]:["adv","inv","sb","awb","other"];
     // One entry per invoice the form names: its record when it's in Invoicing.
     const named=[],seenId=new Set();
     for(const ref of form.invoices){
@@ -24548,6 +24550,14 @@ function BoiRemittanceForm({showToast}){
         boiInvDocs.filter(d=>d.kind===k).forEach(d=>{if(shown.has(d.key))return;shown.add(d.key);items.push({key:d.key,kind:k,from:"attached",att:d,invNo:d.invNo,on:docPicked(d)});});
         form.docs.filter(d=>docKind(d.label,d.name)===k).forEach(d=>items.push({key:d.id,kind:k,from:"added",doc:d,on:true}));
         if(needs.includes(k)&&!items.some(i=>i.kind===k&&i.on)){const m={key:"miss:adv",kind:k,missing:true,invNo:""};items.push(m);missing.push(m);}
+        continue;
+      }
+      if(k==="ebf"){
+        for(const n of named){
+          if(!n.rec||invIsProforma(n.rec))continue;
+          const key=`ebf:${n.rec.id}`;
+          items.push({key,kind:k,from:"ebf",rec:n.rec,invNo:n.no,on:docPicks[key]??true});
+        }
         continue;
       }
       const gaps=[];
@@ -24726,6 +24736,36 @@ function BoiRemittanceForm({showToast}){
   /* The set check: reads the shipping bill, label/AWB, inward advice and any
      invoice file going in, then compares invoice ↔ shipping bill, HAWB ↔ AWB and
      remitter ↔ buyer. Each document is read once (cached by its key). */
+  /* The BOI Export Bill form, made by the same generator as Export Recon's
+     "✨ Generate BOI", from the invoice record. Kept on the invoice as its BOI
+     Declaration (an earlier generated one is replaced, so the form on file
+     always carries the invoice's current figures). */
+  const makeBoiExportBill=async(rec,buyers=ngBuyers)=>{
+    const {makeNgExportBill}=await import("./src/fillExportBillForm.js");
+    const buyer=buyers.find(b=>b.id===rec.buyerId);
+    return makeNgExportBill(rec,{...buyer,name:rec._resolvedBuyer||rec.buyerName||rec.buyer||buyer?.name||""});
+  };
+  const isMadeExportBill=a=>/^BOI_Export_Bill_/i.test(a?.fileName||a?.name||"");
+  const keepExportBills=async made=>{
+    const atts=new Map();
+    for(const m of made)atts.set(m.id,{...await uploadInvoiceShipmentAttachment("ng",m.id,new File([m.bytes],m.fileName,{type:"application/pdf"}),"BOI Declaration"),slot:"decl"});
+    const patch=inv=>atts.has(inv.id)?{...inv,attachments:[...(Array.isArray(inv.attachments)?inv.attachments:[]).filter(a=>!isMadeExportBill(a)),atts.get(inv.id)]}:inv;
+    const fresh=await loadKFresh("ng-invoices-v2");
+    await saveK("ng-invoices-v2",(Array.isArray(fresh)?fresh:[]).map(patch));
+    setNgInvoices(list=>list.map(patch));
+  };
+  const [ebfBusy,setEbfBusy]=useState("");
+  const previewExportBill=async(rec,keep)=>{
+    setEbfBusy(rec.id);
+    try{
+      const made=await makeBoiExportBill(rec);
+      const url=URL.createObjectURL(new Blob([made.bytes],{type:"application/pdf"}));
+      window.open(url,"_blank");setTimeout(()=>URL.revokeObjectURL(url),60000);
+      if(keep){await keepExportBills([{id:rec.id,invNo:rec.invNo,...made}]);showToast(`✓ BOI Export Bill form for ${rec.invNo} made and kept on the invoice`);}
+    }catch(e){showToast("Couldn't make the Export Bill form — "+(e?.message||"try again"));}
+    finally{setEbfBusy("");}
+  };
+
   const checkSig=[form.purpose,form.remName.trim(),...boiLinked.map(i=>`${i.id}:${i.totalAmt}`),...boiSet.items.filter(i=>i.on&&!i.missing).map(i=>i.key)].join("|");
   const checkFresh=check&&!check.reading&&check.sig===checkSig;
   const runCheck=async()=>{
@@ -24792,13 +24832,18 @@ function BoiRemittanceForm({showToast}){
         return src?{...ref,srcId:src.id,no:src.invNo||ref.no,date:src.date||ref.date}:ref;
       });
       // The set, in the order shown. One that can't be read is named, not dropped.
-      const documents=[],failed=[];
+      const documents=[],failed=[],ebfMade=[];
       for(const it of boiSet.items){
         if(!it.on||it.missing)continue;
-        const what=it.from==="added"?(it.doc.label||it.doc.name):it.from==="record"?(invIsProforma(it.rec)?"Proforma Invoice":"Commercial Invoice"):(it.att.label||kindName(it.kind));
+        const what=it.from==="ebf"?"BOI Export Bill form":it.from==="added"?(it.doc.label||it.doc.name):it.from==="record"?(invIsProforma(it.rec)?"Proforma Invoice":"Commercial Invoice"):(it.att.label||kindName(it.kind));
         const name=`${what}${it.invNo?` · ${it.invNo}`:""}`;
         try{
-          if(it.from==="record"){
+          if(it.from==="ebf"){
+            const rec=freshInvoices.find(inv=>inv.id===it.rec.id)||it.rec;
+            const made=await makeBoiExportBill(rec,freshBuyers);
+            documents.push({label:name,kind:"pdf",bytes:made.bytes});
+            ebfMade.push({id:rec.id,invNo:rec.invNo,...made});
+          }else if(it.from==="record"){
             const rec=freshInvoices.find(inv=>inv.id===it.rec.id)||it.rec;
             // Made on the stationery, which already carries the stamp on every page.
             documents.push({label:name,kind:"pdf",stamped:true,bytes:await renderInvoicePacketPdf(rec,freshBuyers,"ng")});
@@ -24888,6 +24933,10 @@ function BoiRemittanceForm({showToast}){
             showToast(`✓ ${uploadedAtt?"Attached to":"Saved on"} ${nos}${shipDate?` · expected shipping ${fmtDate(shipDate)} kept for next time`:""}`);
           }catch(e){console.error("BOI save on invoice failed:",e);}
         }
+      }
+      if(ebfMade.length){
+        try{await keepExportBills(ebfMade);showToast(`✓ BOI Export Bill form kept on ${ebfMade.map(m=>m.invNo).join(", ")} — in Export Recon's BOI Declaration column too`);}
+        catch(e){console.error("Export Bill form not kept:",e);showToast("Downloaded, but the Export Bill form couldn't be kept on the invoice: "+(e?.message||"check connection"));}
       }
     }catch(e){showToast("Error: "+e.message);}
     finally{setGenerating(false);}
@@ -25009,7 +25058,7 @@ function BoiRemittanceForm({showToast}){
     }
     // Each document with the invoice it belongs to; the advice photographed in pages is one item.
     const attached=["BOI disposal form",...boiSet.items.filter(i=>i.on&&!i.missing).map(i=>{
-      const what=i.from==="added"?(i.doc.label||i.doc.name):i.from==="record"?(invIsProforma(i.rec)?"Proforma invoice":"Commercial invoice"):(i.att.label||kindName(i.kind));
+      const what=i.from==="ebf"?"BOI Export Bill form":i.from==="added"?(i.doc.label||i.doc.name):i.from==="record"?(invIsProforma(i.rec)?"Proforma invoice":"Commercial invoice"):(i.att.label||kindName(i.kind));
       return i.kind==="adv"||!i.invNo?what:`${what} — ${i.invNo}`;
     })].reduce((out,a)=>{const last=out[out.length-1];if(last?.a===a)last.n++;else out.push({a,n:1});return out;},[]).map(x=>x.n>1?`${x.a} (${x.n} pages)`:x.a);
     const purpose=form.purpose==="a"?"Export of goods — already shipped"
@@ -25275,6 +25324,20 @@ function BoiRemittanceForm({showToast}){
                     it.on?"on":"off",it.kind==="adv"?"Inward Advice":undefined)}
                 </label>
               );
+              if(it.from==="ebf"){
+                const kept=(it.rec.attachments||[]).filter(isMadeExportBill).slice(-1)[0];
+                return(
+                  <label key={it.key} style={{display:"block",cursor:"pointer"}}>
+                    {row(it.key,num,
+                      <><input type="checkbox" checked={it.on} onChange={e=>setDocPicks(p=>({...p,[it.key]:e.target.checked}))}/>
+                        <span style={strong}>BOI Export Bill form</span>
+                        <span style={{...faint,flex:1}}>made from the invoice · {it.rec.currency||form.currency} {money2(+it.rec.totalAmt||0)}{kept?" · one on file, replaced on download":""}</span>
+                        <span style={{fontSize:10.5,color:C.inkMid,flexShrink:0}}>{it.invNo}</span></>,
+                      <button type="button" disabled={ebfBusy===it.rec.id} onClick={e=>{e.preventDefault();e.stopPropagation();previewExportBill(it.rec,!kept);}} title={kept?"Open the form as it will go":"Make the form now, open it and keep it on the invoice"} style={{...smallBtn(C.blue,C.blueBg),padding:"3px 10px",fontSize:11,flexShrink:0,opacity:ebfBusy===it.rec.id?.5:1}}>{ebfBusy===it.rec.id?"Making…":kept?"View":"✨ Generate"}</button>,
+                      it.on?"on":"off")}
+                  </label>
+                );
+              }
               if(it.from==="record")return row(it.key,num,
                 <><span style={strong}>{invIsProforma(it.rec)?"Proforma Invoice":"Commercial Invoice"}</span><span style={{...faint,flex:1}}>made from the invoice record</span><span style={{fontSize:10.5,color:C.inkMid,flexShrink:0}}>{it.invNo}</span></>,null,"on");
               const d=it.doc;
@@ -25336,7 +25399,7 @@ function BoiRemittanceForm({showToast}){
         <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:check?10:0}}>
           <div style={{flex:1}}>
             <div style={{fontSize:13,fontWeight:700,color:C.ink}}>Set check</div>
-            <div style={{fontSize:11.5,color:C.inkMid,lineHeight:1.5}}>Invoice ↔ shipping bill · HAWB on the shipping bill ↔ AWB on the label · remitter on the advice ↔ invoice buyer. Runs on its own before the download.</div>
+            <div style={{fontSize:11.5,color:C.inkMid,lineHeight:1.5}}>Invoice ↔ shipping bill (the Export Bill form carries the invoice amount, so it must match too) · HAWB on the shipping bill ↔ AWB on the label · remitter on the advice ↔ invoice buyer. Runs on its own before the download.</div>
           </div>
           <button type="button" onClick={()=>runCheck().catch(e=>{setCheck(null);showToast("Check failed — "+(e?.message||"try again"));})} disabled={check?.reading} style={{...smallBtn(C.blue,C.blueBg),opacity:check?.reading?.5:1,flexShrink:0}}>{check?.reading?"Reading documents…":checkFresh?"Check again":"Check the set"}</button>
         </div>

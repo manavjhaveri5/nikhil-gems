@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { loadK, loadKFresh, saveK, mob, onCacheRefresh, upsertVersionedItemK, deleteVersionedItemK } from "./utils.js";
 import { uploadToStorage } from "./storageUtils.js";
-import { fillExportBillForm } from "./fillExportBillForm.js";
+import { makeNgExportBill } from "./fillExportBillForm.js";
 import atyaharaSeedBundle from "./exportReconAtyaharaSeed.json";
 import { invRemitLinks, withRemitLink, withoutRemitLink, atFircMissing } from "./remittances.js";
 import RemittanceRegister from "./RemittanceRegister.jsx";
@@ -541,15 +541,6 @@ const learner = (() => {
    shows up on the invoice inside the Invoices module and vice-versa. */
 const NG_INV_KEY = "ng-invoices-v2";
 const NG_BUYERS_KEY = "ng-buyers-v2";
-// Exporter (drawer) details for the BOI Export Bill Collection form — mirrors
-// the `CO` company constant in nikhil-gems-v6.jsx (kept local to avoid a
-// circular import: that file lazy-imports this module).
-const NG_EXPORTER = {
-  name: "Nikhil Gems",
-  address: "110, 19th Floor, Dariya Mahal A,\nNepeansea Road, Mumbai 400006, INDIA",
-  tel: "+91 9619248797",
-  email: "sejal.nikhilgems@gmail.com",
-};
 const NG_DOC_SLOTS = [
   { key: "sbill", label: "Shipping Bill",   match: /shipping\s*bill|\bsb\b/i },
   // HAWB and the shipping label are the same document for NG, so label
@@ -1150,27 +1141,7 @@ function NgInvoiceSheet({ renderInvoicePdf }) {
     setBusy(`${inv.id}:decl-gen`); setMsg(null);
     try {
       const buyer = buyers.find(b => b.id === inv.buyerId);
-      const portDestination = inv.portDischarge || inv.portDestination || buyer?.port || buyer?.country || inv.buyerCountry || "";
-      const templateBytes = await (await fetch("/boi/export_bill_form.pdf")).arrayBuffer();
-      const bytes = await fillExportBillForm({
-        templateBytes,
-        invNo: inv.invNo || "",
-        currency: inv.currency || "",
-        amount: +inv.totalAmt || 0,
-        portLoading: inv.portLading || "Mumbai, India",
-        portDestination,
-        origin: "India",
-        exporterName: NG_EXPORTER.name,
-        exporterAddress: NG_EXPORTER.address,
-        exporterTel: NG_EXPORTER.tel,
-        exporterEmail: NG_EXPORTER.email,
-        buyerName: buyerName(inv),
-        // Buyer address is stored in billingAddress (address is a legacy fallback).
-        buyerAddress: buyer?.billingAddress || buyer?.address || inv.buyerAddress || "",
-        buyerCountry: buyer?.country || inv.buyerCountry || "",
-        buyerEmail: buyer?.email || inv.buyerEmail || "",
-      });
-      const fileName = `BOI_Export_Bill_${(inv.invNo || "invoice").replace(/[^a-zA-Z0-9._-]+/g, "-")}.pdf`;
+      const { bytes, fileName } = await makeNgExportBill(inv, { ...buyer, name: buyerName(inv) });
       const blob = new Blob([bytes], { type: "application/pdf" });
       // open it for viewing
       const viewUrl = URL.createObjectURL(blob);

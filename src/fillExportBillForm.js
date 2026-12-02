@@ -166,3 +166,41 @@ export async function fillExportBillForm(data) {
 
   return pdfDoc.save();
 }
+
+/* Nikhil Gems as the exporter (drawer) on the Export Bill form — mirrors the
+   `CO` constant in nikhil-gems-v6.jsx. */
+export const NG_EXPORTER = {
+  name: 'Nikhil Gems',
+  address: '110, 19th Floor, Dariya Mahal A,\nNepeansea Road, Mumbai 400006, INDIA',
+  tel: '+91 9619248797',
+  email: 'sejal.nikhilgems@gmail.com',
+};
+
+/* One NG invoice record (+ its buyer) → the filled Export Bill form. Used by
+   Export Recon's "✨ Generate BOI" and by Misc → BOI Remittance, so both make
+   the same form from the same invoice figures. */
+export async function makeNgExportBill(inv, buyer) {
+  const r = await fetch('/boi/export_bill_form.pdf');
+  if (!r.ok) throw new Error('export bill template answered ' + r.status);
+  const templateBytes = await r.arrayBuffer();
+  const bytes = await fillExportBillForm({
+    templateBytes,
+    invNo: inv.invNo || '',
+    currency: inv.currency || '',
+    amount: +inv.totalAmt || 0,
+    portLoading: inv.portLading || 'Mumbai, India',
+    portDestination: inv.portDischarge || inv.portDestination || buyer?.port || buyer?.country || inv.buyerCountry || '',
+    origin: 'India',
+    exporterName: NG_EXPORTER.name,
+    exporterAddress: NG_EXPORTER.address,
+    exporterTel: NG_EXPORTER.tel,
+    exporterEmail: NG_EXPORTER.email,
+    buyerName: buyer?.name || inv.buyerName || inv.buyer || '',
+    // Buyer address is stored in billingAddress (address is a legacy fallback).
+    buyerAddress: buyer?.billingAddress || buyer?.address || inv.buyerAddress || '',
+    buyerCountry: buyer?.country || inv.buyerCountry || '',
+    buyerEmail: buyer?.email || inv.buyerEmail || '',
+  });
+  const fileName = `BOI_Export_Bill_${(inv.invNo || 'invoice').replace(/[^a-zA-Z0-9._-]+/g, '-')}.pdf`;
+  return { bytes, fileName };
+}
