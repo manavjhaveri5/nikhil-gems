@@ -223,8 +223,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
   const stock = Array.isArray(rawStock) ? rawStock : [];
   const listings = Array.isArray(rawListings) ? rawListings : [];
 
-  const [who, setWho] = useState("all");
-  const [q, setQ] = useState("");
+    const [q, setQ] = useState("");
   const [openId, setOpenId] = useState(null);
   const [picker, setPicker] = useState(false);
   const [mobCol, setMobCol] = useState(0);
@@ -266,12 +265,12 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
     return { card, cands, listing, live, auto, stage: laterStage(it.stage || "plan", auto), photo: (it.photos || [])[0] || photos[0] || "", listingImg: (listing?.images || [])[0] || "" };
   }, [stockById, listingsByStock, listings]);
 
+  /* Everyone, Sir included, sees their own to-do: what's assigned to them,
+     plus Common cards (shared with the whole team). Sir asked for this on
+     2 Dec 2026, when the Everyone / Mine / Common / people filters went. */
   const matchesWho = it => {
     const a = it.assignees || [];
-    if (!isAdmin || who === "all") return true;
-    if (who === "mine") return a.includes(me);
-    if (who === "common") return it.shared || !a.length;
-    return a.includes(who);
+    return a.includes(me) || !!it.shared || !a.length;
   };
   const ql = q.trim().toLowerCase();
   const matchesQ = it => !ql || [it.title, it.notes, it.stockLabel, it.stockLocation, it.stockSku].some(v => String(v || "").toLowerCase().includes(ql));
@@ -335,7 +334,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
 
   /* ── quick add ── */
   const [draft, setDraft] = useState("");
-  const [draftWho, setDraftWho] = useState(() => isAdmin ? [] : [me]);
+  const [draftWho, setDraftWho] = useState(() => [me]); // yours unless you assign someone
   const [draftDue, setDraftDue] = useState("");
   const [draftOpts, setDraftOpts] = useState(false);
   const addDraft = async () => {
@@ -347,7 +346,7 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
       assignees: draftWho, shared: !draftWho.length, dueDate: draftDue,
       status: "todo", stage: "plan", createdBy: me, createdAt: iso(), comments: [],
     };
-    setDraft(""); setDraftDue("");
+    setDraft(""); setDraftDue(""); setDraftWho([me]); // the next one is yours again
     await save(it);
     say(draftWho.length ? `Added for ${draftWho.map(k => k === me ? "you" : people.find(p => p.key === k)?.name.split(" ")[0] || k).join(", ")}` : "Added to common");
   };
@@ -415,21 +414,9 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
           </button>
         </div>
 
-        {/* People strip + search */}
-        <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 11, overflowX: "auto", paddingBottom: 2, scrollbarWidth: "none" }}>
-          {/* Staff get one view: their own cards and the common ones together, no filters. */}
-          {isAdmin && <>
-          <Chip on={who === "all"} onClick={() => setWho("all")}>Everyone</Chip>
-          <Chip on={who === "mine"} onClick={() => setWho("mine")}>Mine <span style={{ opacity: .7 }}>{openOf(me)}</span></Chip>
-          <Chip on={who === "common"} onClick={() => setWho("common")} color="#1A6A6A">Common <span style={{ opacity: .7 }}>{commonOpen}</span></Chip>
-          </>}
-          {isAdmin && <span style={{ width: 1, height: 20, background: C.border, margin: "0 4px", flexShrink: 0 }} />}
-          {isAdmin && people.filter(p => p.key !== me).map(p => (
-            <button key={p.key} onClick={() => setWho(who === p.key ? "all" : p.key)}
-              style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "3px 11px 3px 3px", borderRadius: 20, border: `1px solid ${who === p.key ? p.color : C.border}`, background: who === p.key ? p.color : C.surface, color: who === p.key ? "#FAF0DC" : C.inkMid, fontSize: 12, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit", flexShrink: 0 }}>
-              <Avatar p={p} size={22} />{p.name.split(" ")[0]} <span style={{ opacity: .7 }}>{openOf(p.key)}</span>
-            </button>
-          ))}
+        {/* Search. The Everyone / Mine / Common and people filters were removed on 2 Dec 2026:
+            Sir found them confusing. The board shows everything. */}
+        <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 11, paddingBottom: 2 }}>
           <span style={{ flex: 1, minWidth: 8 }} />
           {!mob && <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search the board…" style={{ ...FI, width: 220, borderRadius: 20, padding: "6px 14px", flexShrink: 0 }} />}
         </div>
@@ -765,7 +752,7 @@ function StockPicker({ stock, listingsByStock, planned, people, me, isAdmin, onC
   useEffect(() => { try { localStorage.setItem(sortKey, sortBy); } catch {} }, [sortKey, sortBy]);
   const [limit, setLimit] = useState(60);
   const [sel, setSel] = useState([]);            // [{id, note}]
-  const [whoFor, setWhoFor] = useState(() => isAdmin ? [] : [me]);
+  const [whoFor, setWhoFor] = useState(() => [me]);
   const [due, setDue] = useState("");
   const [plats, setPlats] = useState(["etsy", "store"]);
   const [busy, setBusy] = useState(false);
