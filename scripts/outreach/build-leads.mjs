@@ -50,6 +50,7 @@ for (const e of JSON.parse(readFileSync(new URL("./tms-exhibitors.json", import.
 }
 for (const b of buyers || []) { const e = String(b.email || "").toLowerCase(); if (e) { known.add(e); const d = e.split("@")[1]; if (d && !FREE.test(d)) known.add(d); } }
 
+const TUCSON = { until: "2027-02-15", where: "Red Lion Inn, rooms 160–161" };
 const WA = "+91 96192 48797", SITE = "https://trade.eartheditions.co";
 // Tokyo Mineral Show, Sunshine City, Ikebukuro, from 11 Dec 2026. Mentioned to Japan and Taiwan
 // until UNTIL; leads built after that date leave it out (rebuild and re-push to drop it from old drafts).
@@ -174,21 +175,26 @@ WhatsApp ${WA}
   const himTxt = l.country === "TW"
     ? "We also supply Himalayan quartz lots as they come in, from Manihar and Manikaran, and golden rutile: the Himalayan pieces so many shops in Japan and Taiwan carry."
     : "Since you carry Himalayan quartz: we supply Manihar and Manikaran quartz and golden rutile lots as they come in.";
-  const subject = l.segment === "etsy_reseller" ? `Crystals by the kilo for ${name}, from our workshop in India` : `Wholesale crystals for ${name}, from our workshop in India`;
+  // Sir, 3 Dec 2026: lead with our own mini hearts and high quality shapes, fast duty-free shipping,
+  // and a real Tucson presence at scale: we are not only an online wholesaler or an Instagram seller from India.
+  const tucson = new Date() < new Date(`${TUCSON.until}T23:59:59Z`)
+    ? `this January we're at the ${TUCSON.where}`
+    : "we're there every February";
+  const subject = `Mini hearts and crystal shapes for ${name}, from our own workshop`;
   const body =
 `Hi there,
 
 ${opener}
 
-I'm Sejal from Earth Editions, a family crystal workshop in Mumbai. We supply shops by the kilo or by the piece: ${list(shapeList)}, plus carvings.${live ? " We also put together mixed kilo lots that work well for live sales." : ""}
+I'm Sejal from Earth Editions, a family crystal workshop in Mumbai. We cut our own crystals: ${list(["mini hearts", ...shapeList.filter(x => !/hearts/.test(x)), "other high quality shapes"])}, by the kilo or by the piece.${live ? " We also put together mixed kilo lots that work well for live sales." : ""}
 
-We work in a lot of uncommon stones, like ${list(rare)}, and we can source almost any stone for custom orders and carvings.${himalaya ? `\n\n${himTxt}` : ""}${showOn(l.country) ? `\n\nWe're also exhibiting at the Tokyo Mineral Show at Sunshine City, Ikebukuro, 11–14 December: ${SHOW.hall}, booth ${SHOW.booth}. If you're there, it would be lovely to meet and show you the stones in person.` : ""}
+We're not only an online wholesaler or an Instagram seller from India. We have a real presence at Tucson, at scale (${tucson}), and you'll find us at Denver, Munich and the Tokyo shows too. We buy the rough ourselves and cut it in our own lapidary, so there's no middleman.${himalaya ? `\n\n${himTxt}` : ""}${showOn(l.country) ? `\n\nWe're also exhibiting at the Tokyo Mineral Show at Sunshine City, Ikebukuro, 11–14 December: ${SHOW.hall}, booth ${SHOW.booth}. If you're there, it would be lovely to meet and show you the stones in person.` : ""}
 
-A few things shops like about buying from us:
-- no middleman: we buy the rough ourselves from miners in Tucson and sometimes Jaipur, and cut it in our own lapidary
+What shops get from us:
+- fast, duty-free shipping, with tracking the day it ships
 - no minimum order
-- we send photos or a video of the exact lot before you pay
-- you get tracking the same day it ships
+- photos or a video of the exact lot before you pay
+- uncommon stones too, like ${list(rare.slice(0, 4))}, and custom carvings
 
 You can see the trade catalogue at ${SITE.replace("https://", "")}: apply once and the trade prices open up. Or just reply with what sells best for you, and I'll send a few photos of matching stock.
 
@@ -205,8 +211,8 @@ P.S. If this isn't for you, reply "no thanks" and I won't write again.`;
   return {
     language: "en", draft: { subject, body }, dm,
     followups: [
-      { day: 4, body: `Hi again, just bringing this back to the top of your inbox. If it helps, I can send a short video of the ${himalaya ? "Himalayan quartz" : first} lots we have right now, so you can see the quality before anything else.\n\nSejal` },
-      { day: 10, body: `Last note from me! If buying direct from India is ever useful, ${SITE.replace("https://", "")} is always open, and you can WhatsApp me on ${WA}. Or reply "sign me up" and I'll just send you a short note when new lots come in. Wishing ${name} a great season.\n\nSejal` },
+      { day: 4, body: `Hi again, just bringing this back to the top of your inbox. If it helps, I can send a short video of our mini hearts${himalaya ? " and the Himalayan quartz lots" : ` and the ${first}`} we have right now, so you can see the quality before anything else.\n\nSejal` },
+      { day: 10, body: `Last note from me! If buying direct from India is ever useful, ${SITE.replace("https://", "")} is always open, and you can WhatsApp me on ${WA}. Or reply "sign me up" and I'll just send you a short note when new lots come in.${new Date() < new Date(`${TUCSON.until}T23:59:59Z`) ? ` And if you're at Tucson, come and see us at the ${TUCSON.where}.` : ""} Wishing ${name} a great season.\n\nSejal` },
     ],
   };
 }

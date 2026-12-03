@@ -27,8 +27,10 @@ const get = async u => { for (let i = 0; i < 3; i++) { let r; try { r = await fe
 const KW = ["crystal sphere", "palm stone crystal", "tumbled stones", "crystal heart carving", "crystal tower", "raw crystal", "healing crystals", "crystal shop", "himalayan quartz", "crystal bowl gemstone",
   "lepidolite", "rose quartz sphere", "moonstone palm stone", "crystal worry stone", "chakra crystals set", "apophyllite", "zeolite cluster", "rhodonite", "malachite sphere", "mini crystal hearts", "crystal wand", "crystal pyramid", "crystal mystery box", "bulk crystals"];
 const shops = new Map();
-try { for (const k of KW) for (let off = 0; off < 300; off += 100) {
-  const j = await get(`listings/active?keywords=${encodeURIComponent(k)}&limit=100&offset=${off}&sort_on=score`);
+// LOC="Australia,New Zealand" searches only shops located there (Etsy's shop_location filter), two pages per keyword.
+const LOCS = process.env.LOC ? process.env.LOC.split(",").map(s => s.trim()).filter(Boolean) : [""];
+try { for (const loc of LOCS) for (const k of KW) for (let off = 0; off < (loc ? 200 : 300); off += 100) {
+  const j = await get(`listings/active?keywords=${encodeURIComponent(k)}&limit=100&offset=${off}&sort_on=score${loc ? `&shop_location=${encodeURIComponent(loc)}` : ""}`);
   for (const l of j?.results || []) shops.set(l.shop_id, (shops.get(l.shop_id) || 0) + 1);
   await sleep(150);
 } } catch (err) { console.error(String(err.message || err)); }
