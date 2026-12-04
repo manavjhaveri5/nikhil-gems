@@ -3,6 +3,7 @@ import { runInboxScan, SCAN_KEY } from "../lib/inbox-scan.js";
 import { outreachSend, outreachCheck, outreachCounts, outreachScan, outreachTick, autoStatus, setAutoSettings, outreachJoinList, outreachDigest } from "../lib/outreach.js";
 import { tradeApproved, checkoutFollowup, orderShipped } from "../lib/mailTemplates.js";
 import * as list from "../lib/mailList.js";
+import { sirTelegram } from "../lib/girton.js";
 import * as weekly from "../lib/weekly.js";
 import { reviewTick, buildMail as reviewMail, dueOrders as reviewsDue } from "../lib/reviewAsk.js";
 import { omniList, rowsOf, buildCampaignHtml } from "./omnisend.js";
@@ -31,6 +32,8 @@ export default async function handler(req, res) {
   if (req.body?.action === "gmail_scan" && await cronKeyOk(req, "raj")) return gmail(req, res);
   // eartheditions.co's own emails (order confirmation, password reset), sent from our Gmail.
   if (req.body?.action === "store_mail" && hasStoreSecret(req)) return storeMail(req, res);
+  // A message from the contact form on atyahara.com (sent on by the store, with its secret).
+  if (req.body?.action === "aty_contact" && hasStoreSecret(req)) return atyContact(req, res);
   // Read-only Gmail search for checking the outreach sweep's queries (Raj's key only): thread ids, subjects, senders.
   if (req.body?.action === "gmail_probe" && await cronKeyOk(req, "raj")) {
     try {
@@ -418,6 +421,23 @@ async function publicWeekly(req, res) {
    only sends it, and only to someone it belongs to: the buyer on a recent paid
    order (kind "order", with its number), or an account holder (kind "account").
    So a leaked store secret can't turn this into a way to mail strangers. */
+/* atyahara.com's contact form: kept in app_data "aty-messages-v1" and sent to Sir on Telegram.
+   Nothing is emailed to the sender. */
+async function atyContact(req, res) {
+  const b = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
+  const name = String(b.name || "").trim().slice(0, 120), email = String(b.email || "").trim().toLowerCase().slice(0, 200), message = String(b.message || "").trim().slice(0, 3000);
+  if (!name || !list.OK.test(email) || message.length < 2) return res.status(400).json({ error: "Bad message" });
+  const db = adminClient(), at = new Date().toISOString();
+  const item = { id: `m-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, email, message, at, site: "atyahara.com" };
+  let saved = true;
+  try { const { error } = await db.rpc("app_data_upsert_item", { p_key: "aty-messages-v1", p_item: item, p_prepend: true }); if (error) throw new Error(error.message); }
+  catch (e) { saved = false; console.error("aty contact save", e.message); }
+  const t = await sirTelegram(`✉️ Message from atyahara.com, Sir\n${name} · ${email}\n\n${message}`, db).catch(e => ({ error: e.message }));
+  if (t?.error) console.error("aty contact ping", t.error);
+  if (!saved && t?.error) return res.status(502).json({ error: "Could not deliver" });
+  return res.json({ ok: true, saved, pinged: !t?.error });
+}
+
 async function storeMail(req, res) {
   const b = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
   const to = String(b.to || "").trim().toLowerCase();
@@ -434,7 +454,7 @@ async function storeMail(req, res) {
   }
   if (!ok) return res.status(403).json({ error: "Not a customer email" });
   try {
-    const r = await bridgeCall()({ action: "send_raw", messages: [{ raw: list.raw(list.simpleMime({ to, subject, html, senderName: "Earth Editions" })) }] });
+    const r = await bridgeCall()({ action: "send_raw", messages: [{ raw: list.raw(list.simpleMime({ to, subject, html, senderName: b.sender_name === "Atyahara" ? "Atyahara" : "Earth Editions" })) }] });
     const x = (r.results || [])[0] || {};
     if (x.error) throw new Error(x.error);
     return res.json({ ok: true, id: x.id || "" });

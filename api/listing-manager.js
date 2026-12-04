@@ -2297,12 +2297,13 @@ async function listingHandler(req, res) {
       const inr = String(order.currency || "").toLowerCase() === "inr";
       const amt = n => inr ? `₹${Math.round(+n || 0).toLocaleString("en-IN")}` : `$${(+n || 0).toFixed(2).replace(/\.00$/, "")}`;
       const a = order.shipping || {};
-      const text = [`🛒 New Earth Editions order ${order.number || ""}, Sir — ${amt(order.total)} via ${order.gateway === "razorpay" ? "Razorpay" : "Stripe"}`,
+      const aty = /^ATY-/.test(order.number || "");
+      const text = [`🛒 New ${aty ? "Atyahara" : "Earth Editions"} order ${order.number || ""}, Sir — ${amt(order.total)} via ${order.gateway === "razorpay" ? "Razorpay" : "Stripe"}`,
         `${order.name || order.email || "Buyer"} · ${[a.city, a.country].filter(Boolean).join(", ")}`,
         ...(order.lines || []).map(l => `• ${l.title}${(+l.qty || 1) > 1 ? ` × ${l.qty}` : ""} — ${amt(l.price)}`),
         ...(+order.discount ? [`Code ${order.discount_code || ""} took ${amt(order.discount)} off`] : []),
         ...(String(order.notes || "").startsWith("⚠") ? [order.notes] : []),
-        "Ship it from Listing Manager → Orders."].join("\n");
+        aty ? "Book the shipment on Shiprocket. It is filed in Listing Manager → Orders." : "Ship it from Listing Manager → Orders."].join("\n");
       const t = await sirTelegram(text, sb).catch(e => ({ error: e.message }));
       if (t?.error) console.error("raj order ping", t.error);
     }
