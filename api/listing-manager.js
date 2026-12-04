@@ -2298,7 +2298,8 @@ async function listingHandler(req, res) {
       const amt = n => inr ? `₹${Math.round(+n || 0).toLocaleString("en-IN")}` : `$${(+n || 0).toFixed(2).replace(/\.00$/, "")}`;
       const a = order.shipping || {};
       const aty = /^ATY-/.test(order.number || "");
-      const text = [`🛒 New ${aty ? "Atyahara" : "Earth Editions"} order ${order.number || ""}, Sir — ${amt(order.total)} via ${order.gateway === "razorpay" ? "Razorpay" : "Stripe"}`,
+      const text = [`🛒 New ${aty ? "Atyahara" : "Earth Editions"} order ${order.number || ""}, Sir — ${amt(order.total)} ${order.gateway === "cod" ? "CASH ON DELIVERY, not paid yet" : `via ${order.gateway === "razorpay" ? "Razorpay" : "Stripe"}`}`,
+        ...(order.gateway === "cod" ? [`Book it as a COD shipment: collect ${amt(order.total)} (includes ${amt(order.shipping_cost)} COD charge)`] : []),
         `${order.name || order.email || "Buyer"} · ${[a.city, a.country].filter(Boolean).join(", ")}`,
         ...(order.lines || []).map(l => `• ${l.title}${(+l.qty || 1) > 1 ? ` × ${l.qty}` : ""} — ${amt(l.price)}`),
         ...(+order.discount ? [`Code ${order.discount_code || ""} took ${amt(order.discount)} off`] : []),

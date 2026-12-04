@@ -102,10 +102,11 @@ export default async function handler(req, res) {
   } else if (b.template === "checkout_followup") {
     // Everything comes from the order itself: the buyer's own email, and only pieces still for sale.
     const db = adminClient();
-    const { data: o, error } = await db.from("store_orders").select("id,number,name,email,lines,status,notes").eq("id", String(b.order_id || "")).maybeSingle();
+    const { data: o, error } = await db.from("store_orders").select("id,number,name,email,lines,status,notes,gateway").eq("id", String(b.order_id || "")).maybeSingle();
     if (error) return res.status(500).json({ error: error.message });
     if (!o) return res.status(404).json({ error: "Order not found" });
     if (o.status !== "pending") return res.status(409).json({ error: `${o.number} is ${o.status} now, not unpaid` });
+    if (o.gateway === "cod") return res.status(409).json({ error: `${o.number} is a cash on delivery order, not an abandoned checkout` });
     const ids = (o.lines || []).map(l => l.product_id).filter(Boolean);
     const { data: prods } = await db.from("store_products").select("id,handle,status").in("id", ids.length ? ids : ["-"]);
     const live = Object.fromEntries((prods || []).filter(p => p.status === "active" && p.handle).map(p => [p.id, p.handle]));
@@ -446,8 +447,9 @@ async function storeMail(req, res) {
   const db = adminClient();
   let ok = false;
   if (b.kind === "order") {
-    const { data: o } = await db.from("store_orders").select("email,status,created_at").eq("number", String(b.number || "")).maybeSingle();
-    ok = !!o && String(o.email || "").trim().toLowerCase() === to && !["pending", "cancelled"].includes(o.status) && Date.now() - Date.parse(o.created_at) < 30 * 864e5;
+    const { data: o } = await db.from("store_orders").select("email,status,created_at,gateway").eq("number", String(b.number || "")).maybeSingle();
+    // A cash on delivery order stays "pending" until the courier remits, but it is a real order.
+    ok = !!o && String(o.email || "").trim().toLowerCase() === to && (o.status === "pending" ? o.gateway === "cod" : o.status !== "cancelled") && Date.now() - Date.parse(o.created_at) < 30 * 864e5;
   } else if (b.kind === "account") {
     const { data: c } = await db.from("store_customers").select("id").ilike("email", to).limit(1);
     ok = !!c?.length;
