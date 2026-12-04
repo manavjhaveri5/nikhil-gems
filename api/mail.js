@@ -454,7 +454,7 @@ async function storeMail(req, res) {
   }
   if (!ok) return res.status(403).json({ error: "Not a customer email" });
   try {
-    const r = await bridgeCall()({ action: "send_raw", messages: [{ raw: list.raw(list.simpleMime({ to, subject, html, senderName: b.sender_name === "Atyahara" ? "Atyahara" : "Earth Editions" })) }] });
+    const r = await bridgeCall()({ action: "send_raw", messages: [{ raw: list.raw(list.simpleMime({ to, subject, html, senderName: b.sender_name === "Atyahara" ? "Atyahara" : "Earth Editions", replyTo: b.sender_name === "Atyahara" ? "shop.atyahara@outlook.com" : "" })) }] });
     const x = (r.results || [])[0] || {};
     if (x.error) throw new Error(x.error);
     return res.json({ ok: true, id: x.id || "" });
