@@ -265,12 +265,15 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
     return { card, cands, listing, live, auto, stage: laterStage(it.stage || "plan", auto), photo: (it.photos || [])[0] || photos[0] || "", listingImg: (listing?.images || [])[0] || "" };
   }, [stockById, listingsByStock, listings]);
 
-  /* Everyone, Sir included, sees their own to-do: what's assigned to them,
-     plus Common cards (shared with the whole team). Sir asked for this on
-     2 Dec 2026, when the Everyone / Mine / Common / people filters went. */
+  /* The board opens on your own cards only (Sir, 7 Dec 2026). One "Showing"
+     menu swaps to Common, one person's cards, or everything. It isn't
+     remembered: the board always opens on yours again. */
+  const [who, setWho] = useState("me");
   const matchesWho = it => {
     const a = it.assignees || [];
-    return a.includes(me) || !!it.shared || !a.length;
+    if (who === "all") return true;
+    if (who === "common") return !!it.shared || !a.length;
+    return a.includes(who === "me" ? me : who);
   };
   const ql = q.trim().toLowerCase();
   const matchesQ = it => !ql || [it.title, it.notes, it.stockLabel, it.stockLocation, it.stockSku].some(v => String(v || "").toLowerCase().includes(ql));
@@ -414,9 +417,17 @@ export default function TeamBoard({ onHome, currentUser, isAdmin, allUsers = [],
           </button>
         </div>
 
-        {/* Search. The Everyone / Mine / Common and people filters were removed on 2 Dec 2026:
-            Sir found them confusing. The board shows everything. */}
+        {/* Whose cards, then search. A single menu, not the row of filter chips
+            that went on 2 Dec 2026 (Sir found those confusing). */}
         <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 11, paddingBottom: 2 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: C.inkMid }}>Showing
+            <select value={who} onChange={e => setWho(e.target.value)} style={{ ...FI, width: "auto", borderRadius: 20, padding: "6px 12px", fontWeight: 600, color: who === "me" ? C.ink : C.gold }}>
+              <option value="me">My to-do ({openOf(me)})</option>
+              {people.filter(p => p.key !== me).map(p => <option key={p.key} value={p.key}>{p.name.split(" ")[0]} ({openOf(p.key)})</option>)}
+              <option value="common">Common ({commonOpen})</option>
+              <option value="all">Everyone</option>
+            </select>
+          </label>
           <span style={{ flex: 1, minWidth: 8 }} />
           {!mob && <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search the board…" style={{ ...FI, width: 220, borderRadius: 20, padding: "6px 14px", flexShrink: 0 }} />}
         </div>
