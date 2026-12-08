@@ -775,29 +775,6 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
             {pill(sort === "recent", () => setSort("recent"), view === "ending" ? "Ending soonest" : "Ended most recently")}
             {pill(sort === "best", () => setSort("best"), "Best sellers first")}
           </div>
-          <div style={{ ...small, marginBottom: 12 }}>
-            {view === "expired"
-              ? `${plural(data.counts?.expired || 0, "expired listing")} on Etsy · the last ${data.back} days shown${movedCount ? ` · ${movedCount} moved to EarthEditions, not shown` : ""}`
-              : `${plural(data.counts?.ending || 0, "listing")} ending in ${data.days} days${autoCount ? ` · ${autoCount} already auto-renew` : ""}`}
-            {" · "}{missing.length ? `sales read for ${statsRead} of ${work.length}${busy === "stats" ? "…" : ""}` : "sales read for all"}
-            {counts.renew ? ` · renewing the ${counts.renew} suggested ≈ $${(counts.renew * RENEW_USD).toFixed(2)}` : ""}
-            {view === "expired" ? " · Etsy shows no views for a listing once it has expired" : ""}
-          </div>
-          <div style={{ ...small, marginTop: -8, marginBottom: 12 }}>
-            {coverFrom ? `Fees and earnings from Etsy's ledger since ${monthOf(coverFrom)}` : "Etsy's fee ledger"}
-            {missingWins.length ? `${coverFrom ? ", reading" : " — reading"} back to ${monthOf(EPOCH + kMin * WIN)}${busy === "ledger" ? "…" : ""}` : ""}
-            {" · a term is one listing or renewal fee, four months on the shop"}
-            {adsLast != null ? ` · Etsy Ads (${inr(adsLast)} the last 30 days) are bought for the whole shop, so no listing's fees include them` : ""}
-          </div>
-          {soldIn[0] + soldIn[1] + soldIn[2] + soldIn[3] >= 20 && (() => {
-            const all = soldIn[0] + soldIn[1] + soldIn[2] + soldIn[3];
-            return <div style={{ ...small, marginTop: -8, marginBottom: 12 }}
-              title="From the ledger: for each listing it saw being listed, the term (four months, one listing or renewal fee) it first sold in, and for each renewal after unsold terms, whether it sold before the next fee">
-              {`📈 Of ${all} pieces that sold, ${pct(soldIn[0], all)} sold in their 1st term, ${pct(soldIn[1], all)} in the 2nd, ${pct(soldIn[2], all)} in the 3rd, ${pct(soldIn[3], all)} later`}
-              {` · renewed after unsold terms, the next one sold: `}
-              {odds.filter(o => o.tried).map(o => `after ${o.t}${o.t === 4 ? "+" : ""} ${pct(o.sold, o.tried)} (${o.sold} of ${o.tried})`).join(", ")}
-            </div>;
-          })()}
           {statsErr && <div style={{ background: C.amberBg, color: C.amber, borderRadius: 10, padding: "8px 12px", fontSize: 12.5, marginBottom: 10 }}>
             ⚠ Sales stopped loading — {statsErr} <button type="button" onClick={() => setStatsErr("")} style={{ marginLeft: 6, border: "none", background: "none", color: C.ink, fontWeight: 800, cursor: "pointer", textDecoration: "underline" }}>Try again</button>
           </div>}
