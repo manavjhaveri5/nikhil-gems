@@ -900,8 +900,11 @@ function PlanNote({ plan, price }) {
    answer saves on "Save & next", so stopping halfway keeps what's done. */
 function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose }) {
   const done = list.filter(j => planById.has(j.row.id)).length;
+  // Each new piece starts at its photo, not wherever the last one was scrolled to (a phone shows one screen at a time).
+  const top = useRef(null);
+  useEffect(() => { top.current?.scrollIntoView({ block: "start" }); }, [i]);
   const head = (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+    <div ref={top} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap", scrollMarginTop: 120 }}>
       <button type="button" onClick={onClose} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>← Back to the list</button>
       <div style={{ flex: 1 }} />
       <span style={{ fontSize: 12.5, color: C.inkMid }}>{Math.min(i + 1, list.length)} of {list.length} · {done} reviewed</span>
