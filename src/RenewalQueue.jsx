@@ -443,7 +443,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     const v = (d.listing?.videos || []).find(x => x.video_url && x.video_state !== "deleted");
     if (v) list.splice(Math.min(1, list.length), 0, { video: true, src: v.video_url, poster: v.thumbnail_url || "" });
     list.reviews = d.reviews || null;
-    list.dims = ["item_width", "item_height", "item_length"].some(k => +d.listing?.[k] > 0);
+    list.dims = ["item_width", "item_height", "item_length"].some(k => +d.listing?.[k] > 0) || textHasDims(d.listing?.title, d.listing?.description);
     photoCache.current.set(row.id, list);
     return list;
   };
@@ -947,6 +947,10 @@ function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdi
 }
 
 // Photos, video or both; a plan saved before the choice existed means both.
+/* Has its size written down anywhere: the dimension fields, or the title or
+   description ("Dimensions: 7 x 3 x 7 inches", "40-50 mm", "80x50x40 mm"). */
+const DIMS_RE = /\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?|dimensions?\s*[:\-]?\s*\d|\d+(?:\.\d+)?\s*(?:-\s*\d+(?:\.\d+)?\s*)?(?:mm|cm|inch(?:es)?|in\b|")/i;
+const textHasDims = (...t) => t.some(x => DIMS_RE.test(unescape(String(x || ""))));
 const shootWhat = p => p.shootPhoto === false ? "video" : p.shootVideo === false ? "photos" : "photos and video";
 // What Manav asked for on this piece, above its card in the list.
 function PlanNote({ plan, price }) {
@@ -1099,7 +1103,8 @@ const MARKS = [
 function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, deletePhoto, showToast, onSave, onPrev, onNext, onClose }) {
   const { row, st, card, erp, e } = j;
   // A new piece starts with what's missing ticked: no stock card, no dimensions.
-  const erpDims = !!erp && (["width", "height", "depth"].some(k => parseFloat(erp[k]) > 0) || /\d/.test(String(erp.size || "")));
+  const erpDims = (!!erp && (["width", "height", "depth"].some(k => parseFloat(erp[k]) > 0) || /\d/.test(String(erp.size || ""))))
+    || textHasDims(row.title, erp?.title, erp?.description);
   const touched = useRef(false);
   const [reviews, setReviews] = useState(null);
   const [d, setD] = useState({
