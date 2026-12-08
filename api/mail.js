@@ -49,7 +49,9 @@ export default async function handler(req, res) {
       const { data: row } = await adminClient().from("app_rows").select("data").eq("key", "outreach-leads-v1").eq("id", id).eq("deleted", false).maybeSingle();
       const l = row?.data;
       const mine = l && [l.email, l.reply_email, ...(l.also_emails || [])].filter(Boolean).map(x => String(x).toLowerCase()).includes(to);
-      if (!mine || !["replied", "talking", "list"].includes(l.stage)) return res.status(400).json({ error: "not a lead that replied" });
+      // Show organisers (show-org-*) are booth enquiries, not cold shops: a chaser is fine before they reply.
+      const okStage = ["replied", "talking", "list"].includes(l?.stage) || (id.startsWith("show-org-") && ["sent", "followed_up"].includes(l?.stage));
+      if (!mine || !okStage) return res.status(400).json({ error: "not a lead that replied" });
       const r = await bridgeCall()({ action: "send", to, subject: String(req.body.subject || "").slice(0, 200), body: String(req.body.body || "").slice(0, 8000), name: "Sejal · Earth Editions" });
       return res.json({ ok: true, messageId: r.messageId, threadId: r.threadId });
     } catch (e) { return res.status(502).json({ error: e.message }); }
