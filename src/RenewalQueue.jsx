@@ -15,7 +15,7 @@ import { C, FI, mob } from "./lmTheme.js";
 import { loadK, loadKFresh, upsertItemK, deleteItemK } from "./utils.js";
 
 export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title, note? }]
-/* Sir's plan for a piece, made in Review one by one: worth renewing or not, a
+/* Manav's plan for a piece, made in Review one by one: worth renewing or not, a
    new price, reshoot it in sunlight, link it to its stock card, and a note.
    Madiha sees it on the piece's card; Renew opens the steps at the new price.
    "Not worth it" also files a skip, with the note, so it leaves the queue. */
@@ -364,7 +364,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       loadQueue(false, q?.data ? q : null);
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  /* Skips and plans are made on one device (Sir's phone) and worked on another
+  /* Skips and plans are made on one device (Manav's phone) and worked on another
      (Madiha's desktop), so they're read from the server each time the tab
      opens — the device's own copy, shown first, can be hours behind. */
   const fresh2 = (k, set) => {
@@ -547,7 +547,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   }), [work, stats, stock, listings, idx, coverFrom, soldYear, simReady, vocab, hist, odds, planById]); // eslint-disable-line react-hooks/exhaustive-deps
   const planned = judged.filter(j => j.plan?.verdict === "renew").length;
   /* Madiha (anyone but the one who wrote the remarks) opens straight onto the
-     listings Sir has remarked on, so she can just work down them. */
+     listings Manav has remarked on, so she can just work down them. */
   useEffect(() => {
     if (!picked.current && planned && plans.some(p => p.verdict === "renew" && p.by && p.by !== who)) setOnlyRaw("planned");
   }, [planned, plans, who]);
@@ -710,7 +710,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
             <span style={{ ...small, marginRight: 2 }}>Show</span>
             {pill(only === "all", () => setOnly("all"), `All ${work.length}`)}
-            {pill(only === "planned", () => setOnly("planned"), `📋 Sir's remarks ${planned}`)}
+            {pill(only === "planned", () => setOnly("planned"), `📋 Manav's remarks ${planned}`)}
             {pill(only === "unreviewed", () => setOnly("unreviewed"), `Not reviewed ${unreviewed}`)}
             <span style={{ ...small, margin: "0 2px 0 6px" }}>Suggested</span>
             {pill(only === "renew", () => setOnly("renew"), `Renew ${counts.renew || 0}`)}
@@ -906,7 +906,7 @@ function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdi
   );
 }
 
-// What Sir asked for on this piece, above its card in the list.
+// What Manav asked for on this piece, above its card in the list.
 function PlanNote({ plan, price }) {
   const bits = [
     plan.link && "📦 link or make its stock card",
@@ -921,7 +921,7 @@ function PlanNote({ plan, price }) {
   );
 }
 
-/* Sir's review, one piece at a time in the list's order. On a phone it fills
+/* Manav's review, one piece at a time in the list's order. On a phone it fills
    the screen like reels: swipe up when done (it saves) for the next piece,
    down to go back, tap the right or left of the photo for its other photos.
    Four marks — stock card, reshoot, reprice, skip — and a comment, which
