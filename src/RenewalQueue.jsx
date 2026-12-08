@@ -25,6 +25,10 @@ export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" 
 const LATER_DAYS = 10;
 const resting = p => p?.verdict === "later" && Date.parse(p.until || "") > Date.now();
 const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
+/* A "don't renew" with a note is work for Madiha (delete it if it isn't in
+   stock, move it to trade…): it stays on her list until she marks it done. */
+const task = p => p?.verdict === "skip" && !!p.note && !p.done;
+const remark = p => p?.verdict === "renew" || task(p);
 // The queue carries Etsy's small thumbnail; the review shows the same photo large.
 const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_794xN.");
 // IndexedDB keys (see store below); the -v1 names were localStorage, and are cleared.
@@ -454,6 +458,14 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       throw e;
     }
   };
+  // Madiha has done what the note asked: off her list, the skip stays.
+  const taskDone = async plan => {
+    const item = { ...plan, done: true, doneBy: who, doneAt: new Date().toISOString() };
+    const was = plans;
+    setPlans(list => list.map(x => String(x.id) === String(plan.id) ? item : x));
+    try { await upsertItemK(PLANS_KEY, item); }
+    catch (e) { setPlans(was); showToast?.(`⚠ Couldn't save: ${e.message}`); }
+  };
   const unskip = async id => {
     const was = decisions;
     setDecisions(list => list.filter(x => String(x.id) !== String(id)));
@@ -471,14 +483,14 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     const e = erpOf(row), ee = e?.platforms?.etsy_ee;
     return !!(ee?.listing_id && ee.status !== "deleted" && e.platforms?.etsy?.status !== "active");
   };
-  const open = row => !decided.has(row.id) && !doneHere(row) && !movedToEE(row);
+  const open = row => (!decided.has(row.id) || task(planById.get(row.id))) && !doneHere(row) && !movedToEE(row);
   // Ending ones that renew themselves already need nothing.
   const lists = useMemo(() => ({
     expired: (data?.expired || []).filter(open),
     ending: (data?.ending || []).filter(r => !r.auto && open(r)),
     skipped: decisions.filter(d => d.decision === "skip"),
     renewed: decisions.filter(d => d.decision === "renewed"),
-  }), [data, decisions, listings]); // eslint-disable-line react-hooks/exhaustive-deps
+  }), [data, decisions, listings, planById]); // eslint-disable-line react-hooks/exhaustive-deps
   const autoCount = (data?.ending || []).filter(r => r.auto).length;
   const movedCount = (data?.expired || []).filter(r => !decided.has(r.id) && movedToEE(r)).length;
   useEffect(() => { if (data) onCount?.(lists.expired.length + lists.ending.length); }, [lists, data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -551,11 +563,11 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     const itemIn = Object.fromEntries((sim?.items || []).map(x => [x.lid, hist.get(x.lid)?.soldIn || 0]));
     return { row, st, card, e, erp, sim, o, simIn, itemIn, plan: planById.get(row.id) || null, ...oddsNudge(nudge(verdict(row, st, card, nowMs, e, idx.fee), st, sim), st, o) };
   }), [work, stats, stock, listings, idx, coverFrom, soldYear, simReady, vocab, hist, odds, planById]); // eslint-disable-line react-hooks/exhaustive-deps
-  const planned = judged.filter(j => j.plan?.verdict === "renew").length;
+  const planned = judged.filter(j => remark(j.plan)).length;
   /* Madiha (anyone but the one who wrote the remarks) opens straight onto the
      listings Manav has remarked on, so she can just work down them. */
   useEffect(() => {
-    if (!picked.current && planned && plans.some(p => p.verdict === "renew" && p.by && p.by !== who)) setOnlyRaw("planned");
+    if (!picked.current && planned && plans.some(p => remark(p) && p.by && p.by !== who)) setOnlyRaw("planned");
   }, [planned, plans, who]);
   const unreviewed = judged.filter(j => !reviewed(j.plan)).length;
   const counts = judged.reduce((m, j) => (m[j.v] = (m[j.v] || 0) + 1, m), {});
@@ -565,7 +577,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = (...v) => !terms.length || (h => terms.every(t => h.includes(t)))(v.filter(Boolean).join(" ").toLowerCase());
   const visible = judged
-    .filter(j => only === "all" || (only === "planned" ? j.plan?.verdict === "renew" : only === "unreviewed" ? !reviewed(j.plan) : j.v === only))
+    .filter(j => only === "all" || (only === "planned" ? remark(j.plan) : only === "unreviewed" ? !reviewed(j.plan) : j.v === only))
     .filter(j => hits(unescape(j.row.title || ""), j.row.id, j.row.sku, j.card?.sku, j.card?.material, j.card?.location, j.erp?.title, j.erp?.material))
     .sort((a, b) => sort === "best" ? rank(b) - rank(a) || b.row.ends - a.row.ends
       : view === "ending" ? a.row.ends - b.row.ends : b.row.ends - a.row.ends);
@@ -762,7 +774,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           </div>}
 
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {visible.slice(0, shown).map(j => <Row key={j.row.id} j={j} nowMs={nowMs} fee={idx.fee} usdRate={usdRate} briefs={briefs} simReady={simReady} opening={opening === j.row.id} onRenew={() => renew(j)} onEdit={() => renew(j, "edit")} onSkip={() => skip(j.row)} />)}
+            {visible.slice(0, shown).map(j => <Row key={j.row.id} j={j} nowMs={nowMs} fee={idx.fee} usdRate={usdRate} briefs={briefs} simReady={simReady} opening={opening === j.row.id} onRenew={() => renew(j)} onEdit={() => renew(j, "edit")} onSkip={() => skip(j.row)} onTaskDone={() => taskDone(j.plan)} />)}
           </div>
           {visible.length > shown && <button type="button" onClick={() => setShown(n => n + PAGE)}
             style={{ display: "block", margin: "14px auto 0", border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 9, padding: "10px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
@@ -793,11 +805,11 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   );
 }
 
-function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdit, onSkip }) {
+function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdit, onSkip, onTaskDone }) {
   const { row, st, card, erp, e, sim, o, simIn, itemIn, v, why, plan } = j;
   const phone = mob();
   const tone = TONE[v] || TONE[""];
-  const planned = plan?.verdict === "renew";
+  const planned = remark(plan), todo = task(plan);
   const expired = row.state === "expired";
   const ageMs = nowMs - row.first * 1000;
   // A draft published days after it was made moves the date too; that isn't a renewal.
@@ -900,13 +912,15 @@ function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdi
           e && e.perTerm != null ? `What each listing or renewal fee (${inr(fee)} — $0.20 — for four months on the shop) has brought back after Etsy's fees: ${inr(e.net)} over ${plural(e.terms, "term")}${since}` : e ? `No listing or renewal fee${since} to measure against` : "", e?.perTerm != null ? (e.perTerm >= 20 * fee ? C.green : e.perTerm <= 0 ? C.red : C.ink) : undefined)}
       </div>
       <div style={{ display: "flex", gap: 8, flexDirection: phone ? "row" : "column", flex: "none", width: phone ? "100%" : 128 }}>
+        {todo ? <button type="button" onClick={onTaskDone} title="Done what the note asks; it leaves this list and stays skipped"
+          style={{ flex: 1, padding: "10px 12px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>✓ Task done</button> : <>
         <button type="button" onClick={onRenew} disabled={opening} title="The listing steps: renew on Etsy, and tick EarthEditions, eBay, the store or trade to list it there too"
           style={{ flex: 1, padding: "10px 12px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: opening ? "wait" : "pointer" }}>
           {opening ? "Opening…" : expired ? "Renew / list →" : "Keep it up →"}</button>
         <button type="button" onClick={onEdit} disabled={opening} title="Open the piece in Listing Manager to edit it"
           style={{ flex: 1, padding: "9px 12px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 12.5, cursor: opening ? "wait" : "pointer" }}>Edit</button>
         <button type="button" onClick={onSkip}
-          style={{ flex: 1, padding: "9px 12px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.inkMid, fontWeight: 700, fontSize: 12.5, cursor: "pointer" }}>Skip</button>
+          style={{ flex: 1, padding: "9px 12px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.inkMid, fontWeight: 700, fontSize: 12.5, cursor: "pointer" }}>Skip</button></>}
       </div>
       </div>
     </div>
@@ -922,7 +936,7 @@ function PlanNote({ plan, price }) {
   ].filter(Boolean);
   return (
     <div style={{ background: C.blueBg, color: C.ink, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, marginBottom: 10, lineHeight: 1.45 }}>
-      <b>📋 {plan.by || "Plan"}:</b> {bits.length ? bits.join(" · ") : "renew as it is"}
+      <b>📋 {plan.by || "Plan"}:</b> {plan.verdict === "skip" ? "✕ don't renew" : bits.length ? bits.join(" · ") : "renew as it is"}
       {plan.note && <span> · “{plan.note}”</span>}
     </div>
   );
