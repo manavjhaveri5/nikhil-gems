@@ -29,9 +29,9 @@ const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
    stock, move it to trade…): it stays on her list until she marks it done. */
 const task = p => p?.verdict === "skip" && !!p.note && !p.done;
 const remark = p => p?.verdict === "renew" || task(p);
-/* The queue carries Etsy's small thumbnail; the review shows the same photo at
-   1588 wide (sharp on a retina screen, a fraction of the full-size file). */
-const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN|fullxfull)\./, "/il_1588xN.");
+/* The queue carries Etsy's small thumbnail; the review shows the photo at full
+   quality, the file exactly as it was uploaded to Etsy. */
+const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_fullxfull.");
 // IndexedDB keys (see store below); the -v1 names were localStorage, and are cleared.
 const QUEUE_CACHE = "queue", STATS_CACHE = "stats", LEDGER_CACHE = "ledger-v2", BRIEFS_CACHE = "briefs";
 const OLD_LS_KEYS = ["ng-renew-queue-v1", "ng-renew-stats-v1", "ng-renew-ledger-v1"];
@@ -437,7 +437,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     if (photoCache.current.has(row.id)) return photoCache.current.get(row.id);
     const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
     const list = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0))
-      .map(im => ({ id: im.listing_image_id, src: bigImg(im.url_fullxfull || im.url_570xN), full: im.url_fullxfull || im.url_570xN }))
+      .map(im => ({ id: im.listing_image_id, src: im.url_fullxfull || im.url_570xN, full: im.url_570xN || "" }))
       .filter(m => m.src);
     // The video goes second, where Etsy shows it.
     const v = (d.listing?.videos || []).find(x => x.video_url && x.video_state !== "deleted");
