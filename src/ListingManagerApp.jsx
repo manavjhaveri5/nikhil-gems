@@ -11167,7 +11167,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
   const renewFromQueue = async (row, mode = "where", plan = null) => {
     const planPrice = plan?.verdict === "renew" && +plan.price > 0 ? { price_etsy: String(Math.round(+plan.price)) } : {};
     const planSays = plan?.verdict === "renew" ? [plan.price ? `price ₹${Math.round(+plan.price).toLocaleString("en-IN")} from the plan` : plan.reprice ? "reprice it" : "",
-      plan.reshoot ? `reshoot ${plan.shootPhoto === false ? "the video" : plan.shootVideo === false ? "the photos" : "photos and video"} in sunlight first` : "", plan.link ? "link or make its stock card" : "", plan.note ? `“${plan.note}”` : ""].filter(Boolean).join(" · ") : "";
+      plan.reshoot ? `reshoot ${plan.shootPhoto === false ? "the video" : plan.shootVideo === false ? "the photos" : "photos and video"} in sunlight first` : "", plan.link ? "link or make its stock card" : "", plan.dims ? "add its dimensions" : "", plan.note ? `“${plan.note}”` : ""].filter(Boolean).join(" · ") : "";
     const status = row.state === "expired" ? "expired" : "active";
     let base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
     let d = {}, r = null;

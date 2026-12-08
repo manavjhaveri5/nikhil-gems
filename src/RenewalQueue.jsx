@@ -19,7 +19,7 @@ export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, 
    new price, reshoot it in sunlight, link it to its stock card, and a note.
    Madiha sees it on the piece's card; Renew opens the steps at the new price.
    "Not worth it" also files a skip, with the note, so it leaves the queue. */
-export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" | "skip" | "later", price, reshoot, shootPhoto, shootVideo, link, note, by, at, title, until? }]
+export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" | "skip" | "later", price, reshoot, shootPhoto, shootVideo, link, dims, note, by, at, title, until? }]
 /* "Later": put out of Manav's review for LATER_DAYS, then back in it as not
    reviewed. Madiha's list leaves it alone (it isn't a renew). */
 const LATER_DAYS = 10;
@@ -443,6 +443,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     const v = (d.listing?.videos || []).find(x => x.video_url && x.video_state !== "deleted");
     if (v) list.splice(Math.min(1, list.length), 0, { video: true, src: v.video_url, poster: v.thumbnail_url || "" });
     list.reviews = d.reviews || null;
+    list.dims = ["item_width", "item_height", "item_length"].some(k => +d.listing?.[k] > 0);
     photoCache.current.set(row.id, list);
     return list;
   };
@@ -462,7 +463,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
      too; changing it back to "worth it" takes that skip away again. */
   const savePlan = async (row, p) => {
     const item = { id: row.id, verdict: p.verdict, price: +p.price > 0 ? Math.round(+p.price) : 0, reprice: !!p.reprice || +p.price > 0,
-      reshoot: !!p.reshoot, shootPhoto: !!p.reshoot && p.shootPhoto !== false, shootVideo: !!p.reshoot && p.shootVideo !== false, link: !!p.link, note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title,
+      reshoot: !!p.reshoot, shootPhoto: !!p.reshoot && p.shootPhoto !== false, shootVideo: !!p.reshoot && p.shootVideo !== false, link: !!p.link, dims: !!p.dims, note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title,
       ...(p.verdict === "later" ? { until: new Date(Date.now() + LATER_DAYS * 86400000).toISOString() } : {}) };
     const was = plans;
     setPlans(list => [item, ...list.filter(x => String(x.id) !== String(row.id))]);
@@ -951,6 +952,7 @@ const shootWhat = p => p.shootPhoto === false ? "video" : p.shootVideo === false
 function PlanNote({ plan, price }) {
   const bits = [
     plan.link && "📦 link or make its stock card",
+    plan.dims && "📐 add its dimensions",
     plan.reshoot && `☀️ reshoot ${shootWhat(plan)} in sunlight`,
     (plan.reprice || plan.price) && `💰 reprice${plan.price ? ` to ${inr(plan.price)}${+price > 0 && Math.round(+price) !== plan.price ? ` (now ${inr(price)})` : ""}` : ""}`,
   ].filter(Boolean);
@@ -1089,15 +1091,19 @@ function Numbers({ row, st, e, reviews, nowMs, phone }) {
 const MARKS = [
   { key: "link", label: "📦 Stock card", sub: "link or make" },
   { key: "reshoot", label: "☀️ Reshoot", sub: "in sunlight" },
+  { key: "dims", label: "📐 Dimensions", sub: "add them" },
   { key: "reprice", label: "💰 Reprice", sub: "" },
   { key: "skip", label: "✕ Skip", sub: "don't renew" },
 ];
 
 function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, deletePhoto, showToast, onSave, onPrev, onNext, onClose }) {
   const { row, st, card, erp, e } = j;
+  // A new piece starts with what's missing ticked: no stock card, no dimensions.
+  const erpDims = !!erp && (["width", "height", "depth"].some(k => parseFloat(erp[k]) > 0) || /\d/.test(String(erp.size || "")));
+  const touched = useRef(false);
   const [reviews, setReviews] = useState(null);
   const [d, setD] = useState({
-    skip: plan?.verdict === "skip", link: !!plan?.link, reshoot: !!plan?.reshoot,
+    skip: plan?.verdict === "skip", link: plan ? !!plan.link : !card, dims: plan ? !!plan.dims : !erpDims, reshoot: !!plan?.reshoot,
     shootPhoto: plan?.reshoot ? plan.shootPhoto !== false : true, shootVideo: plan?.reshoot ? plan.shootVideo !== false : true,
     reprice: !!(plan?.reprice || plan?.price), price: plan?.price || "", note: plan?.note || "",
   });
@@ -1108,12 +1114,14 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, delet
   const set = patch => setD(x => ({ ...x, ...patch }));
   useEffect(() => {
     let live = true;
-    loadPhotos?.(row).then(list => { if (!live) return; if (list?.length) { setPhotos(list); setPic(0); } setReviews(list?.reviews || null); }).catch(() => {});
+    loadPhotos?.(row).then(list => { if (!live) return; if (list?.length) { setPhotos(list); setPic(0); } setReviews(list?.reviews || null);
+      // Etsy has its dimensions though the ERP doesn't: nothing to add.
+      if (!plan && list?.dims && !touched.current) setD(x => ({ ...x, dims: false })); }).catch(() => {});
     return () => { live = false; };
   }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const item = () => ({ verdict: d.skip ? "skip" : "renew", link: d.link, reshoot: d.reshoot, shootPhoto: d.shootPhoto, shootVideo: d.shootVideo, reprice: d.reprice, price: d.reprice ? d.price : "", note: d.note });
-  const same = plan && (plan.verdict === (d.skip ? "skip" : "renew")) && !!plan.link === d.link && !!plan.reshoot === d.reshoot && (!d.reshoot || ((plan.shootPhoto !== false) === d.shootPhoto && (plan.shootVideo !== false) === d.shootVideo))
+  const item = () => ({ verdict: d.skip ? "skip" : "renew", link: d.link, dims: d.dims, reshoot: d.reshoot, shootPhoto: d.shootPhoto, shootVideo: d.shootVideo, reprice: d.reprice, price: d.reprice ? d.price : "", note: d.note });
+  const same = plan && (plan.verdict === (d.skip ? "skip" : "renew")) && !!plan.link === d.link && !!plan.dims === d.dims && !!plan.reshoot === d.reshoot && (!d.reshoot || ((plan.shootPhoto !== false) === d.shootPhoto && (plan.shootVideo !== false) === d.shootVideo))
     && !!(plan.reprice || plan.price) === d.reprice && Math.round(+(d.reprice ? d.price : 0) || 0) === (plan.price || 0) && d.note.trim() === (plan.note || "");
   // Done: saved (unless it's already saved just so), then the next piece.
   const done = async () => {
@@ -1216,7 +1224,7 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, delet
   const mark = m => {
     const on = !!d[m.key], warn = m.key === "skip";
     return (
-      <button key={m.key} type="button" onClick={() => set({ [m.key]: !on })}
+      <button key={m.key} type="button" onClick={() => { if (m.key === "dims") touched.current = true; set({ [m.key]: !on }); }}
         style={{ padding: phone ? "10px 6px" : "11px 8px", borderRadius: 10, cursor: "pointer", textAlign: "center", lineHeight: 1.2,
           border: `1.5px solid ${on ? (warn ? "#E5484D" : "#4C8DF6") : phone ? "rgba(255,255,255,.25)" : C.border}`,
           background: on ? (warn ? "rgba(229,72,77,.22)" : "rgba(76,141,246,.22)") : phone ? "rgba(255,255,255,.06)" : C.surface,
@@ -1238,7 +1246,7 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, delet
         <div style={{ marginTop: 6 }}><WhereListed row={row} erp={erp} phone={phone} /></div>
         <Numbers row={row} st={st} e={e} reviews={reviews} nowMs={nowMs} phone={phone} />
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 6 }}>{MARKS.map(mark)}</div>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${phone ? 3 : 5}, minmax(0, 1fr))`, gap: 6 }}>{MARKS.map(mark)}</div>
       {d.reshoot && (
         <div style={{ display: "flex", alignItems: "center", gap: 16, fontSize: 14, color: phone ? "#fff" : C.ink }}>
           <span style={{ fontSize: 12.5, color: phone ? "rgba(255,255,255,.7)" : C.inkMid }}>☀️ Reshoot</span>
