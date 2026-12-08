@@ -6615,6 +6615,8 @@ function StockApp({onHome,onCreateInvoiceFromStock,onViewBill,startStockId,onSto
   const [markSoldQty,setMarkSoldQty]=useState("");
   const [markSoldRate,setMarkSoldRate]=useState("");
   const [soldEditId,setSoldEditId]=useState(null); // which item is being inline-edited
+  // Stacks on the stock grid that have been opened out to show each piece.
+  const [openStacks,setOpenStacks]=useState(()=>new Set());
   const [soldEditField,setSoldEditField]=useState(null); // "date" | "price"
   const [soldEditVal,setSoldEditVal]=useState("");
   const [shopifyPushing,setShopifyPushing]=useState(false);
@@ -9054,9 +9056,9 @@ Pick productType from: ${PRODUCT_TYPES.join(", ")}. Reply ONLY: {"productType":"
               {filtered.length===0?(<div style={{background:C.surface,borderRadius:16,boxShadow:"var(--e-1)",padding:"56px 24px",textAlign:"center",display:"flex",flexDirection:"column",alignItems:"center",gap:14}}><div style={{width:72,height:72,borderRadius:"50%",background:"var(--c-fill)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:32}}>💎</div><div><div style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:20,fontWeight:600,color:C.ink,marginBottom:3}}>{activeFilterCount>0?"No matching stock":"No stock yet"}</div><p style={{fontSize:13,color:C.inkFaint,maxWidth:300}}>{activeFilterCount>0?"Try clearing a filter to see more items.":"Add your first physical stock item to get started."}</p></div>{activeFilterCount>0?<button className="bs" onClick={()=>{clearAllFilters();setOpenFilter(null);}}>Clear filters</button>:<button className="bp" onClick={()=>{setFormType("physical");setForm({...blank});setTab("physical");}}>+ Add Physical Stock</button>}</div>):(
                 <div>
 
-                  <style>{`.stk-float{position:fixed;left:16px;top:96px;width:216px;max-height:calc(100vh - 112px);overflow-y:auto;z-index:60;display:flex;flex-direction:column;gap:8px}.stk-float button.bs,.stk-float button.bp{width:100%;justify-content:center;text-align:center}.stk-float select{width:100%}.stk-card .stk-act{opacity:0;transform:translateY(3px);transition:opacity .18s,transform .18s}.stk-card:hover .stk-act{opacity:1;transform:none}.stk-card .stk-img{transition:transform .6s cubic-bezier(.2,.7,.2,1)}.stk-card:hover .stk-img{transform:scale(1.045)}.stk-card .stk-ib:hover,.stk-card .stk-act a:hover,.stk-card .stk-act button:hover{background:rgba(26,19,8,.07)!important}@media (hover:none){.stk-card .stk-act{opacity:1;transform:none}}`}</style>
+                  <style>{`.stk-float{position:fixed;left:16px;top:96px;width:216px;max-height:calc(100vh - 112px);overflow-y:auto;z-index:60;display:flex;flex-direction:column;gap:8px}.stk-float button.bs,.stk-float button.bp{width:100%;justify-content:center;text-align:center}.stk-float select{width:100%}.stk-card .stk-act{opacity:0;transform:translateY(3px);transition:opacity .18s,transform .18s}.stk-card:hover .stk-act{opacity:1;transform:none}.stk-card .stk-img{transition:transform .6s cubic-bezier(.2,.7,.2,1)}.stk-card:hover .stk-img{transform:scale(1.045)}.stk-card .stk-ib:hover,.stk-card .stk-act a:hover,.stk-card .stk-act button:hover{background:rgba(26,19,8,.07)!important}@media (hover:none){.stk-card .stk-act{opacity:1;transform:none}}.stk-pile .stk-back{transition:transform .35s cubic-bezier(.2,.7,.2,1)}.stk-pile .stk-back1{transform:translate(6px,8px) rotate(2.2deg)}.stk-pile .stk-back2{transform:translate(-5px,13px) rotate(-2.4deg)}.stk-pile:hover .stk-back1{transform:translate(14px,10px) rotate(4.5deg)}.stk-pile:hover .stk-back2{transform:translate(-12px,16px) rotate(-4.5deg)}.stk-pile .stk-top{transition:transform .25s,box-shadow .25s}.stk-pile:hover .stk-top{transform:translateY(-3px)}.stk-pile .stk-act{opacity:0;transition:opacity .18s}.stk-pile:hover .stk-act{opacity:1}.stk-pile .stk-img{transition:transform .6s cubic-bezier(.2,.7,.2,1)}.stk-pile:hover .stk-img{transform:scale(1.045)}@media (hover:none){.stk-pile .stk-act{opacity:1}}`}</style>
                   <div style={{display:"grid",gridTemplateColumns:mob?"repeat(2,1fr)":"repeat(auto-fill,minmax(220px,1fr))",gap:mob?10:18,marginLeft:selectMode&&!mob?236:0,transition:"margin-left .2s"}}>
-                  {visibleStock.map((s,idx)=>{
+                  {(()=>{const stkCard=(s,idx)=>{
                     const isSel=selectedIds.has(s.id);
                     const age=daysSince(s.addedDate);
                     const isFutureDate=age!=null&&age<0;
@@ -9222,7 +9224,95 @@ Pick productType from: ${PRODUCT_TYPES.join(", ")}. Reply ONLY: {"productType":"
                         )}
                       </div>
                     </div>
-                  );})}
+                  );};
+                    /* Pieces of the same stone, the same shape and the same box sit
+                       together as one pile. Only an exact match on all three stacks;
+                       a sold piece never hides under live ones. Display only — the
+                       pieces stay separate rows in stock. */
+                    const nb=v=>String(v||"").trim().toLowerCase().replace(/^(box|stk)\s*/,"").replace(/\s+/g," ");
+                    const stackKey=s=>{const st=stoneKey(s.material),sh=nb(s.shape),bx=nb(s.location);
+                      if(!st||!sh||!bx)return null;
+                      return `${st}|${sh}|${bx}|${(+s.qty||0)>0||(+s.qty2||0)>0?"in":"sold"}`;};
+                    const groups=[],byKey=new Map();
+                    visibleStock.forEach(s=>{const k=stackKey(s);
+                      if(k&&byKey.has(k)){byKey.get(k).items.push(s);return;}
+                      const g={key:k||s.id,items:[s]};groups.push(g);if(k)byKey.set(k,g);});
+                    const kgOf=s=>s.unit==="kg"?+s.qty||0:s.unit==="gm"?(+s.qty||0)/1000:s.unit2==="kg"?+s.qty2||0:s.unit2==="gm"?(+s.qty2||0)/1000:s.weightGm?(+s.weightGm||0)/1000:0;
+                    const fmtW=kg=>kg>=1?<>{+kg.toFixed(2)}<i style={{fontWeight:500,fontSize:12,color:C.inkFaint,marginLeft:3}}>kg</i></>:<>{Math.round(kg*1000)}<i style={{fontWeight:500,fontSize:12,color:C.inkFaint,marginLeft:3}}>g</i></>;
+                    const toggleStack=k=>setOpenStacks(prev=>{const n=new Set(prev);n.has(k)?n.delete(k):n.add(k);return n;});
+                    let idx=0;
+                    return groups.map(g=>{
+                      if(g.items.length===1)return stkCard(g.items[0],idx++);
+                      const its=g.items,top=its[0],n=its.length,i0=idx;idx+=n;
+                      const name=(top.material&&stoneCanon.get(stoneKey(top.material)))||top.material||"—";
+                      const box=String(top.location).replace(/^box\s*/i,"");
+                      const pcs=its.reduce((a,s)=>a+(s.unit==="pcs"?+s.qty||0:s.unit2==="pcs"?+s.qty2||0:0),0);
+                      const kg=its.reduce((a,s)=>a+kgOf(s),0);
+                      const cost=its.reduce((a,s)=>a+(+s.costPrice||0)*(+s.qty||1),0);
+                      const kgCosted=its.reduce((a,s)=>a+(+s.costPrice>0?kgOf(s):0),0);
+                      const perKg=kgCosted>0?its.reduce((a,s)=>a+(+s.costPrice>0&&kgOf(s)>0?(+s.costPrice)*(+s.qty||1):0),0)/kgCosted:0;
+                      const sizes=[...new Set(its.map(s=>String(s.size||"").trim()).filter(Boolean))];
+                      const sizeTxt=sizes.length>1?(()=>{const nums=sizes.map(z=>parseFloat(z)).filter(x=>!isNaN(x));const u=(sizes[0].match(/[a-z]+$/i)||[""])[0];return nums.length===sizes.length?`${Math.min(...nums)}–${Math.max(...nums)}${u}`:"mixed sizes";})():sizes[0]||"";
+                      const lm=lmForBox(top.location);
+                      const allSel=its.every(s=>selectedIds.has(s.id)),someSel=its.some(s=>selectedIds.has(s.id));
+                      if(openStacks.has(g.key))return(
+                        <div key={"stk-"+g.key} style={{gridColumn:"1 / -1",position:"relative",borderRadius:22,padding:mob?"12px 10px 14px":"16px 18px 20px",background:"linear-gradient(180deg,rgba(139,111,71,.07),rgba(139,111,71,.02))",boxShadow:"inset 0 0 0 1px rgba(139,111,71,.16)",animation:"fadeSlideUp .25s ease both"}}>
+                          <div style={{display:"flex",alignItems:"baseline",gap:10,marginBottom:12,flexWrap:"wrap"}}>
+                            <span style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:mob?18:22,fontWeight:600,color:C.ink}}>{name}</span>
+                            <span style={{fontSize:9.5,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:1.2}}>{top.shape} · box {box}</span>
+                            <span className="tnum" style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:15,fontWeight:600,color:"#8B6F47"}}>×{n} · {pcs>0?`${pcs} pcs · `:""}{kg>0?(kg>=1?`${+kg.toFixed(2)} kg`:`${Math.round(kg*1000)} g`):""}</span>
+                            <button className="bs" onClick={()=>toggleStack(g.key)} style={{marginLeft:"auto",fontSize:12,padding:"5px 12px",borderRadius:16}}>Stack them ↑</button>
+                          </div>
+                          <div style={{display:"grid",gridTemplateColumns:mob?"repeat(2,1fr)":"repeat(auto-fill,minmax(220px,1fr))",gap:mob?10:18}}>
+                            {its.map((s,j)=>stkCard(s,j))}
+                          </div>
+                        </div>);
+                      const back=its.slice(1,3);
+                      return(
+                        <div key={"stk-"+g.key} className={"stk-pile"+(someSel?" sel":"")}
+                          onClick={()=>{if(selectMode){setSelectedIds(prev=>{const nn=new Set(prev);its.forEach(s=>allSel?nn.delete(s.id):nn.add(s.id));return nn;});}else toggleStack(g.key);}}
+                          title={`${n} pieces of ${name} in box ${box} — click to open the stack`}
+                          style={{position:"relative",cursor:"pointer",marginBottom:mob?10:14,animation:"fadeSlideUp .3s ease both",animationDelay:`${Math.min(i0*.025,.5)}s`}}>
+                          {back.map((s,j)=>{const c=stockCover(s);return(
+                            <div key={s.id} className={"stk-back stk-back"+(j+1)} style={{position:"absolute",inset:0,borderRadius:18,overflow:"hidden",background:C.surface,boxShadow:"0 0 0 1px rgba(26,19,8,.07), 0 4px 14px rgba(26,19,8,.07)",zIndex:2-j}}>
+                              {c&&<img src={c} loading="lazy" decoding="async" alt="" style={{width:"100%",aspectRatio:"4 / 3",objectFit:"cover",display:"block",filter:"saturate(.85) brightness(.97)"}}/>}
+                            </div>);})}
+                          <div className="stk-top" style={{position:"relative",zIndex:3,background:allSel?C.amberBg:C.surface,borderRadius:18,overflow:"hidden",display:"flex",flexDirection:"column",height:"100%",boxShadow:allSel?`0 0 0 2px ${C.amber}, 0 8px 22px rgba(26,19,8,.12)`:"0 0 0 1px rgba(26,19,8,.07), 0 2px 4px rgba(26,19,8,.05), 0 8px 22px rgba(26,19,8,.09)"}}>
+                            <div style={{position:"relative",aspectRatio:"4 / 3",overflow:"hidden",background:`radial-gradient(120% 90% at 30% 20%,${C.surface} 0%,${C.card} 55%,${C.border} 100%)`}}>
+                              {stockCover(top)&&<img className="stk-img" src={stockCover(top)} loading="eager" decoding="async" alt="" style={{width:"100%",height:"100%",objectFit:"cover",display:"block"}}/>}
+                              <div style={{position:"absolute",inset:0,background:"linear-gradient(to top,rgba(20,14,6,.42) 0%,rgba(20,14,6,0) 45%),linear-gradient(to bottom,rgba(20,14,6,.18) 0%,rgba(20,14,6,0) 26%)",pointerEvents:"none"}}/>
+                              <div style={{position:"absolute",top:9,left:9,display:"inline-flex",alignItems:"baseline",gap:4,background:"rgba(255,252,246,.9)",backdropFilter:"blur(8px)",WebkitBackdropFilter:"blur(8px)",borderRadius:20,padding:"3px 10px 3px 9px",boxShadow:"0 1px 6px rgba(26,19,8,.14)",color:"#2a2218"}}>
+                                <span style={{fontSize:7.5,fontWeight:800,letterSpacing:1.1,opacity:.5}}>{/^(stk|box)?\s*\d+$/i.test(top.location)?"BOX":""}</span><span className="tnum" style={{fontSize:11,fontWeight:700,letterSpacing:.2}}>{box}</span>
+                              </div>
+                              <div style={{position:"absolute",top:8,right:8,display:"inline-flex",alignItems:"baseline",gap:1,background:"rgba(255,252,246,.94)",backdropFilter:"blur(8px)",WebkitBackdropFilter:"blur(8px)",color:"#2a2218",borderRadius:20,padding:"2px 10px 3px",boxShadow:"0 1px 6px rgba(26,19,8,.2)",fontFamily:"'Cormorant Garamond',Georgia,serif",fontWeight:700}}>
+                                <span style={{fontSize:12,opacity:.7}}>×</span><span className="tnum" style={{fontSize:17,lineHeight:1}}>{n}</span>
+                              </div>
+                              {/* Thumbnails of the pieces underneath */}
+                              <div style={{position:"absolute",left:9,bottom:9,display:"flex"}}>
+                                {its.slice(0,5).map((s,j)=>{const c=stockCover(s);return <span key={s.id} style={{width:mob?20:24,height:mob?20:24,borderRadius:"50%",marginLeft:j?-7:0,border:"2px solid rgba(255,252,246,.95)",background:c?`center/cover no-repeat url("${c}")`:C.card,boxShadow:"0 1px 4px rgba(0,0,0,.25)"}}/>;})}
+                                {n>5&&<span style={{marginLeft:4,alignSelf:"center",fontSize:10,fontWeight:700,color:"#fff",textShadow:"0 1px 3px rgba(0,0,0,.5)"}}>+{n-5}</span>}
+                              </div>
+                              {!mob&&<span className="stk-act" style={{position:"absolute",right:9,bottom:9,background:"rgba(255,252,246,.92)",borderRadius:20,padding:"4px 11px",fontSize:10.5,fontWeight:700,color:C.ink,boxShadow:"0 2px 10px rgba(26,19,8,.18)"}}>{selectMode?(allSel?"Untick all":"Tick all"):"Open stack"}</span>}
+                            </div>
+                            <div style={{padding:mob?"10px 11px 11px":"13px 15px 14px",display:"flex",flexDirection:"column",flex:1}}>
+                              <div style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontWeight:600,fontSize:mob?15:18,color:C.ink,lineHeight:1.15,marginBottom:3,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{name}</div>
+                              <div style={{fontSize:9,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:1.2,marginBottom:8,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{top.shape}{sizeTxt?` · ${sizeTxt}`:""}</div>
+                              <div style={{display:"flex",alignItems:"baseline",gap:6,marginBottom:4}}>
+                                {pcs>0&&<span className="tnum" style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:mob?17:20,fontWeight:600,lineHeight:1,color:C.ink}}>{pcs}<i style={{fontWeight:500,fontSize:12,color:C.inkFaint,marginLeft:3}}>pcs</i></span>}
+                                {pcs>0&&kg>0&&<span style={{color:C.border,fontSize:12}}>·</span>}
+                                {kg>0&&<span className="tnum" style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:mob?15:17,fontWeight:600,lineHeight:1,color:"#8B6F47"}}>{fmtW(kg)}</span>}
+                                <span style={{marginLeft:"auto",fontSize:9,fontWeight:700,color:C.inkFaint,letterSpacing:.6,textTransform:"uppercase"}}>{n} pieces</span>
+                              </div>
+                              {lm&&<div style={{marginTop:6}}><span title={`Live listings referencing box ${top.location}:\n${lm.titles.join("\n")}`} style={{background:"#FFF3E0",color:"#BF360C",borderRadius:10,padding:"1px 7px",fontSize:8,fontWeight:700,whiteSpace:"nowrap"}}>🏷 {lmSummary(lm)}</span></div>}
+                              {(top.productType||cost>0)&&<div style={{display:"flex",alignItems:"center",gap:6,marginTop:"auto",paddingTop:9,borderTop:`1px solid ${hexA("#1a1308",.06)}`,flexWrap:"wrap"}}>
+                                {cost>0&&<span className="tnum" style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:13,fontWeight:600,color:C.inkMid,display:"inline-flex",alignItems:"baseline",gap:4}}>{inr(cost)}{perKg>0&&<span style={{fontSize:10.5,fontWeight:500,fontStyle:"italic",color:C.inkFaint}}>{inr(perKg)}/kg</span>}</span>}
+                                {top.productType&&<span style={{color:C.inkFaint,fontSize:8.5,fontWeight:800,textTransform:"uppercase",letterSpacing:1,marginLeft:"auto"}}>{top.productType}</span>}
+                              </div>}
+                            </div>
+                          </div>
+                        </div>);
+                    });
+                  })()}
                   </div>
                   {(pageCount>1||filtered.length>PAGE_SIZES[0])&&(()=>{
                     /* Window of page numbers around the current one — first and
