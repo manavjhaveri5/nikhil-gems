@@ -321,7 +321,10 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const [decisions, setDecisions] = useState([]);
   const [view, setView] = useState("expired");      // expired | ending | skipped | renewed
   const [sort, setSort] = useState("recent");       // recent | best
-  const [only, setOnly] = useState("all");          // all | renew | maybe | skip
+  const [only, setOnlyRaw] = useState("all");       // all | planned | unreviewed | renew | maybe | skip
+  // Once someone picks a filter, the default below leaves it alone.
+  const picked = useRef(false);
+  const setOnly = v => { picked.current = true; setOnlyRaw(v); };
   const [shown, setShown] = useState(PAGE);
   const [q, setQ] = useState("");                   // search: title, SKU, stock card or listing id
   const [opening, setOpening] = useState("");
@@ -543,6 +546,11 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     return { row, st, card, e, erp, sim, o, simIn, itemIn, plan: planById.get(row.id) || null, ...oddsNudge(nudge(verdict(row, st, card, nowMs, e, idx.fee), st, sim), st, o) };
   }), [work, stats, stock, listings, idx, coverFrom, soldYear, simReady, vocab, hist, odds, planById]); // eslint-disable-line react-hooks/exhaustive-deps
   const planned = judged.filter(j => j.plan?.verdict === "renew").length;
+  /* Madiha (anyone but the one who wrote the remarks) opens straight onto the
+     listings Sir has remarked on, so she can just work down them. */
+  useEffect(() => {
+    if (!picked.current && planned && plans.some(p => p.verdict === "renew" && p.by && p.by !== who)) setOnlyRaw("planned");
+  }, [planned, plans, who]);
   const unreviewed = judged.filter(j => !j.plan).length;
   const counts = judged.reduce((m, j) => (m[j.v] = (m[j.v] || 0) + 1, m), {});
   // Recent sales count most, but a listing that has sold for years isn't buried under one good month.
@@ -702,7 +710,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
             <span style={{ ...small, marginRight: 2 }}>Show</span>
             {pill(only === "all", () => setOnly("all"), `All ${work.length}`)}
-            {pill(only === "planned", () => setOnly("planned"), `📋 Planned ${planned}`)}
+            {pill(only === "planned", () => setOnly("planned"), `📋 Sir's remarks ${planned}`)}
             {pill(only === "unreviewed", () => setOnly("unreviewed"), `Not reviewed ${unreviewed}`)}
             <span style={{ ...small, margin: "0 2px 0 6px" }}>Suggested</span>
             {pill(only === "renew", () => setOnly("renew"), `Renew ${counts.renew || 0}`)}
