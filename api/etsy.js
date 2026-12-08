@@ -758,7 +758,16 @@ async function etsyHandler(req, res) {
       const { results } = await batchListings(getJson, [id], "Images,Videos");
       const listing = results[0];
       if (!listing) return res.status(404).json({ ok: false, gone: true, listing_id: id, error: "Etsy no longer has this listing — it was deleted on Etsy, so it can't be renewed" });
-      return res.json({ ok: true, listing });
+      // Its own reviews, for the renew review: how many and the average stars.
+      let reviews = null;
+      if (req.query.reviews) {
+        try {
+          const rv = await getJson(`https://openapi.etsy.com/v3/application/listings/${id}/reviews?limit=100`);
+          const stars = (rv.results || []).map(r => +r.rating || 0).filter(Boolean);
+          reviews = { count: +rv.count || stars.length, avg: stars.length ? stars.reduce((a, b) => a + b, 0) / stars.length : 0 };
+        } catch { /* left out; the photos still come back */ }
+      }
+      return res.json({ ok: true, listing, reviews });
     }
 
     // ── link_check: is listing ?listing_id this shop's own? ───────────────────

@@ -435,13 +435,14 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const photoCache = useRef(new Map());
   const loadPhotos = async row => {
     if (photoCache.current.has(row.id)) return photoCache.current.get(row.id);
-    const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
+    const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&reviews=1&_=${Date.now()}`);
     const list = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0))
       .map(im => ({ id: im.listing_image_id, src: im.url_fullxfull || im.url_570xN, full: im.url_570xN || "" }))
       .filter(m => m.src);
     // The video goes second, where Etsy shows it.
     const v = (d.listing?.videos || []).find(x => x.video_url && x.video_state !== "deleted");
     if (v) list.splice(Math.min(1, list.length), 0, { video: true, src: v.video_url, poster: v.thumbnail_url || "" });
+    list.reviews = d.reviews || null;
     photoCache.current.set(row.id, list);
     return list;
   };
@@ -1056,6 +1057,33 @@ function WhereListed({ row, erp, phone }) {
   );
 }
 
+/* What the piece has done on Etsy: sales, reviews, what it has cost in fees
+   and what's left, at a glance on the review card. Ad spend isn't per
+   listing in Etsy's ledger (the ads are bought for the shop), so it isn't here. */
+function Numbers({ row, st, e, reviews, nowMs, phone }) {
+  const sold = st && !st.error;
+  const cell = (big, label, color) => (
+    <div style={{ minWidth: 0 }}>
+      <div style={{ fontSize: 15, fontWeight: 800, color: color || (phone ? "#fff" : C.ink), whiteSpace: "nowrap" }}>{big}</div>
+      <div style={{ fontSize: 10.5, color: phone ? "rgba(255,255,255,.6)" : C.inkFaint, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
+    </div>
+  );
+  const dots = "…";
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "8px 10px", marginTop: 10, padding: "8px 10px", borderRadius: 10,
+      background: phone ? "rgba(255,255,255,.06)" : C.surfaceAlt || "rgba(0,0,0,.03)" }}>
+      {cell(sold ? st.units : dots, sold && st.units ? `sold · last ${when(st.last)}` : "sold")}
+      {cell(e ? inr(e.revenue) : dots, "sold for")}
+      {cell(reviews ? (reviews.count ? `${reviews.count} · ${reviews.avg.toFixed(1)}★` : "0") : dots, "reviews")}
+      {cell(`♥ ${row.favs || 0}`, "favourites")}
+      {cell(e ? `${e.renewals}×` : dots, "renewed")}
+      {cell(e ? inr(e.listing) : dots, "listing + renewal fees")}
+      {cell(e ? inr(e.spent) : dots, "all Etsy fees")}
+      {cell(e ? inr(e.net) : dots, "net after fees", e ? (e.net > 0 ? C.green : e.net < 0 ? C.red : undefined) : undefined)}
+    </div>
+  );
+}
+
 const MARKS = [
   { key: "link", label: "📦 Stock card", sub: "link or make" },
   { key: "reshoot", label: "☀️ Reshoot", sub: "in sunlight" },
@@ -1064,7 +1092,8 @@ const MARKS = [
 ];
 
 function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, deletePhoto, showToast, onSave, onPrev, onNext, onClose }) {
-  const { row, st, card, erp } = j;
+  const { row, st, card, erp, e } = j;
+  const [reviews, setReviews] = useState(null);
   const [d, setD] = useState({
     skip: plan?.verdict === "skip", link: !!plan?.link, reshoot: !!plan?.reshoot,
     reprice: !!(plan?.reprice || plan?.price), price: plan?.price || "", note: plan?.note || "",
@@ -1076,7 +1105,7 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, delet
   const set = patch => setD(x => ({ ...x, ...patch }));
   useEffect(() => {
     let live = true;
-    loadPhotos?.(row).then(list => { if (live && list?.length) { setPhotos(list); setPic(0); } }).catch(() => {});
+    loadPhotos?.(row).then(list => { if (!live) return; if (list?.length) { setPhotos(list); setPic(0); } setReviews(list?.reviews || null); }).catch(() => {});
     return () => { live = false; };
   }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1204,6 +1233,7 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, delet
         <div style={{ fontSize: 12.5, color: phone ? "rgba(255,255,255,.75)" : C.inkMid, marginTop: 4, lineHeight: 1.45 }}>{facts}</div>
         <div style={{ fontSize: 12.5, marginTop: 2, color: card ? (phone ? "rgba(255,255,255,.75)" : C.inkMid) : (phone ? "#F5B94A" : C.amber) }}>{stockLine}</div>
         <div style={{ marginTop: 6 }}><WhereListed row={row} erp={erp} phone={phone} /></div>
+        <Numbers row={row} st={st} e={e} reviews={reviews} nowMs={nowMs} phone={phone} />
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 6 }}>{MARKS.map(mark)}</div>
       {d.reprice && <input type="number" inputMode="numeric" min="0" step="100" value={d.price} onChange={e => set({ price: e.target.value })}
