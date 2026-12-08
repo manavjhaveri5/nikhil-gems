@@ -12,7 +12,7 @@
    sold yet is still worth a term. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { C, FI, mob } from "./lmTheme.js";
-import { loadK, upsertItemK, deleteItemK } from "./utils.js";
+import { loadK, loadKFresh, upsertItemK, deleteItemK } from "./utils.js";
 
 export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title, note? }]
 /* Sir's plan for a piece, made in Review one by one: worth renewing or not, a
@@ -361,8 +361,15 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       loadQueue(false, q?.data ? q : null);
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { loadK(RENEWALS_KEY).then(v => { if (alive.current && Array.isArray(v)) setDecisions(v); }).catch(() => {}); }, []);
-  useEffect(() => { loadK(PLANS_KEY).then(v => { if (alive.current && Array.isArray(v)) setPlans(v); }).catch(() => {}); }, []);
+  /* Skips and plans are made on one device (Sir's phone) and worked on another
+     (Madiha's desktop), so they're read from the server each time the tab
+     opens — the device's own copy, shown first, can be hours behind. */
+  const fresh2 = (k, set) => {
+    let got = false;   // the server's answer wins, whichever comes back first
+    loadK(k).then(v => { if (!got && alive.current && Array.isArray(v)) set(v); }).catch(() => {});
+    loadKFresh(k).then(v => { if (alive.current && Array.isArray(v)) { got = true; set(v); } }).catch(() => {});
+  };
+  useEffect(() => { fresh2(RENEWALS_KEY, setDecisions); fresh2(PLANS_KEY, setPlans); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadK(RATES_KEY).then(r => { if (alive.current && +r?.USD > 0) setUsdRate(+r.USD); }).catch(() => {}); }, []);
 
   const data = queue?.data;
