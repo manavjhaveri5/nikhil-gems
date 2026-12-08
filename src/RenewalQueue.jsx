@@ -19,7 +19,12 @@ export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, 
    new price, reshoot it in sunlight, link it to its stock card, and a note.
    Madiha sees it on the piece's card; Renew opens the steps at the new price.
    "Not worth it" also files a skip, with the note, so it leaves the queue. */
-export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" | "skip", price, reshoot, link, note, by, at, title }]
+export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" | "skip" | "later", price, reshoot, link, note, by, at, title, until? }]
+/* "Later": put out of Manav's review for LATER_DAYS, then back in it as not
+   reviewed. Madiha's list leaves it alone (it isn't a renew). */
+const LATER_DAYS = 10;
+const resting = p => p?.verdict === "later" && Date.parse(p.until || "") > Date.now();
+const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
 // The queue carries Etsy's small thumbnail; the review shows the same photo large.
 const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_794xN.");
 // IndexedDB keys (see store below); the -v1 names were localStorage, and are cleared.
@@ -435,7 +440,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
      too; changing it back to "worth it" takes that skip away again. */
   const savePlan = async (row, p) => {
     const item = { id: row.id, verdict: p.verdict, price: +p.price > 0 ? Math.round(+p.price) : 0, reprice: !!p.reprice || +p.price > 0,
-      reshoot: !!p.reshoot, link: !!p.link, note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title };
+      reshoot: !!p.reshoot, link: !!p.link, note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title,
+      ...(p.verdict === "later" ? { until: new Date(Date.now() + LATER_DAYS * 86400000).toISOString() } : {}) };
     const was = plans;
     setPlans(list => [item, ...list.filter(x => String(x.id) !== String(row.id))]);
     try {
@@ -551,7 +557,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   useEffect(() => {
     if (!picked.current && planned && plans.some(p => p.verdict === "renew" && p.by && p.by !== who)) setOnlyRaw("planned");
   }, [planned, plans, who]);
-  const unreviewed = judged.filter(j => !j.plan).length;
+  const unreviewed = judged.filter(j => !reviewed(j.plan)).length;
   const counts = judged.reduce((m, j) => (m[j.v] = (m[j.v] || 0) + 1, m), {});
   // Recent sales count most, but a listing that has sold for years isn't buried under one good month.
   const rank = j => (j.st?.u120 || 0) * 1000 + (j.st?.u365 || 0) * 100 + (j.st?.units || 0) * 10 + (j.row.favs || 0) / 10;
@@ -559,7 +565,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = (...v) => !terms.length || (h => terms.every(t => h.includes(t)))(v.filter(Boolean).join(" ").toLowerCase());
   const visible = judged
-    .filter(j => only === "all" || (only === "planned" ? j.plan?.verdict === "renew" : only === "unreviewed" ? !j.plan : j.v === only))
+    .filter(j => only === "all" || (only === "planned" ? j.plan?.verdict === "renew" : only === "unreviewed" ? !reviewed(j.plan) : j.v === only))
     .filter(j => hits(unescape(j.row.title || ""), j.row.id, j.row.sku, j.card?.sku, j.card?.material, j.card?.location, j.erp?.title, j.erp?.material))
     .sort((a, b) => sort === "best" ? rank(b) - rank(a) || b.row.ends - a.row.ends
       : view === "ending" ? a.row.ends - b.row.ends : b.row.ends - a.row.ends);
@@ -702,7 +708,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
         {(view === "expired" || view === "ending") && !review && <>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
             <button type="button" disabled={!visible.length}
-              onClick={() => { const list = visible.slice(); const first = list.findIndex(j => !j.plan); setReview({ list, i: first < 0 ? 0 : first }); }}
+              onClick={() => { const list = visible.filter(j => !resting(j.plan)); const first = list.findIndex(j => !reviewed(j.plan)); setReview({ list, i: first < 0 ? 0 : first }); }}
               style={{ padding: "9px 16px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: visible.length ? "pointer" : "default" }}>
               ▶ Review one by one</button>
             <span style={small}>{visible.length} in this order · {unreviewed} not reviewed yet · {planned} planned to renew</span>
@@ -813,6 +819,7 @@ function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdi
   return (
     <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `3px solid ${planned ? C.blue : tone.fg}`, borderRadius: 12, padding: phone ? 12 : "12px 16px" }}>
       {planned && <PlanNote plan={plan} price={row.price} />}
+      {resting(plan) && <div style={{ fontSize: 12, color: C.inkMid, marginBottom: 8 }}>⏰ {plan.by || "Manav"} will look again from {new Date(plan.until).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{plan.note ? ` · “${plan.note}”` : ""}</div>}
       <div style={{ display: "flex", gap: 14, flexDirection: phone ? "column" : "row", alignItems: phone ? "stretch" : "center" }}>
       <div style={{ display: "flex", gap: 12, flex: 1, minWidth: 0 }}>
         <a href={row.url} target="_blank" rel="noreferrer" style={{ flex: "none" }}>
@@ -928,7 +935,7 @@ function PlanNote({ plan, price }) {
    Madiha works from. Swiping past a piece with nothing marked saves it as
    "renew as it is", so every piece looked at counts as reviewed. */
 function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose, loadPhotos }) {
-  const done = list.filter(j => planById.has(j.row.id)).length;
+  const done = list.filter(j => reviewed(planById.get(j.row.id))).length;
   const phone = mob();
   const top = useRef(null);
   useEffect(() => { if (!phone) top.current?.scrollIntoView({ block: "start" }); }, [i]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1052,6 +1059,13 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, onSav
     try { await onSave(item()); onNext(); } catch { /* the toast says why */ }
     setSaving(false);
   };
+  // Later: out of the review for ten days, then back in it.
+  const later = async () => {
+    if (saving) return;
+    setSaving(true);
+    try { await onSave({ verdict: "later", note: d.note }); onNext(); } catch { /* the toast says why */ }
+    setSaving(false);
+  };
   const step = n => setPic(p => photos.length ? (p + n + photos.length) % photos.length : 0);
 
   // Desktop keys: ← → for photos, Enter for done (not while typing).
@@ -1144,19 +1158,22 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, onSav
       <textarea value={d.note} onChange={e => set({ note: e.target.value })} rows={phone ? 1 : 2} placeholder="Comment for Madiha" style={{ ...field, resize: "none" }} />
       {phone ? (
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span style={{ flex: 1, fontSize: 11.5, color: "rgba(255,255,255,.55)" }}>Swipe up for next · down to go back · tap photo for more</span>
+          <span style={{ flex: 1, fontSize: 11.5, color: "rgba(255,255,255,.55)" }}>Swipe up for next · down to go back</span>
+          <button type="button" onClick={later} disabled={saving} style={{ padding: "10px 12px", borderRadius: 20, border: "1px solid rgba(255,255,255,.3)", background: "transparent", color: "#fff", fontWeight: 700, fontSize: 13 }}>⏰ Later</button>
           <button type="button" onClick={done} disabled={saving} style={{ padding: "10px 16px", borderRadius: 20, border: "none", background: "#fff", color: "#111", fontWeight: 800, fontSize: 13.5 }}>{saving ? "Saving…" : "Done ↑"}</button>
         </div>
       ) : (
         <div style={{ display: "flex", gap: 10 }}>
           <button type="button" onClick={onPrev || undefined} disabled={!onPrev}
             style={{ padding: "12px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: onPrev ? C.ink : C.inkFaint, fontWeight: 700, fontSize: 14, cursor: onPrev ? "pointer" : "default" }}>‹ Back</button>
+          <button type="button" onClick={later} disabled={saving} title={`Out of your review for ${LATER_DAYS} days, then back`}
+            style={{ padding: "12px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: saving ? "wait" : "pointer" }}>⏰ Later</button>
           <button type="button" onClick={done} disabled={saving}
             style={{ flex: 1, padding: "12px 16px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 14, cursor: saving ? "wait" : "pointer" }}>
             {saving ? "Saving…" : "Done, next ›"}</button>
         </div>
       )}
-      {plan && <div style={{ fontSize: 11, color: phone ? "rgba(255,255,255,.5)" : C.inkFaint }}>Saved {new Date(plan.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{plan.by ? ` by ${plan.by}` : ""}</div>}
+      {plan && <div style={{ fontSize: 11, color: phone ? "rgba(255,255,255,.5)" : C.inkFaint }}>{plan.verdict === "later" ? "Put off" : "Saved"} {new Date(plan.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{plan.by ? ` by ${plan.by}` : ""}</div>}
     </div>
   );
 
