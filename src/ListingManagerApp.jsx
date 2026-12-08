@@ -11163,7 +11163,11 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
      Etsy's) can't be renewed. That one opens as a new listing instead — from
      the ERP's copy, else from what the queue holds — and the answer says
      { gone: true } so the queue drops the row. */
-  const renewFromQueue = async (row, mode = "where") => {
+  // plan: Sir's plan from the Review (a new price, reshoot, link to stock, a note).
+  const renewFromQueue = async (row, mode = "where", plan = null) => {
+    const planPrice = plan?.verdict === "renew" && +plan.price > 0 ? { price_etsy: String(Math.round(+plan.price)) } : {};
+    const planSays = plan?.verdict === "renew" ? [plan.price ? `price ₹${Math.round(+plan.price).toLocaleString("en-IN")} from the plan` : "",
+      plan.reshoot ? "reshoot it in sunlight first" : "", plan.link ? "link it to its stock card" : "", plan.note ? `“${plan.note}”` : ""].filter(Boolean).join(" · ") : "";
     const status = row.state === "expired" ? "expired" : "active";
     let base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
     let d = {}, r = null;
@@ -11184,6 +11188,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         // No Etsy id: publishing makes a new Etsy listing rather than renewing a dead one.
         platforms: { ...(fresh.platforms || {}), etsy: {} },
         ...(+row.price > 0 && !(+fresh.price_etsy > 0) ? { price_etsy: String(Math.round(+row.price)) } : {}),
+        ...planPrice,
       };
       setEditing(listing); setFormSteps(base ? (mode === "edit" ? null : "where") : null); setShowForm(true);
       showToast(base
@@ -11204,8 +11209,10 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
          be stale or wrong (one egg came in at ₹673 against Etsy's ₹6,730), and
          renewing at it would relist the piece for a tenth. */
       ...(+row.price > 0 && Math.round(+row.price) !== Math.round(+base.price_etsy || 0) ? { price_etsy: String(Math.round(+row.price)) } : {}),
+      ...planPrice,
     };
     setEditing(base); setFormSteps(mode === "edit" ? null : "where"); setShowForm(true);
+    if (planSays) showToast(`📋 Plan: ${planSays}`, 9000);
   };
 
   const removeListingItem = async id => {

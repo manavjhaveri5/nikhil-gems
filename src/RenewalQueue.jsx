@@ -14,7 +14,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { C, FI, mob } from "./lmTheme.js";
 import { loadK, upsertItemK, deleteItemK } from "./utils.js";
 
-export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title }]
+export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title, note? }]
+/* Sir's plan for a piece, made in Review one by one: worth renewing or not, a
+   new price, reshoot it in sunlight, link it to its stock card, and a note.
+   Madiha sees it on the piece's card; Renew opens the steps at the new price.
+   "Not worth it" also files a skip, with the note, so it leaves the queue. */
+export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" | "skip", price, reshoot, link, note, by, at, title }]
+// The queue carries Etsy's small thumbnail; the review shows the same photo large.
+const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_794xN.");
 // IndexedDB keys (see store below); the -v1 names were localStorage, and are cleared.
 const QUEUE_CACHE = "queue", STATS_CACHE = "stats", LEDGER_CACHE = "ledger-v2", BRIEFS_CACHE = "briefs";
 const OLD_LS_KEYS = ["ng-renew-queue-v1", "ng-renew-stats-v1", "ng-renew-ledger-v1"];
@@ -318,6 +325,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const [shown, setShown] = useState(PAGE);
   const [q, setQ] = useState("");                   // search: title, SKU, stock card or listing id
   const [opening, setOpening] = useState("");
+  const [plans, setPlans] = useState([]);
+  const [review, setReview] = useState(null);       // { list: the cards as they stood, i }
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
@@ -353,6 +362,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadK(RENEWALS_KEY).then(v => { if (alive.current && Array.isArray(v)) setDecisions(v); }).catch(() => {}); }, []);
+  useEffect(() => { loadK(PLANS_KEY).then(v => { if (alive.current && Array.isArray(v)) setPlans(v); }).catch(() => {}); }, []);
   useEffect(() => { loadK(RATES_KEY).then(r => { if (alive.current && +r?.USD > 0) setUsdRate(+r.USD); }).catch(() => {}); }, []);
 
   const data = queue?.data;
@@ -397,6 +407,24 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     catch (e) {
       setDecisions(list => list.filter(x => String(x.id) !== row.id));
       showToast?.(`⚠ Couldn't save the skip: ${e.message}`);
+    }
+  };
+  const planById = useMemo(() => new Map(plans.map(p => [String(p.id), p])), [plans]);
+  /* Saved straight away, one piece at a time. A "not worth it" files the skip
+     too; changing it back to "worth it" takes that skip away again. */
+  const savePlan = async (row, p) => {
+    const item = { id: row.id, verdict: p.verdict, price: +p.price > 0 ? Math.round(+p.price) : 0, reshoot: !!p.reshoot, link: !!p.link,
+      note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title };
+    const was = plans;
+    setPlans(list => [item, ...list.filter(x => String(x.id) !== String(row.id))]);
+    try {
+      await upsertItemK(PLANS_KEY, item, { prepend: true });
+      if (item.verdict === "skip") await record({ id: row.id, decision: "skip", at: item.at, by: who, title: row.title, ends: row.ends, note: item.note });
+      else if (decided.get(row.id)?.decision === "skip") await unskip(row.id);
+    } catch (e) {
+      setPlans(was);
+      showToast?.(`⚠ Couldn't save the plan: ${e.message}`);
+      throw e;
     }
   };
   const unskip = async id => {
@@ -494,8 +522,10 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     const o = terms ? odds[Math.min(terms, 4) - 1] : null;
     const simIn = (sim?.lids || []).map(l => hist.get(l)?.soldIn).filter(Boolean);
     const itemIn = Object.fromEntries((sim?.items || []).map(x => [x.lid, hist.get(x.lid)?.soldIn || 0]));
-    return { row, st, card, e, erp, sim, o, simIn, itemIn, ...oddsNudge(nudge(verdict(row, st, card, nowMs, e, idx.fee), st, sim), st, o) };
-  }), [work, stats, stock, listings, idx, coverFrom, soldYear, simReady, vocab, hist, odds]); // eslint-disable-line react-hooks/exhaustive-deps
+    return { row, st, card, e, erp, sim, o, simIn, itemIn, plan: planById.get(row.id) || null, ...oddsNudge(nudge(verdict(row, st, card, nowMs, e, idx.fee), st, sim), st, o) };
+  }), [work, stats, stock, listings, idx, coverFrom, soldYear, simReady, vocab, hist, odds, planById]); // eslint-disable-line react-hooks/exhaustive-deps
+  const planned = judged.filter(j => j.plan?.verdict === "renew").length;
+  const unreviewed = judged.filter(j => !j.plan).length;
   const counts = judged.reduce((m, j) => (m[j.v] = (m[j.v] || 0) + 1, m), {});
   // Recent sales count most, but a listing that has sold for years isn't buried under one good month.
   const rank = j => (j.st?.u120 || 0) * 1000 + (j.st?.u365 || 0) * 100 + (j.st?.units || 0) * 10 + (j.row.favs || 0) / 10;
@@ -503,7 +533,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = (...v) => !terms.length || (h => terms.every(t => h.includes(t)))(v.filter(Boolean).join(" ").toLowerCase());
   const visible = judged
-    .filter(j => only === "all" || j.v === only)
+    .filter(j => only === "all" || (only === "planned" ? j.plan?.verdict === "renew" : only === "unreviewed" ? !j.plan : j.v === only))
     .filter(j => hits(unescape(j.row.title || ""), j.row.id, j.row.sku, j.card?.sku, j.card?.material, j.card?.location, j.erp?.title, j.erp?.material))
     .sort((a, b) => sort === "best" ? rank(b) - rank(a) || b.row.ends - a.row.ends
       : view === "ending" ? a.row.ends - b.row.ends : b.row.ends - a.row.ends);
@@ -584,7 +614,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const renew = async (j, mode) => {
     setOpening(j.row.id);
     try {
-      const out = await onRenew(j.row, mode);
+      const out = await onRenew(j.row, mode, j.plan);
       if (out?.gone) dropGone(j.row.id);
     }
     catch (e) { showToast?.(`⚠ Couldn't open it: ${e.message}`, 8000); }
@@ -638,10 +668,25 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
         </div>
         {q && (view === "expired" || view === "ending") && <div style={{ ...small, marginBottom: 8 }}>{visible.length} match{visible.length === 1 ? "" : "es"} for “{q}” <button type="button" onClick={() => setQ("")} style={{ border: "none", background: "none", color: C.blue, cursor: "pointer", fontSize: 12, padding: 0 }}>clear</button></div>}
 
-        {(view === "expired" || view === "ending") && <>
+        {(view === "expired" || view === "ending") && review && (
+          <Review list={review.list} i={review.i} planById={planById} usdRate={usdRate} nowMs={nowMs}
+            onSave={savePlan} onMove={i => setReview(r => ({ ...r, i }))} onClose={() => setReview(null)} />
+        )}
+
+        {(view === "expired" || view === "ending") && !review && <>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            <button type="button" disabled={!visible.length}
+              onClick={() => { const list = visible.slice(); const first = list.findIndex(j => !j.plan); setReview({ list, i: first < 0 ? 0 : first }); }}
+              style={{ padding: "9px 16px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: visible.length ? "pointer" : "default" }}>
+              ▶ Review one by one</button>
+            <span style={small}>{visible.length} in this order · {unreviewed} not reviewed yet · {planned} planned to renew</span>
+          </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
-            <span style={{ ...small, marginRight: 2 }}>Suggested</span>
+            <span style={{ ...small, marginRight: 2 }}>Show</span>
             {pill(only === "all", () => setOnly("all"), `All ${work.length}`)}
+            {pill(only === "planned", () => setOnly("planned"), `📋 Planned ${planned}`)}
+            {pill(only === "unreviewed", () => setOnly("unreviewed"), `Not reviewed ${unreviewed}`)}
+            <span style={{ ...small, margin: "0 2px 0 6px" }}>Suggested</span>
             {pill(only === "renew", () => setOnly("renew"), `Renew ${counts.renew || 0}`)}
             {pill(only === "maybe", () => setOnly("maybe"), `Maybe ${counts.maybe || 0}`)}
             {pill(only === "skip", () => setOnly("skip"), `Skip ${counts.skip || 0}`)}
@@ -703,6 +748,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <a href={row?.url || `https://www.etsy.com/listing/${d.id}`} target="_blank" rel="noreferrer" style={{ fontSize: 13.5, fontWeight: 700, color: C.ink, textDecoration: "none", display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{unescape(d.title || row?.title || d.id)}</a>
                     <div style={small}>{view === "skipped" ? "Skipped" : "Renewed"} {new Date(d.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{d.by ? ` by ${d.by}` : ""}{row ? ` · ${row.state === "expired" ? `ended ${when(row.ends)}` : `ends ${when(row.ends)}`}` : ""}</div>
+                    {d.note && <div style={{ fontSize: 12, color: C.ink, marginTop: 2 }}>“{d.note}”</div>}
                   </div>
                   {view === "skipped" && <button type="button" onClick={() => unskip(d.id)} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}>Back to the queue</button>}
                 </div>
@@ -716,9 +762,10 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
 }
 
 function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdit, onSkip }) {
-  const { row, st, card, erp, e, sim, o, simIn, itemIn, v, why } = j;
+  const { row, st, card, erp, e, sim, o, simIn, itemIn, v, why, plan } = j;
   const phone = mob();
   const tone = TONE[v] || TONE[""];
+  const planned = plan?.verdict === "renew";
   const expired = row.state === "expired";
   const ageMs = nowMs - row.first * 1000;
   // A draft published days after it was made moves the date too; that isn't a renewal.
@@ -738,7 +785,9 @@ function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdi
   const months = d => d >= 45 ? `${Math.round(d / 30.4)} months` : `${Math.round(d)} days`;
   const p = e?.parts;
   return (
-    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `3px solid ${tone.fg}`, borderRadius: 12, padding: phone ? 12 : "12px 16px", display: "flex", gap: 14, flexDirection: phone ? "column" : "row", alignItems: phone ? "stretch" : "center" }}>
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `3px solid ${planned ? C.blue : tone.fg}`, borderRadius: 12, padding: phone ? 12 : "12px 16px" }}>
+      {planned && <PlanNote plan={plan} price={row.price} />}
+      <div style={{ display: "flex", gap: 14, flexDirection: phone ? "column" : "row", alignItems: phone ? "stretch" : "center" }}>
       <div style={{ display: "flex", gap: 12, flex: 1, minWidth: 0 }}>
         <a href={row.url} target="_blank" rel="noreferrer" style={{ flex: "none" }}>
           {row.img ? <img src={row.img} alt="" style={{ width: 76, height: 76, borderRadius: 9, objectFit: "cover", background: C.card }} />
@@ -825,6 +874,130 @@ function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdi
           style={{ flex: 1, padding: "9px 12px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 12.5, cursor: opening ? "wait" : "pointer" }}>Edit</button>
         <button type="button" onClick={onSkip}
           style={{ flex: 1, padding: "9px 12px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.inkMid, fontWeight: 700, fontSize: 12.5, cursor: "pointer" }}>Skip</button>
+      </div>
+      </div>
+    </div>
+  );
+}
+
+// What Sir asked for on this piece, above its card in the list.
+function PlanNote({ plan, price }) {
+  const bits = [
+    plan.price ? `renew at ${inr(plan.price)}${+price > 0 && Math.round(+price) !== plan.price ? ` (now ${inr(price)})` : ""}` : "renew at its price",
+    plan.reshoot && "☀️ reshoot in sunlight first",
+    plan.link && "📦 link it to its stock card",
+  ].filter(Boolean);
+  return (
+    <div style={{ background: C.blueBg, color: C.ink, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, marginBottom: 10, lineHeight: 1.45 }}>
+      <b>📋 {plan.by || "Plan"}:</b> {bits.join(" · ")}
+      {plan.note && <span> · “{plan.note}”</span>}
+    </div>
+  );
+}
+
+/* One piece at a time, in the order the list was showing, with its photo
+   large: worth it or not, a new price, reshoot, link to stock, a note. Each
+   answer saves on "Save & next", so stopping halfway keeps what's done. */
+function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose }) {
+  const done = list.filter(j => planById.has(j.row.id)).length;
+  const head = (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+      <button type="button" onClick={onClose} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>← Back to the list</button>
+      <div style={{ flex: 1 }} />
+      <span style={{ fontSize: 12.5, color: C.inkMid }}>{Math.min(i + 1, list.length)} of {list.length} · {done} reviewed</span>
+    </div>
+  );
+  if (i >= list.length) return (
+    <div>{head}
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 30, textAlign: "center" }}>
+        <div style={{ fontFamily: serif, fontSize: 24, color: C.ink }}>That's all {list.length}</div>
+        <div style={{ fontSize: 13, color: C.inkMid, margin: "6px 0 16px" }}>{done} reviewed. The plans show on each card for Madiha; “Planned” lists the ones to renew.</div>
+        <button type="button" onClick={onClose} style={{ padding: "10px 18px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Back to the list</button>
+      </div>
+    </div>
+  );
+  const j = list[i];
+  return <div>{head}<ReviewCard key={j.row.id} j={j} plan={planById.get(j.row.id)} usdRate={usdRate} nowMs={nowMs}
+    onSave={p => onSave(j.row, p)} onPrev={i > 0 ? () => onMove(i - 1) : null} onNext={() => onMove(i + 1)} /></div>;
+}
+
+function ReviewCard({ j, plan, usdRate, nowMs, onSave, onPrev, onNext }) {
+  const { row, st, card, erp, v, why } = j;
+  const phone = mob();
+  const [d, setD] = useState({ verdict: plan?.verdict || "", price: plan?.price || "", reshoot: !!plan?.reshoot, link: !!plan?.link, note: plan?.note || "" });
+  const [err, setErr] = useState("");
+  const [saving, setSaving] = useState(false);
+  const set = patch => { setD(x => ({ ...x, ...patch })); setErr(""); };
+  const touched = d.verdict || d.price || d.reshoot || d.link || d.note.trim();
+  const changed = !plan || ["verdict", "reshoot", "link"].some(k => !!d[k] !== !!plan[k]) || d.verdict !== plan.verdict
+    || Math.round(+d.price || 0) !== (plan.price || 0) || d.note.trim() !== (plan.note || "");
+  const next = async () => {
+    if (!touched || !changed) return onNext();
+    if (!d.verdict) return setErr("Choose worth it or not worth it first");
+    setSaving(true);
+    try { await onSave(d); onNext(); } catch { /* the toast says why */ }
+    setSaving(false);
+  };
+  const tone = TONE[v] || TONE[""];
+  const sold = st && !st.error;
+  const choice = (val, label, fg, bg) => (
+    <button type="button" onClick={() => set({ verdict: d.verdict === val ? "" : val })}
+      style={{ flex: 1, padding: "13px 10px", borderRadius: 10, fontSize: 14, fontWeight: 800, cursor: "pointer",
+        border: `2px solid ${d.verdict === val ? fg : C.border}`, background: d.verdict === val ? bg : C.surface, color: d.verdict === val ? fg : C.ink }}>{label}</button>
+  );
+  const toggle = (key, label) => (
+    <button type="button" onClick={() => set({ [key]: !d[key] })}
+      style={{ padding: "9px 12px", borderRadius: 20, fontSize: 13, fontWeight: 700, cursor: "pointer",
+        border: `1.5px solid ${d[key] ? C.blue : C.border}`, background: d[key] ? C.blueBg : C.surface, color: C.ink }}>{d[key] ? "✓ " : ""}{label}</button>
+  );
+  return (
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14, padding: phone ? 12 : 18, display: "flex", gap: phone ? 14 : 22, flexDirection: phone ? "column" : "row", maxWidth: 1000, margin: "0 auto" }}>
+      <div style={{ flex: phone ? "none" : "0 0 46%", minWidth: 0 }}>
+        <a href={row.url} target="_blank" rel="noreferrer">
+          {row.img ? <img src={bigImg(row.img)} alt="" style={{ width: "100%", maxHeight: phone ? "62vh" : "70vh", objectFit: "contain", borderRadius: 10, background: C.card, display: "block" }} />
+            : <div style={{ width: "100%", aspectRatio: "1", borderRadius: 10, background: C.card }} />}
+        </a>
+        <a href={row.url} target="_blank" rel="noreferrer" style={{ display: "inline-block", marginTop: 6, fontSize: 12.5, color: C.blue }}>All photos on Etsy ↗</a>
+      </div>
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 12 }}>
+        <div>
+          <div style={{ fontSize: 16, fontWeight: 800, color: C.ink, lineHeight: 1.35 }}>{unescape(row.title)}</div>
+          <div style={{ fontSize: 13, color: C.inkMid, marginTop: 5, lineHeight: 1.5 }}>
+            <b style={{ color: C.ink }}>{inr(row.price)}</b>{usdRate ? ` · ${usd(row.price, usdRate)}` : ""}
+            {` · ${row.state === "expired" ? `ended ${ago(nowMs - row.ends * 1000)}` : `ends in ${span(row.ends * 1000 - nowMs)}`}`}
+            {` · first listed ${when(row.first)} · ♥ ${row.favs}`}
+            {sold ? ` · ${st.units ? `sold ${st.units}, last ${when(st.last)}` : "never sold"}` : ""}
+          </div>
+          <div style={{ fontSize: 12.5, marginTop: 4, color: card ? C.inkMid : C.amber }}>
+            {card ? `📦 ${card.sku || card.material || "Stock card"} · ${card.qty || 0} ${card.unit || ""}${card.location ? ` · 📍 ${card.location}` : ""}`
+              : erp ? "📦 Not linked to a stock card" : "📦 Not in the ERP yet, no stock card"}
+          </div>
+          {v && <div style={{ fontSize: 12.5, marginTop: 4, color: C.inkMid }}>
+            <span style={{ fontSize: 11, fontWeight: 800, color: tone.fg, background: tone.bg, borderRadius: 6, padding: "2px 7px", marginRight: 6 }}>{tone.label}</span>{why}</div>}
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          {choice("renew", "Worth it", C.green, C.greenBg)}
+          {choice("skip", "Not worth it", C.red, C.redBg)}
+        </div>
+        <label style={{ fontSize: 12.5, color: C.inkMid }}>New price (₹) · leave empty to keep {inr(row.price)}
+          <input type="number" inputMode="numeric" min="0" step="100" value={d.price} onChange={e => set({ price: e.target.value })} placeholder={String(Math.round(+row.price || 0))}
+            style={{ ...FI(), display: "block", width: "100%", marginTop: 4, fontSize: 15, padding: "10px 12px" }} />
+        </label>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {toggle("reshoot", "☀️ Reshoot in sunlight")}
+          {!card && toggle("link", "📦 Link to stock")}
+        </div>
+        <textarea value={d.note} onChange={e => set({ note: e.target.value })} rows={phone ? 2 : 3} placeholder="Note for Madiha"
+          style={{ ...FI(), width: "100%", fontSize: 14, padding: "10px 12px", resize: "vertical", fontFamily: "inherit" }} />
+        {err && <div style={{ fontSize: 12.5, color: C.red }}>{err}</div>}
+        {plan && <div style={{ fontSize: 11.5, color: C.inkFaint }}>Saved {new Date(plan.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{plan.by ? ` by ${plan.by}` : ""}</div>}
+        <div style={{ display: "flex", gap: 10, marginTop: "auto" }}>
+          <button type="button" onClick={onPrev || undefined} disabled={!onPrev}
+            style={{ padding: "12px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: onPrev ? C.ink : C.inkFaint, fontWeight: 700, fontSize: 14, cursor: onPrev ? "pointer" : "default" }}>‹ Back</button>
+          <button type="button" onClick={next} disabled={saving}
+            style={{ flex: 1, padding: "12px 16px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 14, cursor: saving ? "wait" : "pointer" }}>
+            {saving ? "Saving…" : touched && changed ? "Save and next ›" : "Next ›"}</button>
+        </div>
       </div>
     </div>
   );
