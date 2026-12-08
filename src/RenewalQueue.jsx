@@ -958,6 +958,51 @@ function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose, lo
   );
 }
 
+/* Where else the piece is on sale, and at what, from the ERP's own record (the
+   same platforms and price fields as Listing Manager's PLATFORMS). This Etsy
+   listing is the row itself, so its state comes from Etsy, not the ERP copy. */
+const PLACES = [
+  { key: "etsy",          label: "Etsy · Atyahara", field: "price_etsy",          cur: "INR" },
+  { key: "etsy_ee",       label: "Etsy · EE",       field: "price_etsy",          cur: "INR" },
+  { key: "shopify_aty",   label: "atyahara.com",    field: "price_shopify_aty",   cur: "INR" },
+  { key: "store",         label: "EE store",        field: "price_store",         cur: "USD", alt: "price_store_inr" },
+  { key: "trade",         label: "Trade site",      field: "price_trade",         cur: "USD" },
+  { key: "ebay",          label: "eBay",            field: "price_ebay",          cur: "USD" },
+  { key: "shopify_earth", label: "Old Shopify",     field: "price_shopify_earth", cur: "USD" },
+];
+const STATE_WORD = { active: "live", draft: "draft", queued: "queued", sold: "sold", expired: "expired", inactive: "inactive" };
+function wherePlaces(row, erp) {
+  const out = [];
+  for (const p of PLACES) {
+    const v = p.key === "etsy" ? { status: row.state === "expired" ? "expired" : "active", url: row.url } : erp?.platforms?.[p.key];
+    if (!v || !Object.keys(v).length || v.status === "deleted") continue;
+    if (p.key !== "etsy" && !v.status && !v.listing_id && !v.product_id && !v.item_id && !v.url) continue;
+    const own = p.key === "etsy" ? +row.price || 0 : +erp?.[p.field] || 0;   // in the platform's currency
+    const alt = p.alt ? +erp?.[p.alt] || 0 : 0;                             // the store's rupee price, when it has no dollar one
+    const price = own ? (p.cur === "INR" ? inr(own) : `$${Math.round(own).toLocaleString("en-US")}`) : alt ? inr(alt) : "";
+    out.push({ label: p.label, state: STATE_WORD[v.status] || v.status || "listed", live: v.status === "active", price, url: v.url || "" });
+  }
+  return out;
+}
+function WhereListed({ row, erp, phone }) {
+  const places = wherePlaces(row, erp);
+  const faint = phone ? "rgba(255,255,255,.6)" : C.inkFaint;
+  if (!erp) return <div style={{ fontSize: 12, color: faint }}>Listed on: Atyahara Etsy only (not in the ERP)</div>;
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+      <span style={{ fontSize: 11.5, color: faint }}>Listed on</span>
+      {places.map(p => {
+        const style = { fontSize: 12, padding: "4px 8px", borderRadius: 7, textDecoration: "none", whiteSpace: "nowrap",
+          border: `1px solid ${p.live ? (phone ? "rgba(98,201,128,.6)" : C.green) : phone ? "rgba(255,255,255,.2)" : C.border}`,
+          color: phone ? "#fff" : C.ink, background: p.live ? (phone ? "rgba(98,201,128,.14)" : C.greenBg) : "transparent" };
+        const body = <><b>{p.label}</b> · {p.state}{p.price ? ` · ${p.price}` : " · no price set"}</>;
+        return p.url ? <a key={p.label} href={p.url} target="_blank" rel="noreferrer" style={style}>{body}</a> : <span key={p.label} style={style}>{body}</span>;
+      })}
+      {erp.qty != null && <span style={{ fontSize: 11.5, color: faint }}>· {erp.type === "repeatable" ? "repeatable" : "one-off"}, {erp.qty} in stock</span>}
+    </div>
+  );
+}
+
 const MARKS = [
   { key: "link", label: "📦 Stock card", sub: "link or make" },
   { key: "reshoot", label: "☀️ Reshoot", sub: "in sunlight" },
@@ -1076,6 +1121,7 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, onSav
           display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{unescape(row.title)}</a>
         <div style={{ fontSize: 12.5, color: phone ? "rgba(255,255,255,.75)" : C.inkMid, marginTop: 4, lineHeight: 1.45 }}>{facts}</div>
         <div style={{ fontSize: 12.5, marginTop: 2, color: card ? (phone ? "rgba(255,255,255,.75)" : C.inkMid) : (phone ? "#F5B94A" : C.amber) }}>{stockLine}</div>
+        <div style={{ marginTop: 6 }}><WhereListed row={row} erp={erp} phone={phone} /></div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 6 }}>{MARKS.map(mark)}</div>
       {d.reprice && <input type="number" inputMode="numeric" min="0" step="100" value={d.price} onChange={e => set({ price: e.target.value })}
