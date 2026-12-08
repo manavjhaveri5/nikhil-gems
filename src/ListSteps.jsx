@@ -377,17 +377,12 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   // The exception covers pieces that aren't on a shelf at all (custom, made to
   // order, consignment) — so it waives the location along with the card.
   const pieceMissing = retail && !noStock ? [!form._loc && "where it's stored", !form.linked_stock_id && "its stock card"].filter(Boolean) : [];
-  /* A piece tied to a stock card is real stock with a real cost, so it isn't
-     let past the Price step until every place picked has a price: the same
-     test the Publish step uses to say "No price". Priced per option, every
-     option needs its Etsy price. */
-  const priceMissing = !form.linked_stock_id ? [] : chosen.filter(c =>
-    isEtsyKey(c.key) ? !etsyPays || (vi >= 0 && vopts.some(o => !(+o.price_etsy > 0)))
-      : c.key === "ebay" ? !ebayUsd
-      : c.key === "store" ? !storeUsd && !storeInr
-      : c.key === "trade" ? !tradeRefOnly(form) && !(+p.price_trade > 0)
-      : false).map(c => c.label);
-  const canNext = step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : step === "price" ? !priceMissing.length : true;
+  /* A piece tied to a stock card can't go past The piece until that card
+     has its cost price: without it the price step can't show what we make.
+     Saving the cost in the box on the card (Save to card) lets it on. */
+  const costMissing = !!card && !(+card.costPrice > 0);
+  const pieceBlocked = pieceMissing.length > 0 || costMissing;
+  const canNext = step === "where" ? chosen.length > 0 : step === "piece" ? !pieceBlocked : true;
 
   // One platform at a time from the last step: publish it, then link to it live.
   const [one, setOne] = useState({});   // key → { busy, url, error }
@@ -992,9 +987,9 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                         {url && <a href={url} target="_blank" rel="noreferrer" style={{ fontSize: 13, fontWeight: 800, color: C.green, border: `1.5px solid ${C.green}60`, borderRadius: 8, padding: "7px 12px", textDecoration: "none" }}>✓ View live ↗</a>}
                         {draftUrl && <a href={draftUrl} target="_blank" rel="noreferrer" style={{ fontSize: 13, fontWeight: 800, color: C.amber, border: `1.5px solid ${C.amber}60`, borderRadius: 8, padding: "7px 12px", textDecoration: "none" }}>View the draft ↗</a>}
                         {st.done && !url && <span style={{ fontSize: 12.5, color: C.green, fontWeight: 700 }}>{st.queued ? `✓ Uploaded as a draft — goes live ${st.queued} from the Etsy queue` : "✓ Published — link appears once the platform confirms"}</span>}
-                        <button type="button" disabled={st.busy || noPrice || pieceMissing.length > 0} onClick={() => publishOne(c.key)}
+                        <button type="button" disabled={st.busy || noPrice || pieceBlocked} onClick={() => publishOne(c.key)}
                           style={{ fontSize: 13, fontWeight: 800, borderRadius: 8, padding: "7px 14px", cursor: st.busy ? "wait" : "pointer", border: url ? `1px solid ${C.border}` : "none",
-                            background: url ? C.surface : C.ink, color: url ? C.ink : "#FAF0DC", opacity: noPrice || pieceMissing.length ? .4 : 1 }}>
+                            background: url ? C.surface : C.ink, color: url ? C.ink : "#FAF0DC", opacity: noPrice || pieceBlocked ? .4 : 1 }}>
                           {st.busy ? (expired ? "Renewing…" : "Publishing…") : url ? "Update" : expired ? `Renew on ${c.label}` : draft ? "Update the draft" : `Publish on ${c.label}`}</button>
                         {st.busy && <span style={{ fontSize: 12, color: C.inkMid }}>You can close this — it carries on, and a message says when it's live.</span>}
                       </div>
@@ -1018,7 +1013,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
         <div style={{ display: "flex", gap: 10, padding: "12px 18px calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, position: "sticky", bottom: 0 }}>
           {at > 0 && <button type="button" onClick={() => setStep(STEPS[at - 1][0])} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
           <div style={{ flex: 1, alignSelf: "center", fontSize: 12.5, color: C.red, lineHeight: 1.35 }}>
-            {step === "price" && priceMissing.length > 0 && `Linked to a stock card: price it for ${priceMissing.join(", ")} first.`}
+            {step === "piece" && costMissing && `Add the cost price to ${card.sku || "its stock card"} first.`}
           </div>
           {step !== "list"
             ? <button type="button" disabled={!canNext} onClick={() => { setStep(STEPS[at + 1][0]); const box = document.getElementById("ls-box"); if (box) box.scrollTop = 0; }}
@@ -1033,7 +1028,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                 style={{ padding: "13px 30px", borderRadius: 10, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 15, cursor: "pointer" }}>✓ Done</button>
             : <>
                 <button type="button" disabled={!chosen.length} onClick={() => apply(false)} style={{ padding: "13px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Save as drafts</button>
-                <button type="button" disabled={!chosen.length || pieceMissing.length > 0} onClick={() => setPubSheet({})} style={{ padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer", opacity: chosen.length && !pieceMissing.length ? 1 : .4 }}>Publish…</button>
+                <button type="button" disabled={!chosen.length || pieceBlocked} onClick={() => setPubSheet({})} style={{ padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer", opacity: chosen.length && !pieceBlocked ? 1 : .4 }}>Publish…</button>
               </>}
         </div>
       </div>
