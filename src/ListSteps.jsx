@@ -377,7 +377,17 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   // The exception covers pieces that aren't on a shelf at all (custom, made to
   // order, consignment) — so it waives the location along with the card.
   const pieceMissing = retail && !noStock ? [!form._loc && "where it's stored", !form.linked_stock_id && "its stock card"].filter(Boolean) : [];
-  const canNext = step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : true;
+  /* A piece tied to a stock card is real stock with a real cost, so it isn't
+     let past the Price step until every place picked has a price: the same
+     test the Publish step uses to say "No price". Priced per option, every
+     option needs its Etsy price. */
+  const priceMissing = !form.linked_stock_id ? [] : chosen.filter(c =>
+    isEtsyKey(c.key) ? !etsyPays || (vi >= 0 && vopts.some(o => !(+o.price_etsy > 0)))
+      : c.key === "ebay" ? !ebayUsd
+      : c.key === "store" ? !storeUsd && !storeInr
+      : c.key === "trade" ? !tradeRefOnly(form) && !(+p.price_trade > 0)
+      : false).map(c => c.label);
+  const canNext = step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : step === "price" ? !priceMissing.length : true;
 
   // One platform at a time from the last step: publish it, then link to it live.
   const [one, setOne] = useState({});   // key → { busy, url, error }
@@ -1007,7 +1017,9 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
 
         <div style={{ display: "flex", gap: 10, padding: "12px 18px calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, position: "sticky", bottom: 0 }}>
           {at > 0 && <button type="button" onClick={() => setStep(STEPS[at - 1][0])} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
-          <div style={{ flex: 1 }} />
+          <div style={{ flex: 1, alignSelf: "center", fontSize: 12.5, color: C.red, lineHeight: 1.35 }}>
+            {step === "price" && priceMissing.length > 0 && `Linked to a stock card: price it for ${priceMissing.join(", ")} first.`}
+          </div>
           {step !== "list"
             ? <button type="button" disabled={!canNext} onClick={() => { setStep(STEPS[at + 1][0]); const box = document.getElementById("ls-box"); if (box) box.scrollTop = 0; }}
                 style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: canNext ? "pointer" : "not-allowed", opacity: canNext ? 1 : .4 }}>Next</button>
