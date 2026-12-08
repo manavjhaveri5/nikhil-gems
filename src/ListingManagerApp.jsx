@@ -11166,8 +11166,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
   // plan: Sir's plan from the Review (a new price, reshoot, link to stock, a note).
   const renewFromQueue = async (row, mode = "where", plan = null) => {
     const planPrice = plan?.verdict === "renew" && +plan.price > 0 ? { price_etsy: String(Math.round(+plan.price)) } : {};
-    const planSays = plan?.verdict === "renew" ? [plan.price ? `price ₹${Math.round(+plan.price).toLocaleString("en-IN")} from the plan` : "",
-      plan.reshoot ? "reshoot it in sunlight first" : "", plan.link ? "link it to its stock card" : "", plan.note ? `“${plan.note}”` : ""].filter(Boolean).join(" · ") : "";
+    const planSays = plan?.verdict === "renew" ? [plan.price ? `price ₹${Math.round(+plan.price).toLocaleString("en-IN")} from the plan` : plan.reprice ? "reprice it" : "",
+      plan.reshoot ? "reshoot it in sunlight first" : "", plan.link ? "link or make its stock card" : "", plan.note ? `“${plan.note}”` : ""].filter(Boolean).join(" · ") : "";
     const status = row.state === "expired" ? "expired" : "active";
     let base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
     let d = {}, r = null;

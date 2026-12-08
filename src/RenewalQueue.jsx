@@ -410,11 +410,22 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     }
   };
   const planById = useMemo(() => new Map(plans.map(p => [String(p.id), p])), [plans]);
+  /* Every photo of a listing, for the review: one Etsy call for the piece on
+     screen, kept for the visit so going back costs nothing. */
+  const photoCache = useRef(new Map());
+  const loadPhotos = async row => {
+    if (photoCache.current.has(row.id)) return photoCache.current.get(row.id);
+    const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
+    const list = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0))
+      .map(im => im.url_794xN || im.url_570xN || im.url_fullxfull).filter(Boolean);
+    photoCache.current.set(row.id, list);
+    return list;
+  };
   /* Saved straight away, one piece at a time. A "not worth it" files the skip
      too; changing it back to "worth it" takes that skip away again. */
   const savePlan = async (row, p) => {
-    const item = { id: row.id, verdict: p.verdict, price: +p.price > 0 ? Math.round(+p.price) : 0, reshoot: !!p.reshoot, link: !!p.link,
-      note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title };
+    const item = { id: row.id, verdict: p.verdict, price: +p.price > 0 ? Math.round(+p.price) : 0, reprice: !!p.reprice || +p.price > 0,
+      reshoot: !!p.reshoot, link: !!p.link, note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title };
     const was = plans;
     setPlans(list => [item, ...list.filter(x => String(x.id) !== String(row.id))]);
     try {
@@ -670,7 +681,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
 
         {(view === "expired" || view === "ending") && review && (
           <Review list={review.list} i={review.i} planById={planById} usdRate={usdRate} nowMs={nowMs}
-            onSave={savePlan} onMove={i => setReview(r => ({ ...r, i }))} onClose={() => setReview(null)} />
+            onSave={savePlan} onMove={i => setReview(r => ({ ...r, i }))} onClose={() => setReview(null)} loadPhotos={loadPhotos} />
         )}
 
         {(view === "expired" || view === "ending") && !review && <>
@@ -883,125 +894,225 @@ function Row({ j, nowMs, fee, usdRate, briefs, simReady, opening, onRenew, onEdi
 // What Sir asked for on this piece, above its card in the list.
 function PlanNote({ plan, price }) {
   const bits = [
-    plan.price ? `renew at ${inr(plan.price)}${+price > 0 && Math.round(+price) !== plan.price ? ` (now ${inr(price)})` : ""}` : "renew at its price",
-    plan.reshoot && "☀️ reshoot in sunlight first",
-    plan.link && "📦 link it to its stock card",
+    plan.link && "📦 link or make its stock card",
+    plan.reshoot && "☀️ reshoot in sunlight",
+    (plan.reprice || plan.price) && `💰 reprice${plan.price ? ` to ${inr(plan.price)}${+price > 0 && Math.round(+price) !== plan.price ? ` (now ${inr(price)})` : ""}` : ""}`,
   ].filter(Boolean);
   return (
     <div style={{ background: C.blueBg, color: C.ink, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, marginBottom: 10, lineHeight: 1.45 }}>
-      <b>📋 {plan.by || "Plan"}:</b> {bits.join(" · ")}
+      <b>📋 {plan.by || "Plan"}:</b> {bits.length ? bits.join(" · ") : "renew as it is"}
       {plan.note && <span> · “{plan.note}”</span>}
     </div>
   );
 }
 
-/* One piece at a time, in the order the list was showing, with its photo
-   large: worth it or not, a new price, reshoot, link to stock, a note. Each
-   answer saves on "Save & next", so stopping halfway keeps what's done. */
-function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose }) {
+/* Sir's review, one piece at a time in the list's order. On a phone it fills
+   the screen like reels: swipe up when done (it saves) for the next piece,
+   down to go back, tap the right or left of the photo for its other photos.
+   Four marks — stock card, reshoot, reprice, skip — and a comment, which
+   Madiha works from. Swiping past a piece with nothing marked saves it as
+   "renew as it is", so every piece looked at counts as reviewed. */
+function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose, loadPhotos }) {
   const done = list.filter(j => planById.has(j.row.id)).length;
-  // Each new piece starts at its photo, not wherever the last one was scrolled to (a phone shows one screen at a time).
+  const phone = mob();
   const top = useRef(null);
-  useEffect(() => { top.current?.scrollIntoView({ block: "start" }); }, [i]);
-  const head = (
-    <div ref={top} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap", scrollMarginTop: 120 }}>
-      <button type="button" onClick={onClose} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>← Back to the list</button>
-      <div style={{ flex: 1 }} />
-      <span style={{ fontSize: 12.5, color: C.inkMid }}>{Math.min(i + 1, list.length)} of {list.length} · {done} reviewed</span>
-    </div>
-  );
-  if (i >= list.length) return (
-    <div>{head}
-      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 30, textAlign: "center" }}>
+  useEffect(() => { if (!phone) top.current?.scrollIntoView({ block: "start" }); }, [i]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A phone review covers the page, so the page behind it mustn't scroll.
+  useEffect(() => {
+    if (!phone) return;
+    const was = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = was; };
+  }, [phone]);
+  const counter = `${Math.min(i + 1, list.length)} of ${list.length} · ${done} reviewed`;
+  if (i >= list.length) {
+    const end = (
+      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 30, textAlign: "center", margin: phone ? "auto 16px" : 0 }}>
         <div style={{ fontFamily: serif, fontSize: 24, color: C.ink }}>That's all {list.length}</div>
-        <div style={{ fontSize: 13, color: C.inkMid, margin: "6px 0 16px" }}>{done} reviewed. The plans show on each card for Madiha; “Planned” lists the ones to renew.</div>
-        <button type="button" onClick={onClose} style={{ padding: "10px 18px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Back to the list</button>
+        <div style={{ fontSize: 13, color: C.inkMid, margin: "6px 0 16px" }}>{done} reviewed. Your comments show on each card for Madiha; “Planned” lists the ones to renew.</div>
+        <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
+          {list.length > 0 && <button type="button" onClick={() => onMove(list.length - 1)} style={{ padding: "10px 16px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>‹ Last one</button>}
+          <button type="button" onClick={onClose} style={{ padding: "10px 18px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Back to the list</button>
+        </div>
       </div>
+    );
+    return phone
+      ? <div style={{ position: "fixed", inset: 0, zIndex: 3000, background: "#111", display: "flex", flexDirection: "column", justifyContent: "center" }}>{end}</div>
+      : <div ref={top}>{end}</div>;
+  }
+  const j = list[i], nextJ = list[i + 1];
+  const card = <ReviewCard key={j.row.id} j={j} plan={planById.get(j.row.id)} usdRate={usdRate} nowMs={nowMs} phone={phone} counter={counter}
+    loadPhotos={loadPhotos} onClose={onClose} onSave={p => onSave(j.row, p)} onPrev={i > 0 ? () => onMove(i - 1) : null} onNext={() => onMove(i + 1)} />;
+  // The next piece's photo, fetched ahead so a swipe doesn't wait on it.
+  const ahead = nextJ?.row.img ? <img src={bigImg(nextJ.row.img)} alt="" style={{ display: "none" }} /> : null;
+  if (phone) return <div style={{ position: "fixed", inset: 0, zIndex: 3000, background: "#111" }}>{card}{ahead}</div>;
+  return (
+    <div>
+      <div ref={top} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap", scrollMarginTop: 120 }}>
+        <button type="button" onClick={onClose} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>← Back to the list</button>
+        <div style={{ flex: 1 }} />
+        <span style={{ fontSize: 12.5, color: C.inkMid }}>{counter} · ← → photos · Enter for next</span>
+      </div>
+      {card}{ahead}
     </div>
   );
-  const j = list[i];
-  return <div>{head}<ReviewCard key={j.row.id} j={j} plan={planById.get(j.row.id)} usdRate={usdRate} nowMs={nowMs}
-    onSave={p => onSave(j.row, p)} onPrev={i > 0 ? () => onMove(i - 1) : null} onNext={() => onMove(i + 1)} /></div>;
 }
 
-function ReviewCard({ j, plan, usdRate, nowMs, onSave, onPrev, onNext }) {
-  const { row, st, card, erp, v, why } = j;
-  const phone = mob();
-  const [d, setD] = useState({ verdict: plan?.verdict || "", price: plan?.price || "", reshoot: !!plan?.reshoot, link: !!plan?.link, note: plan?.note || "" });
-  const [err, setErr] = useState("");
+const MARKS = [
+  { key: "link", label: "📦 Stock card", sub: "link or make" },
+  { key: "reshoot", label: "☀️ Reshoot", sub: "in sunlight" },
+  { key: "reprice", label: "💰 Reprice", sub: "" },
+  { key: "skip", label: "✕ Skip", sub: "don't renew" },
+];
+
+function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, onSave, onPrev, onNext, onClose }) {
+  const { row, st, card, erp } = j;
+  const [d, setD] = useState({
+    skip: plan?.verdict === "skip", link: !!plan?.link, reshoot: !!plan?.reshoot,
+    reprice: !!(plan?.reprice || plan?.price), price: plan?.price || "", note: plan?.note || "",
+  });
+  const [photos, setPhotos] = useState(row.img ? [bigImg(row.img)] : []);
+  const [pic, setPic] = useState(0);
   const [saving, setSaving] = useState(false);
-  const set = patch => { setD(x => ({ ...x, ...patch })); setErr(""); };
-  const touched = d.verdict || d.price || d.reshoot || d.link || d.note.trim();
-  const changed = !plan || ["verdict", "reshoot", "link"].some(k => !!d[k] !== !!plan[k]) || d.verdict !== plan.verdict
-    || Math.round(+d.price || 0) !== (plan.price || 0) || d.note.trim() !== (plan.note || "");
-  const next = async () => {
-    if (!touched || !changed) return onNext();
-    if (!d.verdict) return setErr("Choose worth it or not worth it first");
+  const set = patch => setD(x => ({ ...x, ...patch }));
+  useEffect(() => {
+    let live = true;
+    loadPhotos?.(row).then(list => { if (live && list?.length) setPhotos(list); }).catch(() => {});
+    return () => { live = false; };
+  }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const item = () => ({ verdict: d.skip ? "skip" : "renew", link: d.link, reshoot: d.reshoot, reprice: d.reprice, price: d.reprice ? d.price : "", note: d.note });
+  const same = plan && (plan.verdict === (d.skip ? "skip" : "renew")) && !!plan.link === d.link && !!plan.reshoot === d.reshoot
+    && !!(plan.reprice || plan.price) === d.reprice && Math.round(+(d.reprice ? d.price : 0) || 0) === (plan.price || 0) && d.note.trim() === (plan.note || "");
+  // Done: saved (unless it's already saved just so), then the next piece.
+  const done = async () => {
+    if (saving) return;
+    if (same) return onNext();
     setSaving(true);
-    try { await onSave(d); onNext(); } catch { /* the toast says why */ }
+    try { await onSave(item()); onNext(); } catch { /* the toast says why */ }
     setSaving(false);
   };
-  const tone = TONE[v] || TONE[""];
+  const step = n => setPic(p => photos.length ? (p + n + photos.length) % photos.length : 0);
+
+  // Desktop keys: ← → for photos, Enter for done (not while typing).
+  useEffect(() => {
+    if (phone) return;
+    const onKey = e => {
+      if (/INPUT|TEXTAREA/.test(e.target?.tagName || "")) return;
+      if (e.key === "ArrowRight") step(1);
+      else if (e.key === "ArrowLeft") step(-1);
+      else if (e.key === "Enter") done();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Phone gestures: swipe up = done and next, swipe down = back, a tap on the photo's right or left = its next or last photo.
+  const touch = useRef(null);
+  const onTouchStart = e => {
+    if (/INPUT|TEXTAREA/.test(e.target?.tagName || "")) { touch.current = null; return; }
+    const t = e.touches[0];
+    touch.current = { x: t.clientX, y: t.clientY, at: Date.now() };
+  };
+  const onTouchEnd = e => {
+    const s = touch.current;
+    touch.current = null;
+    if (!s) return;
+    const t = e.changedTouches[0], dx = t.clientX - s.x, dy = t.clientY - s.y;
+    if (Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.2) { dy < 0 ? done() : onPrev?.(); return; }
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) { step(dx < 0 ? 1 : -1); return; }
+  };
+  const onPhotoTap = e => {
+    const r = e.currentTarget.getBoundingClientRect();
+    step(e.clientX - r.left > r.width / 2 ? 1 : -1);
+  };
+
   const sold = st && !st.error;
-  const choice = (val, label, fg, bg) => (
-    <button type="button" onClick={() => set({ verdict: d.verdict === val ? "" : val })}
-      style={{ flex: 1, padding: "13px 10px", borderRadius: 10, fontSize: 14, fontWeight: 800, cursor: "pointer",
-        border: `2px solid ${d.verdict === val ? fg : C.border}`, background: d.verdict === val ? bg : C.surface, color: d.verdict === val ? fg : C.ink }}>{label}</button>
+  const facts = [
+    `${inr(row.price)}${usdRate ? ` · ${usd(row.price, usdRate)}` : ""}`,
+    row.state === "expired" ? `ended ${ago(nowMs - row.ends * 1000)}` : `ends in ${span(row.ends * 1000 - nowMs)}`,
+    `listed ${when(row.first)}`,
+    `♥ ${row.favs}`,
+    sold ? (st.units ? `sold ${st.units}, last ${when(st.last)}` : "never sold") : "",
+  ].filter(Boolean).join(" · ");
+  const stockLine = card ? `📦 ${card.sku || card.material || "Stock card"} · ${card.qty || 0} ${card.unit || ""}${card.location ? ` · 📍 ${card.location}` : ""}`
+    : erp ? "📦 Not linked to a stock card" : "📦 No stock card yet";
+
+  const dots = photos.length > 1 && (
+    <div style={{ position: "absolute", top: 10, left: 0, right: 0, display: "flex", gap: 4, justifyContent: "center", pointerEvents: "none" }}>
+      {photos.map((_, k) => <span key={k} style={{ width: k === pic ? 18 : 6, height: 6, borderRadius: 3, background: k === pic ? "#fff" : "rgba(255,255,255,.45)", transition: "width .15s" }} />)}
+    </div>
   );
-  const toggle = (key, label) => (
-    <button type="button" onClick={() => set({ [key]: !d[key] })}
-      style={{ padding: "9px 12px", borderRadius: 20, fontSize: 13, fontWeight: 700, cursor: "pointer",
-        border: `1.5px solid ${d[key] ? C.blue : C.border}`, background: d[key] ? C.blueBg : C.surface, color: C.ink }}>{d[key] ? "✓ " : ""}{label}</button>
+  const photo = (
+    <div onClick={onPhotoTap} style={{ position: "relative", width: "100%", height: "100%", cursor: photos.length > 1 ? "pointer" : "default", userSelect: "none" }}>
+      {photos[pic] ? <img src={photos[pic]} alt="" draggable={false} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }} />
+        : <div style={{ width: "100%", height: "100%", background: "#222" }} />}
+      {dots}
+      {photos.length > 1 && !phone && <>
+        <span style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", color: "#fff", fontSize: 30, textShadow: "0 1px 4px #000", pointerEvents: "none" }}>‹</span>
+        <span style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", color: "#fff", fontSize: 30, textShadow: "0 1px 4px #000", pointerEvents: "none" }}>›</span>
+      </>}
+    </div>
   );
-  return (
-    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14, padding: phone ? 12 : 18, display: "flex", gap: phone ? 14 : 22, flexDirection: phone ? "column" : "row", maxWidth: 1000, margin: "0 auto" }}>
-      <div style={{ flex: phone ? "none" : "0 0 46%", minWidth: 0 }}>
-        <a href={row.url} target="_blank" rel="noreferrer">
-          {row.img ? <img src={bigImg(row.img)} alt="" style={{ width: "100%", maxHeight: phone ? "62vh" : "70vh", objectFit: "contain", borderRadius: 10, background: C.card, display: "block" }} />
-            : <div style={{ width: "100%", aspectRatio: "1", borderRadius: 10, background: C.card }} />}
-        </a>
-        <a href={row.url} target="_blank" rel="noreferrer" style={{ display: "inline-block", marginTop: 6, fontSize: 12.5, color: C.blue }}>All photos on Etsy ↗</a>
+  const mark = m => {
+    const on = !!d[m.key], warn = m.key === "skip";
+    return (
+      <button key={m.key} type="button" onClick={() => set({ [m.key]: !on })}
+        style={{ padding: phone ? "10px 6px" : "11px 8px", borderRadius: 10, cursor: "pointer", textAlign: "center", lineHeight: 1.2,
+          border: `1.5px solid ${on ? (warn ? "#E5484D" : "#4C8DF6") : phone ? "rgba(255,255,255,.25)" : C.border}`,
+          background: on ? (warn ? "rgba(229,72,77,.22)" : "rgba(76,141,246,.22)") : phone ? "rgba(255,255,255,.06)" : C.surface,
+          color: phone ? "#fff" : C.ink }}>
+        <div style={{ fontSize: 14, fontWeight: 800 }}>{on ? "✓ " : ""}{m.label}</div>
+        {m.sub && <div style={{ fontSize: 10.5, opacity: .7, marginTop: 2 }}>{m.sub}</div>}
+      </button>
+    );
+  };
+  const field = { width: "100%", fontSize: 15, padding: "10px 12px", borderRadius: 10, fontFamily: "inherit",
+    ...(phone ? { background: "rgba(255,255,255,.08)", color: "#fff", border: "1px solid rgba(255,255,255,.25)", outline: "none" } : FI()) };
+  const panel = (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div>
+        <a href={row.url} target="_blank" rel="noreferrer" style={{ fontSize: phone ? 15 : 16, fontWeight: 800, color: phone ? "#fff" : C.ink, lineHeight: 1.3, textDecoration: "none",
+          display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{unescape(row.title)}</a>
+        <div style={{ fontSize: 12.5, color: phone ? "rgba(255,255,255,.75)" : C.inkMid, marginTop: 4, lineHeight: 1.45 }}>{facts}</div>
+        <div style={{ fontSize: 12.5, marginTop: 2, color: card ? (phone ? "rgba(255,255,255,.75)" : C.inkMid) : (phone ? "#F5B94A" : C.amber) }}>{stockLine}</div>
       </div>
-      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 12 }}>
-        <div>
-          <div style={{ fontSize: 16, fontWeight: 800, color: C.ink, lineHeight: 1.35 }}>{unescape(row.title)}</div>
-          <div style={{ fontSize: 13, color: C.inkMid, marginTop: 5, lineHeight: 1.5 }}>
-            <b style={{ color: C.ink }}>{inr(row.price)}</b>{usdRate ? ` · ${usd(row.price, usdRate)}` : ""}
-            {` · ${row.state === "expired" ? `ended ${ago(nowMs - row.ends * 1000)}` : `ends in ${span(row.ends * 1000 - nowMs)}`}`}
-            {` · first listed ${when(row.first)} · ♥ ${row.favs}`}
-            {sold ? ` · ${st.units ? `sold ${st.units}, last ${when(st.last)}` : "never sold"}` : ""}
-          </div>
-          <div style={{ fontSize: 12.5, marginTop: 4, color: card ? C.inkMid : C.amber }}>
-            {card ? `📦 ${card.sku || card.material || "Stock card"} · ${card.qty || 0} ${card.unit || ""}${card.location ? ` · 📍 ${card.location}` : ""}`
-              : erp ? "📦 Not linked to a stock card" : "📦 Not in the ERP yet, no stock card"}
-          </div>
-          {v && <div style={{ fontSize: 12.5, marginTop: 4, color: C.inkMid }}>
-            <span style={{ fontSize: 11, fontWeight: 800, color: tone.fg, background: tone.bg, borderRadius: 6, padding: "2px 7px", marginRight: 6 }}>{tone.label}</span>{why}</div>}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 6 }}>{MARKS.map(mark)}</div>
+      {d.reprice && <input type="number" inputMode="numeric" min="0" step="100" value={d.price} onChange={e => set({ price: e.target.value })}
+        placeholder={`New price ₹ (now ${Math.round(+row.price || 0).toLocaleString("en-IN")}) — or leave for Madiha`} style={field} />}
+      <textarea value={d.note} onChange={e => set({ note: e.target.value })} rows={phone ? 1 : 2} placeholder="Comment for Madiha" style={{ ...field, resize: "none" }} />
+      {phone ? (
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: 1, fontSize: 11.5, color: "rgba(255,255,255,.55)" }}>Swipe up for next · down to go back · tap photo for more</span>
+          <button type="button" onClick={done} disabled={saving} style={{ padding: "10px 16px", borderRadius: 20, border: "none", background: "#fff", color: "#111", fontWeight: 800, fontSize: 13.5 }}>{saving ? "Saving…" : "Done ↑"}</button>
         </div>
+      ) : (
         <div style={{ display: "flex", gap: 10 }}>
-          {choice("renew", "Worth it", C.green, C.greenBg)}
-          {choice("skip", "Not worth it", C.red, C.redBg)}
-        </div>
-        <label style={{ fontSize: 12.5, color: C.inkMid }}>New price (₹) · leave empty to keep {inr(row.price)}
-          <input type="number" inputMode="numeric" min="0" step="100" value={d.price} onChange={e => set({ price: e.target.value })} placeholder={String(Math.round(+row.price || 0))}
-            style={{ ...FI(), display: "block", width: "100%", marginTop: 4, fontSize: 15, padding: "10px 12px" }} />
-        </label>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {toggle("reshoot", "☀️ Reshoot in sunlight")}
-          {!card && toggle("link", "📦 Link to stock")}
-        </div>
-        <textarea value={d.note} onChange={e => set({ note: e.target.value })} rows={phone ? 2 : 3} placeholder="Note for Madiha"
-          style={{ ...FI(), width: "100%", fontSize: 14, padding: "10px 12px", resize: "vertical", fontFamily: "inherit" }} />
-        {err && <div style={{ fontSize: 12.5, color: C.red }}>{err}</div>}
-        {plan && <div style={{ fontSize: 11.5, color: C.inkFaint }}>Saved {new Date(plan.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{plan.by ? ` by ${plan.by}` : ""}</div>}
-        <div style={{ display: "flex", gap: 10, marginTop: "auto" }}>
           <button type="button" onClick={onPrev || undefined} disabled={!onPrev}
             style={{ padding: "12px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: onPrev ? C.ink : C.inkFaint, fontWeight: 700, fontSize: 14, cursor: onPrev ? "pointer" : "default" }}>‹ Back</button>
-          <button type="button" onClick={next} disabled={saving}
+          <button type="button" onClick={done} disabled={saving}
             style={{ flex: 1, padding: "12px 16px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 14, cursor: saving ? "wait" : "pointer" }}>
-            {saving ? "Saving…" : touched && changed ? "Save and next ›" : "Next ›"}</button>
+            {saving ? "Saving…" : "Done, next ›"}</button>
         </div>
+      )}
+      {plan && <div style={{ fontSize: 11, color: phone ? "rgba(255,255,255,.5)" : C.inkFaint }}>Saved {new Date(plan.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{plan.by ? ` by ${plan.by}` : ""}</div>}
+    </div>
+  );
+
+  if (phone) return (
+    <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", color: "#fff", touchAction: "none" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "calc(env(safe-area-inset-top) + 8px) 12px 8px" }}>
+        <button type="button" onClick={onClose} aria-label="Close" style={{ border: "none", background: "rgba(255,255,255,.12)", color: "#fff", borderRadius: 20, width: 34, height: 34, fontSize: 16, fontWeight: 800 }}>✕</button>
+        <span style={{ flex: 1, fontSize: 12.5, color: "rgba(255,255,255,.75)", textAlign: "right" }}>{counter}</span>
       </div>
+      <div style={{ flex: 1, minHeight: 0 }}>{photo}</div>
+      <div style={{ padding: "12px 12px calc(env(safe-area-inset-bottom) + 12px)", background: "linear-gradient(transparent, rgba(0,0,0,.35) 12px)" }}>{panel}</div>
+    </div>
+  );
+  return (
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14, padding: 18, display: "flex", gap: 22, maxWidth: 1000, margin: "0 auto" }}>
+      <div style={{ flex: "0 0 50%", minWidth: 0, height: "68vh", background: "#111", borderRadius: 10, overflow: "hidden" }}>{photo}</div>
+      <div style={{ flex: 1, minWidth: 0 }}>{panel}</div>
     </div>
   );
 }
