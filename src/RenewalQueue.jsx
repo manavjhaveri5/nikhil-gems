@@ -29,8 +29,9 @@ const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
    stock, move it to trade…): it stays on her list until she marks it done. */
 const task = p => p?.verdict === "skip" && !!p.note && !p.done;
 const remark = p => p?.verdict === "renew" || task(p);
-// The queue carries Etsy's small thumbnail; the review shows the same photo large.
-const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_794xN.");
+/* The queue carries Etsy's small thumbnail; the review shows the same photo at
+   1588 wide (sharp on a retina screen, a fraction of the full-size file). */
+const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN|fullxfull)\./, "/il_1588xN.");
 // IndexedDB keys (see store below); the -v1 names were localStorage, and are cleared.
 const QUEUE_CACHE = "queue", STATS_CACHE = "stats", LEDGER_CACHE = "ledger-v2", BRIEFS_CACHE = "briefs";
 const OLD_LS_KEYS = ["ng-renew-queue-v1", "ng-renew-stats-v1", "ng-renew-ledger-v1"];
@@ -436,9 +437,25 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     if (photoCache.current.has(row.id)) return photoCache.current.get(row.id);
     const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
     const list = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0))
-      .map(im => im.url_794xN || im.url_570xN || im.url_fullxfull).filter(Boolean);
+      .map(im => ({ id: im.listing_image_id, src: bigImg(im.url_fullxfull || im.url_570xN), full: im.url_fullxfull || im.url_570xN }))
+      .filter(m => m.src);
+    // The video goes second, where Etsy shows it.
+    const v = (d.listing?.videos || []).find(x => x.video_url && x.video_state !== "deleted");
+    if (v) list.splice(Math.min(1, list.length), 0, { video: true, src: v.video_url, poster: v.thumbnail_url || "" });
     photoCache.current.set(row.id, list);
     return list;
+  };
+  /* Takes a photo off the Etsy listing for good (after Manav confirms). */
+  const deletePhoto = async (row, imageId) => {
+    const tok = getToken ? await getToken() : null;
+    const r = await fetch(`/api/etsy?action=delete_listing_image`, { method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(tok ? { "X-Etsy-Token": tok } : {}) },
+      body: JSON.stringify({ listing_id: row.id, listing_image_id: imageId }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || `Etsy didn't answer (${r.status})`);
+    const left = (photoCache.current.get(row.id) || []).filter(m => m.id !== imageId);
+    photoCache.current.set(row.id, left);
+    return left;
   };
   /* Saved straight away, one piece at a time. A "not worth it" files the skip
      too; changing it back to "worth it" takes that skip away again. */
@@ -714,7 +731,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
 
         {(view === "expired" || view === "ending") && review && (
           <Review list={review.list} i={review.i} planById={planById} usdRate={usdRate} nowMs={nowMs}
-            onSave={savePlan} onMove={i => setReview(r => ({ ...r, i }))} onClose={() => setReview(null)} loadPhotos={loadPhotos} />
+            onSave={savePlan} onMove={i => setReview(r => ({ ...r, i }))} onClose={() => setReview(null)} loadPhotos={loadPhotos} deletePhoto={deletePhoto} showToast={showToast} />
         )}
 
         {(view === "expired" || view === "ending") && !review && <>
@@ -948,7 +965,7 @@ function PlanNote({ plan, price }) {
    Four marks — stock card, reshoot, reprice, skip — and a comment, which
    Madiha works from. Swiping past a piece with nothing marked saves it as
    "renew as it is", so every piece looked at counts as reviewed. */
-function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose, loadPhotos }) {
+function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose, loadPhotos, deletePhoto, showToast }) {
   const done = list.filter(j => reviewed(planById.get(j.row.id))).length;
   const phone = mob();
   const top = useRef(null);
@@ -978,7 +995,7 @@ function Review({ list, i, planById, usdRate, nowMs, onSave, onMove, onClose, lo
   }
   const j = list[i], nextJ = list[i + 1];
   const card = <ReviewCard key={j.row.id} j={j} plan={planById.get(j.row.id)} usdRate={usdRate} nowMs={nowMs} phone={phone} counter={counter}
-    loadPhotos={loadPhotos} onClose={onClose} onSave={p => onSave(j.row, p)} onPrev={i > 0 ? () => onMove(i - 1) : null} onNext={() => onMove(i + 1)} />;
+    loadPhotos={loadPhotos} deletePhoto={deletePhoto} showToast={showToast} onClose={onClose} onSave={p => onSave(j.row, p)} onPrev={i > 0 ? () => onMove(i - 1) : null} onNext={() => onMove(i + 1)} />;
   // The next piece's photo, fetched ahead so a swipe doesn't wait on it.
   const ahead = nextJ?.row.img ? <img src={bigImg(nextJ.row.img)} alt="" style={{ display: "none" }} /> : null;
   if (phone) return <div style={{ position: "fixed", inset: 0, zIndex: 3000, background: "#111" }}>{card}{ahead}</div>;
@@ -1046,19 +1063,20 @@ const MARKS = [
   { key: "skip", label: "✕ Skip", sub: "don't renew" },
 ];
 
-function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, onSave, onPrev, onNext, onClose }) {
+function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, deletePhoto, showToast, onSave, onPrev, onNext, onClose }) {
   const { row, st, card, erp } = j;
   const [d, setD] = useState({
     skip: plan?.verdict === "skip", link: !!plan?.link, reshoot: !!plan?.reshoot,
     reprice: !!(plan?.reprice || plan?.price), price: plan?.price || "", note: plan?.note || "",
   });
-  const [photos, setPhotos] = useState(row.img ? [bigImg(row.img)] : []);
+  const [photos, setPhotos] = useState(row.img ? [{ src: bigImg(row.img) }] : []);
+  const [deleting, setDeleting] = useState(false);
   const [pic, setPic] = useState(0);
   const [saving, setSaving] = useState(false);
   const set = patch => setD(x => ({ ...x, ...patch }));
   useEffect(() => {
     let live = true;
-    loadPhotos?.(row).then(list => { if (live && list?.length) setPhotos(list); }).catch(() => {});
+    loadPhotos?.(row).then(list => { if (live && list?.length) { setPhotos(list); setPic(0); } }).catch(() => {});
     return () => { live = false; };
   }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1081,6 +1099,19 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, onSav
     setSaving(false);
   };
   const step = n => setPic(p => photos.length ? (p + n + photos.length) % photos.length : 0);
+  const cur = photos[pic];
+  const imgCount = photos.filter(m => m.id).length;
+  // Off the Etsy listing for good; Etsy needs at least one photo left.
+  const dropPhoto = async e => {
+    e.stopPropagation();
+    if (!cur?.id || deleting || imgCount < 2) return;
+    const n = photos.filter(m => m.id).indexOf(cur) + 1;
+    if (!window.confirm(`Delete photo ${n} of ${imgCount} from this Etsy listing? It can't be undone.`)) return;
+    setDeleting(true);
+    try { const left = await deletePhoto(row, cur.id); setPhotos(left); setPic(p => Math.min(p, Math.max(left.length - 1, 0))); showToast?.("🗑 Photo deleted on Etsy"); }
+    catch (err) { showToast?.(`⚠ Couldn't delete the photo: ${err.message}`); }
+    setDeleting(false);
+  };
 
   // Desktop keys: ← → for photos, Enter for done (not while typing).
   useEffect(() => {
@@ -1128,13 +1159,21 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, onSav
 
   const dots = photos.length > 1 && (
     <div style={{ position: "absolute", top: 10, left: 0, right: 0, display: "flex", gap: 4, justifyContent: "center", pointerEvents: "none" }}>
-      {photos.map((_, k) => <span key={k} style={{ width: k === pic ? 18 : 6, height: 6, borderRadius: 3, background: k === pic ? "#fff" : "rgba(255,255,255,.45)", transition: "width .15s" }} />)}
+      {photos.map((m, k) => m.video
+        ? <span key={k} style={{ fontSize: 9, lineHeight: "6px", color: k === pic ? "#fff" : "rgba(255,255,255,.6)" }}>▶</span>
+        : <span key={k} style={{ width: k === pic ? 18 : 6, height: 6, borderRadius: 3, background: k === pic ? "#fff" : "rgba(255,255,255,.45)", transition: "width .15s" }} />)}
     </div>
   );
   const photo = (
     <div onClick={onPhotoTap} style={{ position: "relative", width: "100%", height: "100%", cursor: photos.length > 1 ? "pointer" : "default", userSelect: "none" }}>
-      {photos[pic] ? <img src={photos[pic]} alt="" draggable={false} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }} />
+      {cur?.video ? <video key={cur.src} src={cur.src} poster={cur.poster} controls playsInline autoPlay muted loop onClick={e => e.stopPropagation()}
+          style={{ width: "100%", height: "100%", objectFit: "contain", display: "block", background: "#000" }} />
+        : cur ? <img key={cur.src} src={cur.src} alt="" draggable={false} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
+          onError={e => { if (cur.full && e.currentTarget.src !== cur.full) e.currentTarget.src = cur.full; }} />
         : <div style={{ width: "100%", height: "100%", background: "#222" }} />}
+      {cur?.id && imgCount > 1 && deletePhoto && <button type="button" onClick={dropPhoto} disabled={deleting} title="Delete this photo from the Etsy listing"
+        style={{ position: "absolute", top: phone ? 22 : 10, right: 10, border: "none", borderRadius: 16, padding: "6px 10px", fontSize: 12, fontWeight: 700,
+          background: "rgba(0,0,0,.55)", color: "#fff", cursor: deleting ? "wait" : "pointer" }}>{deleting ? "Deleting…" : "🗑 Delete photo"}</button>}
       {dots}
       {photos.length > 1 && !phone && <>
         <span style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", color: "#fff", fontSize: 30, textShadow: "0 1px 4px #000", pointerEvents: "none" }}>‹</span>

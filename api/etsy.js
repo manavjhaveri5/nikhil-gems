@@ -754,7 +754,8 @@ async function etsyHandler(req, res) {
       // for good, but a queue read before then still shows it: say so by name,
       // so the queue can drop it and offer to list the piece as new.
       const { getJson } = etsyQueue(authHeaders);
-      const { results } = await batchListings(getJson, [id]);
+      // Videos too, for the renew review (the form ignores them).
+      const { results } = await batchListings(getJson, [id], "Images,Videos");
       const listing = results[0];
       if (!listing) return res.status(404).json({ ok: false, gone: true, listing_id: id, error: "Etsy no longer has this listing — it was deleted on Etsy, so it can't be renewed" });
       return res.json({ ok: true, listing });
