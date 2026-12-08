@@ -3294,7 +3294,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
   const costPrompt = () => !linkedCard || +linkedCard.costPrice > 0 ? null : (
     <div style={{ marginTop: 10, border: `1.5px solid ${C.amber}`, background: C.amberBg, borderRadius: 10, padding: 12 }}>
       <div style={{ fontSize: 13, fontWeight: 800, color: C.ink }}>Its stock card has no cost price</div>
-      <div style={{ fontSize: 11.5, color: C.inkMid, marginTop: 2 }}>Add it and it's saved to {linkedCard.sku || "the stock card"} — the price step then shows what we make.</div>
+      <div style={{ fontSize: 11.5, color: C.inkMid, marginTop: 2 }}>Add it and it's saved to {linkedCard.sku || "the stock card"} — the price step then shows what we make. Don't know it? Carry on: it goes to the admin's home page to add.</div>
       <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8 }}>
         <span style={{ color: C.inkMid }}>₹</span>
         <input type="number" inputMode="decimal" value={cardCost} onChange={e => setCardCost(e.target.value)} placeholder="Cost" style={FI({ flex: 1, fontSize: 15 })} />

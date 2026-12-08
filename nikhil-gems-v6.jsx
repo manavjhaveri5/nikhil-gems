@@ -1085,6 +1085,79 @@ function StockAttention({isAdmin=false}){
   );
 }
 
+/* Listed without a cost: pieces put up for sale from a stock card that has
+   no cost price. Whoever lists them can't know what they cost, so the listing
+   goes ahead and the card waits here, on the admin's home page, for its cost.
+   Saved straight to the stock card; the row goes once it has one. */
+function ListedNoCost(){
+  const stock=useLiveK(KEYS.stock,[]);
+  const listings=useLiveK("ng-listings-v1",[]);
+  const [draft,setDraft]=useState({});
+  const [done,setDone]=useState({});
+  const [busy,setBusy]=useState("");
+  const [open,setOpen]=useState(true);
+  const rows=useMemo(()=>{
+    const byId=new Map((Array.isArray(stock)?stock:[]).map(s=>[s.id,s]));
+    const m=new Map();
+    for(const l of Array.isArray(listings)?listings:[]){
+      const s=l?.linked_stock_id&&byId.get(l.linked_stock_id);
+      if(!s||s.soldDate||s.returnedAt||(parseFloat(s.costPrice)||0)>0||done[s.id])continue;
+      if(!m.has(s.id))m.set(s.id,{s,ls:[]});
+      m.get(s.id).ls.push(l);
+    }
+    const at=l=>String(l.updated_at||l.updatedAt||l.created_at||l.createdAt||"");
+    return [...m.values()].sort((a,b)=>at(b.ls[0]).localeCompare(at(a.ls[0])));
+  },[stock,listings,done]);
+  if(!rows.length)return null;
+  const per=u=>{const x=String(u||"pcs").toLowerCase();return ["pcs","pc","piece","pieces","nos","no"].includes(x)?"piece":x==="gm"||x==="g"?"gram":x==="kg"?"kilo":x==="ct"?"carat":x;};
+  const save=async s=>{
+    const v=parseFloat(draft[s.id]);
+    if(!(v>0))return;
+    setBusy(s.id);
+    try{
+      const all=await loadKFresh(KEYS.stock);
+      const ts=new Date().toISOString();
+      await saveStockK((all||[]).map(x=>x.id===s.id?{...x,costPrice:String(v),updatedAt:ts}:x));
+      setDone(d=>({...d,[s.id]:true}));setDraft(d=>{const n={...d};delete n[s.id];return n;});
+    }catch(e){alert("Couldn't save the cost: "+e.message);}
+    setBusy("");
+  };
+  const box={...FI,padding:"6px 8px",fontSize:mob?15:12,boxSizing:"border-box",width:110};
+  return(
+    <div style={{background:C.surface,borderRadius:16,padding:mob?"12px 14px":"14px 18px",marginBottom:11,boxShadow:"var(--e-1)",border:`1px solid ${C.amber}33`}}>
+      <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:open?10:0}}>
+        <span style={{fontSize:16}}>🏷️</span>
+        <div style={{flex:1,minWidth:160}}>
+          <div style={{fontWeight:700,fontSize:13,color:C.ink}}>Listed without a cost · {rows.length}</div>
+          <div style={{fontSize:11,color:C.inkMid}}>Listings whose stock card has no cost price. Add it and it's saved to the card.</div>
+        </div>
+        <button onClick={()=>setOpen(v=>!v)} style={{background:"none",border:"none",fontSize:12,cursor:"pointer",color:C.blue,fontWeight:600}}>{open?"Hide":"Show"}</button>
+      </div>
+      {open&&<div style={{display:"grid",gap:8,maxHeight:mob?520:460,overflowY:"auto"}}>
+        {rows.map(({s,ls})=>{
+          const img=ls.map(l=>l.images?.[0]).find(x=>typeof x==="string"&&x)||stockCover(s);
+          const v=draft[s.id]||"";
+          return(
+            <div key={s.id} style={{display:"flex",gap:10,alignItems:"flex-start",background:C.bg,borderRadius:10,padding:"9px 10px"}}>
+              {img?<img src={thumbUrl(img)} alt="" loading="lazy" style={{width:44,height:44,objectFit:"cover",borderRadius:8,flexShrink:0}}/>:<div style={{width:44,height:44,borderRadius:8,background:C.card,flexShrink:0}}/>}
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:12.5,fontWeight:700,color:C.ink,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={ls[0].title||""}>{ls[0].title||s.material||"Untitled listing"}{ls.length>1?` +${ls.length-1} more`:""}</div>
+                <div style={{fontSize:10.5,color:C.inkFaint,marginBottom:6}}>{[s.sku,s.material,s.qty?`${s.qty} ${s.unit||"pcs"}`:"",s.vendor].filter(Boolean).join(" · ")}</div>
+                <div style={{display:"flex",gap:6,alignItems:"center",flexWrap:"wrap"}}>
+                  <span style={{fontSize:12,color:C.inkMid}}>₹</span>
+                  <input inputMode="decimal" placeholder="Cost" value={v} onChange={e=>setDraft(d=>({...d,[s.id]:e.target.value.replace(/[^\d.]/g,"")}))} onKeyDown={e=>e.key==="Enter"&&save(s)} style={box}/>
+                  <span style={{fontSize:11.5,color:C.inkMid}}>per {per(s.unit)}</span>
+                  <button disabled={busy===s.id||!(parseFloat(v)>0)} onClick={()=>save(s)} style={{background:C.ink,color:"#FAF0DC",border:"none",borderRadius:8,padding:"6px 14px",fontSize:12,fontWeight:600,cursor:"pointer",opacity:parseFloat(v)>0?1:.4}}>{busy===s.id?"Saving…":"Save"}</button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>}
+    </div>
+  );
+}
+
 /* What a staff login can be kept from, beyond its modules: set per user on
    the Users screen (user.hide). Admin sees everything. */
 const USER_HIDE_OPTIONS=[
@@ -1486,6 +1559,7 @@ function Welcome({onEnter,onSignOut,allowedMods,todoKey="ng-todos-v1",isAdmin=tr
             </div>
           )}
 
+          {isAdmin&&<ListedNoCost/>}
           <StockAttention isAdmin={isAdmin}/>
 
           {/* ── To-Do + Watch List + Open POs row ── */}
