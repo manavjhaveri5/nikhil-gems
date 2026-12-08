@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { C } from "./ui.jsx";
 import { mob, loadK, onCacheRefresh } from "./utils.js";
 
-/* The Etsy shop at a glance, for the home page: where this month stands against
-   the $10k goal, what still has to go out the door, and what ads are costing.
+/* The shops at a glance, for the home page: where this month stands against
+   the $10k goal (every sales channel together, each one's part shown), what still has to go out the door, and what ads are costing.
    The numbers come from /api/etsy?action=pulse (paid receipts and the payment
    ledger, read live) and are bucketed here into the viewer's own days and months,
    so "today" and "this month" mean what the screen around them means. The
@@ -11,6 +11,9 @@ import { mob, loadK, onCacheRefresh } from "./utils.js";
 
 const GOAL_USD = 10000;
 const CACHE_KEY = "ng-home-pulse-v1";
+// The Earth Editions Etsy shop's pulse: the same call with &shop=earth, read on the
+// same 15-minute rhythm (and shared server-side), on that shop's own Etsy app key.
+const EE_CACHE_KEY = "ng-home-pulse-earth-v1";
 // One refresh is ~17 Etsy calls; at this rate a home page left open all day stays
 // well inside Etsy's daily allowance, which the listing and order sync need too.
 const FRESH_MS = 15 * 60 * 1000;
@@ -32,12 +35,31 @@ const VOID = ["canceled", "cancelled", "fully refunded", "fully_refunded"];
 /* Series colours, one per thing they stand for, stepped separately for the dark
    surface (both sets checked for colour-blind separation and contrast). */
 const PALETTE_CSS = `
-.ng-pulse{--pz-now:#D95A00;--pz-prev:#3D7BC4;--pz-ads:#7A5AC8;--pz-off:#0F8C7B}
-html.dark .ng-pulse{--pz-now:#D9681A;--pz-prev:#4F8FD6;--pz-ads:#9278E0;--pz-off:#2AA392}
+.ng-pulse{--pz-now:#D95A00;--pz-prev:#3D7BC4;--pz-ads:#7A5AC8;--pz-off:#0F8C7B;--pz-c1:#D95A00;--pz-c2:#0F8C7B;--pz-c3:#7A5AC8;--pz-c4:#C2416B;--pz-c5:#A87F00}
+html.dark .ng-pulse{--pz-now:#D9681A;--pz-prev:#4F8FD6;--pz-ads:#9278E0;--pz-off:#2AA392;--pz-c1:#D9681A;--pz-c2:#2AA392;--pz-c3:#9278E0;--pz-c4:#E0628A;--pz-c5:#C9A227}
 .ng-pulse .pz-row{transition:background .12s}
 .ng-pulse .pz-row:hover{background:var(--c-card)}
 `;
 const NOW = "var(--pz-now)", PREV = "var(--pz-prev)", ADS = "var(--pz-ads)", OFF = "var(--pz-off)";
+/* Every place a sale can happen, counted together toward the goal. The two Etsy
+   shops come live from Etsy (the pulse); the rest come from the ERP's own orders:
+   atyahara.com is the Shopify store plus the new site's ATY- orders, and
+   eartheditions.co is the EE store's EE- orders. */
+const CHANNELS = [
+  { key: "aty", label: "Atyahara Etsy", color: "var(--pz-c1)" },
+  { key: "ee", label: "EE Etsy", color: "var(--pz-c2)" },
+  { key: "eeSite", label: "eartheditions.co", color: "var(--pz-c3)" },
+  { key: "atySite", label: "atyahara.com", color: "var(--pz-c4)" },
+  { key: "ebay", label: "eBay", color: "var(--pz-c5)" },
+];
+const erpChannel = o => {
+  const p = String(o.platform || "");
+  if (p === "shopify_aty") return "atySite";
+  if (p === "store") return /^ATY-/i.test(String(o.order_number || o.platform_order_id || "")) ? "atySite" : "eeSite";
+  if (p === "ebay") return "ebay";
+  if (p === "etsy_ee" || (p === "etsy" && o.etsy_shop === "earth")) return "ee";
+  return "";
+};
 
 const card = { background: C.surface, borderRadius: 16, boxShadow: "var(--e-1)", padding: mob ? "13px 14px" : "16px 20px", minWidth: 0 };
 const eyebrow = { fontSize: 10, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: 1.1 };
@@ -100,10 +122,11 @@ function calendar(nowMs) {
   };
 }
 
-function buildModel(data, rates, erpOrders, nowMs) {
+function buildModel(data, rates, erpOrders, nowMs, eeData) {
   const cur = data.currency || "INR";
   const usdRate = +rates?.USD || 84;
-  const toUSD = v => cur === "USD" ? v : cur === "INR" ? v / usdRate : v * (+rates?.[cur] || usdRate) / usdRate;
+  const inUSD = (c, v) => c === "USD" ? v : !c || c === "INR" ? v / usdRate : v * (+rates?.[c] || usdRate) / usdRate;
+  const toUSD = v => inUSD(cur, v);
   const shopFmt = cur === "INR" ? rs : cur === "USD" ? usd : v => `${cur} ${Math.round(v).toLocaleString()}`;
 
   const { now, m0, mPrev, daysIn, daysPrev, day, elapsed, prevCut } = calendar(nowMs);
@@ -112,35 +135,61 @@ function buildModel(data, rates, erpOrders, nowMs) {
   const receipts = (data.receipts || []).map(r => ({ ...r, ms: r.ts * 1000, counted: !VOID.includes(r.status) }));
   const within = (a, b) => receipts.filter(r => r.ms >= a && r.ms < b);
   const sum = (rows, f) => rows.reduce((s, r) => s + f(r), 0);
-  const thisRows = within(+m0, nowMs + 1), prevSame = within(+mPrev, prevCut), prevRows = within(+mPrev, +m0);
-  const sales = sum(thisRows, r => r.sales), salesPrevSame = sum(prevSame, r => r.sales), salesPrev = sum(prevRows, r => r.sales);
-  const orders = thisRows.filter(r => r.counted).length, ordersPrevSame = prevSame.filter(r => r.counted).length, ordersPrev = prevRows.filter(r => r.counted).length;
+  // Atyahara's Etsy shop alone, in its own currency: what its ad spend is held against.
+  const sales = sum(within(+m0, nowMs + 1), r => r.sales), salesPrev = sum(within(+mPrev, +m0), r => r.sales);
+
+  /* Every channel's sales, one row per order, in dollars. */
+  const all = receipts.map(r => ({ ch: "aty", oid: "a" + r.id, ms: r.ms, usd: toUSD(r.sales), counted: r.counted, items: r.items }));
+  const eeLive = !!eeData?.ok;
+  if (eeLive) for (const r of eeData.receipts || []) {
+    all.push({ ch: "ee", oid: "e" + r.id, ms: r.ts * 1000, usd: inUSD(eeData.currency || "INR", r.sales), counted: !VOID.includes(r.status), items: r.items });
+  }
+  for (const o of erpOrders || []) {
+    const ch = erpChannel(o);
+    if (!ch || (ch === "ee" && eeLive)) continue;
+    const ms = Date.parse(o.created_at || "") || Date.parse(o.date || "");
+    if (!ms || ms < +monthStart(now, -6)) continue;
+    const status = String(o.status || "").toLowerCase();
+    if (o.cancelled || VOID.includes(status) || status === "refunded") continue;
+    // The EE store keeps one row per piece; the others, one row per order.
+    const gross = o.platform === "store" ? (+o.sale_price || 0) * (+o.qty || 1) : +o.order_total || +o.sale_price || 0;
+    const usdV = inUSD(o.currency || "INR", Math.max(0, gross - (+o.refund_amount || 0)));
+    all.push({ ch, oid: ch + ":" + (o.platform_order_id || o.order_number || o.id), ms, usd: usdV, counted: true, items: +o.qty || 1 });
+  }
+  const rowsIn = (a, b) => all.filter(r => r.ms >= a && r.ms < b);
+  const orderCount = rows => new Set(rows.filter(r => r.counted).map(r => r.oid)).size;
+  const byChannel = rows => Object.fromEntries(CHANNELS.map(c => [c.key, sum(rows.filter(r => r.ch === c.key), r => r.usd)]));
+  const thisRows = rowsIn(+m0, nowMs + 1), prevSame = rowsIn(+mPrev, prevCut), prevRows = rowsIn(+mPrev, +m0);
+  const usdNow = sum(thisRows, r => r.usd), usdPrevSame = sum(prevSame, r => r.usd), usdPrevAll = sum(prevRows, r => r.usd);
+  const orders = orderCount(thisRows), ordersPrevSame = orderCount(prevSame), ordersPrev = orderCount(prevRows);
   const items = sum(thisRows.filter(r => r.counted), r => r.items);
-  const usdNow = toUSD(sales);
+  const chNow = byChannel(thisRows), chPrevSame = byChannel(prevSame), chPrev = byChannel(prevRows);
   const pace = GOAL_USD * elapsed;
   const avgPerDay = usdNow / Math.max(1, elapsed * daysIn);
   const projection = elapsed > 0.04 ? usdNow / elapsed : null;
 
   // Running total at the end of each day: [0] is the start of the month.
-  const cumulative = (start, days, upTo) => {
+  const cumulative = (start, days, upTo, ch) => {
     const out = [0];
     let run = 0;
     for (let d = 1; d <= days; d++) {
       const end = +new Date(start.getFullYear(), start.getMonth(), d + 1);
       const from = +new Date(start.getFullYear(), start.getMonth(), d);
       if (from > upTo) break;
-      run += toUSD(sum(within(from, Math.min(end, upTo + 1)), r => r.sales));
+      run += sum(rowsIn(from, Math.min(end, upTo + 1)).filter(r => !ch || r.ch === ch), r => r.usd);
       out.push(run);
     }
     return out;
   };
   const cumThis = cumulative(m0, daysIn, nowMs);
   const cumPrev = cumulative(mPrev, daysPrev, +m0 - 1);
+  // This month, channel by channel, for the stacked charts.
+  const cumCh = Object.fromEntries(CHANNELS.map(c => [c.key, cumulative(m0, daysIn, nowMs, c.key)]));
 
   const months = [-5, -4, -3, -2, -1, 0].map(k => {
     const a = monthStart(now, k), b = monthStart(now, k + 1);
-    const rows = within(+a, +b);
-    return { key: +a, label: monthShort(a), name: monthLong(a), current: k === 0, usd: toUSD(sum(rows, r => r.sales)), shop: sum(rows, r => r.sales), orders: rows.filter(r => r.counted).length };
+    const rows = rowsIn(+a, +b);
+    return { key: +a, label: monthShort(a), name: monthLong(a), current: k === 0, usd: sum(rows, r => r.usd), ch: byChannel(rows), orders: orderCount(rows) };
   });
   // A month that started before the window the server was asked for is partial; don't show it as real.
   const firstFull = (data.from || 0) * 1000 <= months[0].key + DAY;
@@ -196,10 +245,11 @@ function buildModel(data, rates, erpOrders, nowMs) {
 
   return {
     cur, usdRate, toUSD, shopFmt, now, m0, mPrev, daysIn, daysPrev, day, elapsed, daysLeft, prevCut,
-    sales, salesPrevSame, salesPrev, orders, ordersPrevSame, ordersPrev, items,
-    usdNow, usdPrevSame: toUSD(salesPrevSame), usdPrev: toUSD(salesPrev), pace, avgPerDay, projection,
+    sales, salesPrev, orders, ordersPrevSame, ordersPrev, items,
+    usdNow, usdPrevSame, usdPrev: usdPrevAll, pace, avgPerDay, projection,
+    chNow, chPrevSame, chPrev, cumCh, eeLive,
     needPerDay: Math.max(0, GOAL_USD - usdNow) / Math.max(1, daysLeft),
-    aov: orders ? usdNow / orders : 0, aovPrev: ordersPrev ? toUSD(salesPrev) / ordersPrev : 0,
+    aov: orders ? usdNow / orders : 0, aovPrev: ordersPrev ? usdPrevAll / ordersPrev : 0,
     cumThis, cumPrev, months: monthsShown, unshipped, overdue,
     adsNow, adsPrevSame, adsPrev, ads30, yesterday, pending,
   };
@@ -289,6 +339,21 @@ function Stat({ label, value, sub, onClick }) {
   );
 }
 
+/* The month's channels stacked: each one's [lower, upper] running totals, in CHANNELS order. */
+const stackOf = (cumCh, len) => {
+  let base = Array(len).fill(0);
+  return CHANNELS.map(c => {
+    const vals = cumCh?.[c.key] || [];
+    const top = base.map((b, i) => b + (vals[i] || 0));
+    const layer = { ...c, lower: base, upper: top, total: vals[len - 1] || 0 };
+    base = top;
+    return layer;
+  });
+};
+const ChannelKeys = () => (
+  <>{CHANNELS.map(c => <span key={c.key} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10.5, color: C.inkMid, whiteSpace: "nowrap" }}><span style={{ width: 9, height: 9, borderRadius: 2, background: c.color }} />{c.label}</span>)}</>
+);
+
 /* ── a running total through the month, against last month (and a goal) ───── */
 function RaceChart({ m, cumThis, cumPrev, short, full, goal, closed }) {
   const [ref, w] = useWidth();
@@ -319,18 +384,25 @@ function RaceChart({ m, cumThis, cumPrev, short, full, goal, closed }) {
     const d = Math.round(((e.clientX - r.left - PL) / CW) * xMax);
     setHover(Math.max(1, Math.min(xMax, d)));
   };
+  const layers = stackOf(m.cumCh, cumThis.length);
   const hv = hover != null ? {
     now: hover <= cumThis.length - 1 ? cumThis[hover] : null,
     prev: hover <= cumPrev.length - 1 ? cumPrev[hover] : null,
     goal: goal && hover <= m.daysIn ? goal * hover / m.daysIn : null,
   } : null;
+  const band = l => {
+    const up = l.upper.map((v, d) => [Math.min(d, nowX), v]);
+    const down = l.lower.map((v, d) => [Math.min(d, nowX), v]).reverse();
+    return path(up) + down.map(([d, v]) => `L${x(d).toFixed(1)},${y(v).toFixed(1)}`).join("") + "Z";
+  };
   return (
     <div ref={ref} style={{ position: "relative", marginTop: 10 }}>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 4 }}>
-        <Key color={NOW}>{thisName}</Key>
+        <Key color={C.ink}>{thisName}, all channels</Key>
         <Key color={PREV}>{prevName}</Key>
         {goal && <Key color={C.inkFaint} dash>On track for {short(goal)}</Key>}
       </div>
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 4 }}><ChannelKeys /></div>
       {w > 0 && (
         <svg width={w} height={H} style={{ display: "block", touchAction: "pan-y" }} onPointerMove={onMove} onPointerDown={onMove} onPointerLeave={() => setHover(null)}>
           {ticks.map(t => (
@@ -349,10 +421,10 @@ function RaceChart({ m, cumThis, cumPrev, short, full, goal, closed }) {
           {/* last month, whole */}
           <path d={path(cumPrev.map((v, d) => [d, v]))} fill="none" stroke={PREV} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
           {showPrevLabel && <text x={x(cumPrev.length - 1) + 6} y={prevLabelY + 3.5} fontSize={10} fill={C.inkMid}>{monthShort(m.mPrev)} {short(prevLast)}</text>}
-          {/* this month, so far */}
-          <path d={path(thisPts) + `L${x(last[0]).toFixed(1)},${y(0)}L${x(0)},${y(0)}Z`} fill={NOW} fillOpacity={0.1} stroke="none" />
-          <path d={path(thisPts)} fill="none" stroke={NOW} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-          {!closed && <circle cx={x(last[0])} cy={y(last[1])} r={4.5} fill={NOW} stroke={C.surface} strokeWidth={2} />}
+          {/* this month, so far: each channel stacked on the one before, the total on top */}
+          {layers.map(l => l.total > 0 && <path key={l.key} d={band(l)} fill={l.color} fillOpacity={0.75} stroke="none" />)}
+          <path d={path(thisPts)} fill="none" stroke={C.ink} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          {!closed && <circle cx={x(last[0])} cy={y(last[1])} r={4.5} fill={C.ink} stroke={C.surface} strokeWidth={2} />}
           {closed
             ? <text x={x(last[0]) + 6} y={thisLabelY + 3.5} fontSize={10} fontWeight={700} fill={C.ink}>{monthShort(m.m0)} {short(last[1])}</text>
             : <text x={x(last[0])} y={y(last[1]) - 10} textAnchor="middle" fontSize={10.5} fontWeight={700} fill={C.ink}>{short(last[1])}</text>}
@@ -360,7 +432,7 @@ function RaceChart({ m, cumThis, cumPrev, short, full, goal, closed }) {
             <g pointerEvents="none">
               <line x1={x(hover)} x2={x(hover)} y1={PT} y2={PT + CH} stroke={C.inkFaint} strokeWidth={1} />
               {hv.prev != null && <circle cx={x(hover)} cy={y(hv.prev)} r={4} fill={PREV} stroke={C.surface} strokeWidth={2} />}
-              {hv.now != null && <circle cx={x(Math.min(hover, nowX))} cy={y(hv.now)} r={4} fill={NOW} stroke={C.surface} strokeWidth={2} />}
+              {hv.now != null && <circle cx={x(Math.min(hover, nowX))} cy={y(hv.now)} r={4} fill={C.ink} stroke={C.surface} strokeWidth={2} />}
             </g>
           )}
         </svg>
@@ -368,7 +440,14 @@ function RaceChart({ m, cumThis, cumPrev, short, full, goal, closed }) {
       {hover != null && (
         <Tip x={x(hover)} y={18} w={w}>
           <div style={{ fontWeight: 700 }}>Day {hover}</div>
-          {hv.now != null && <TipRow color={NOW} label={`${monthShort(m.m0)} 1–${hover}`} value={full(hv.now)} />}
+          {hv.now != null && <TipRow color={C.ink} label={`${monthShort(m.m0)} 1–${hover}`} value={full(hv.now)} />}
+          {hv.now != null && layers.filter(l => (m.cumCh[l.key]?.[hover] || 0) > 0).reverse().map(l => (
+            <div key={l.key} style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, paddingLeft: 8, fontSize: 10.5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 2, background: l.color, flexShrink: 0 }} />
+              <span style={{ flex: 1, color: C.inkMid }}>{l.label}</span>
+              <span style={{ fontVariantNumeric: "tabular-nums" }}>{full(m.cumCh[l.key][hover])}</span>
+            </div>
+          ))}
           {hv.prev != null && <TipRow color={PREV} label={`${monthShort(m.mPrev)} 1–${hover}`} value={full(hv.prev)} />}
           {hv.goal != null && <TipRow color={C.inkFaint} dash label="On track" value={full(hv.goal)} />}
         </Tip>
@@ -386,6 +465,7 @@ function DayChart({ m, cumThis, cumPrev, short, full }) {
   const [ref, w] = useWidth();
   const [hover, setHover] = useState(null);
   const now = dailyOf(cumThis), prev = dailyOf(cumPrev);
+  const dayCh = CHANNELS.map(c => ({ ...c, days: dailyOf(m.cumCh?.[c.key] || [0]) }));
   const aNow = avg7(now), aPrev = avg7(prev);
   const H = mob ? 170 : 200, PL = 38, PR = 14, PT = 10, PB = 22;
   const CW = Math.max(10, w - PL - PR), CH = H - PT - PB;
@@ -414,7 +494,7 @@ function DayChart({ m, cumThis, cumPrev, short, full }) {
         {best.d > 0 && <span>Best day: <b style={{ color: C.ink }}>{best.d} {monthShort(m.m0)} · {full(best.v)}</b></span>}
       </div>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 4 }}>
-        <Key color={NOW}>{monthLong(m.m0)}</Key>
+        <ChannelKeys />
         <Key color={PREV}>{monthLong(m.mPrev)}</Key>
         <Key color={C.ink} dash>7-day average</Key>
       </div>
@@ -429,9 +509,19 @@ function DayChart({ m, cumThis, cumPrev, short, full }) {
           {hover != null && <rect x={xs(hover)} y={PT} width={slot} height={CH} fill={C.card} />}
           <line x1={PL} x2={PL + CW} y1={y(0)} y2={y(0)} stroke={C.borderHi} strokeWidth={1} />
           {prev.map((v, i) => v > 0 && <rect key={"p" + i} x={xs(i + 1) + slot / 2 - bw} y={y(v)} width={bw} height={y(0) - y(v)} rx={1.5} fill={PREV} opacity={0.45} />)}
-          {now.map((v, i) => v > 0 && <rect key={"n" + i} x={xs(i + 1) + slot / 2} y={y(v)} width={bw} height={y(0) - y(v)} rx={1.5} fill={NOW} />)}
+          {now.map((v, i) => {
+            if (!(v > 0)) return null;
+            let base = 0;
+            return dayCh.map(c => {
+              const part = c.days[i] || 0;
+              if (!(part > 0)) return null;
+              const r = <rect key={c.key + i} x={xs(i + 1) + slot / 2} y={y(base + part)} width={bw} height={y(base) - y(base + part)} fill={c.color} />;
+              base += part;
+              return r;
+            });
+          })}
           {aPrev.length > 1 && <path d={line(aPrev)} fill="none" stroke={PREV} strokeWidth={1.75} strokeDasharray="4 3" />}
-          {aNow.length > 1 && <path d={line(aNow)} fill="none" stroke={NOW} strokeWidth={2.25} strokeDasharray="4 3" />}
+          {aNow.length > 1 && <path d={line(aNow)} fill="none" stroke={C.ink} strokeWidth={2} strokeDasharray="4 3" />}
           {[1, 8, 15, 22, 29].filter(d => d <= n).map(d => (
             <text key={d} x={xs(d) + slot / 2} y={H - 6} textAnchor="middle" fontSize={10} fill={C.inkFaint}>{d}</text>
           ))}
@@ -440,9 +530,16 @@ function DayChart({ m, cumThis, cumPrev, short, full }) {
       {hover != null && (
         <Tip x={xs(hover) + slot / 2} y={18} w={w}>
           <div style={{ fontWeight: 700 }}>Day {hover}</div>
-          {hover <= now.length && <TipRow color={NOW} label={`${hover} ${monthShort(m.m0)}`} value={full(now[hover - 1])} />}
+          {hover <= now.length && <TipRow color={C.ink} label={`${hover} ${monthShort(m.m0)}`} value={full(now[hover - 1])} />}
+          {hover <= now.length && dayCh.filter(c => (c.days[hover - 1] || 0) > 0).map(c => (
+            <div key={c.key} style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, paddingLeft: 8, fontSize: 10.5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 2, background: c.color, flexShrink: 0 }} />
+              <span style={{ flex: 1, color: C.inkMid }}>{c.label}</span>
+              <span style={{ fontVariantNumeric: "tabular-nums" }}>{full(c.days[hover - 1])}</span>
+            </div>
+          ))}
           {hover <= prev.length && <TipRow color={PREV} label={`${hover} ${monthShort(m.mPrev)}`} value={full(prev[hover - 1])} />}
-          {hover <= aNow.length && <TipRow color={NOW} dash label="7-day avg" value={full(aNow[hover - 1])} />}
+          {hover <= aNow.length && <TipRow color={C.ink} dash label="7-day avg" value={full(aNow[hover - 1])} />}
         </Tip>
       )}
     </div>
@@ -504,7 +601,12 @@ function MonthBars({ m, sel, onPick }) {
             return (
               <g key={mo.key}>
                 {projTop != null && <path d={barPath(x0, projTop, top - 2, bw)} fill={NOW} fillOpacity={0.14} />}
-                <path d={barPath(x0, top, y(0), bw)} fill={on ? NOW : C.borderHi} />
+                <g opacity={on ? 1 : 0.4}>
+                  <clipPath id={`mb-${mo.key}`}><path d={barPath(x0, top, y(0), bw)} /></clipPath>
+                  <g clipPath={`url(#mb-${mo.key})`}>
+                    {(() => { let base = 0; return CHANNELS.map(c => { const v = mo.ch?.[c.key] || 0; if (!(v > 0)) return null; const r = <rect key={c.key} x={x0} y={y(base + v)} width={bw} height={y(base) - y(base + v)} fill={c.color} />; base += v; return r; }); })()}
+                  </g>
+                </g>
                 <text x={cx(i)} y={(projTop ?? top) - 5} textAnchor="middle" fontSize={10} fontWeight={on || mo.usd === best ? 700 : 500} fill={on ? C.ink : C.inkMid}>{usdK(mo.usd)}</text>
                 <text x={cx(i)} y={H - 6} textAnchor="middle" fontSize={10} fill={on ? C.ink : C.inkFaint} fontWeight={on ? 700 : 400}>{mo.label}</text>
                 <rect x={cx(i) - band / 2} y={PT} width={band} height={CH} fill="transparent" style={{ cursor: pickable ? "pointer" : "default" }}
@@ -519,8 +621,14 @@ function MonthBars({ m, sel, onPick }) {
       {hm && (
         <Tip x={cx(hover)} y={8} w={w}>
           <div style={{ fontWeight: 700 }}>{hm.name}{hm.current ? " (so far)" : ""}</div>
-          <TipRow label="Sales" value={usd(hm.usd)} />
-          <TipRow label="In shop currency" value={m.shopFmt(hm.shop)} />
+          <TipRow label="Sales, all channels" value={usd(hm.usd)} />
+          {CHANNELS.filter(c => hm.ch?.[c.key] > 0).map(c => (
+            <div key={c.key} style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, paddingLeft: 8, fontSize: 10.5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 2, background: c.color, flexShrink: 0 }} />
+              <span style={{ flex: 1, color: C.inkMid }}>{c.label}</span>
+              <span style={{ fontVariantNumeric: "tabular-nums" }}>{usd(hm.ch[c.key])}</span>
+            </div>
+          ))}
           <TipRow label="Orders" value={hm.orders} />
           <TipRow label="Of goal" value={`${Math.round(hm.usd / GOAL_USD * 100)}%`} />
           {hm.current && m.projection != null && <TipRow color={NOW} label="On pace for" value={usd(m.projection)} />}
@@ -910,6 +1018,8 @@ function ListingsRow({ lm, err, loading, usdRate, onOpen, onRenew }) {
 /* ── the page section ─────────────────────────────────────────────────────── */
 export default function EtsyPulse({ onEnter, rates }) {
   const [cache, setCache] = useState(() => readCache(CACHE_KEY));
+  const [eeCache, setEeCache] = useState(() => readCache(EE_CACHE_KEY));
+  const [eeErr, setEeErr] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [lcache, setLcache] = useState(() => readCache(LIST_CACHE_KEY));
@@ -944,6 +1054,11 @@ export default function EtsyPulse({ onEnter, rates }) {
       const from = Math.floor(+monthStart(now, -5) / 1000), adsFrom = Math.floor(+monthStart(now, -1) / 1000);
       await fetchInto(`/api/etsy?action=pulse&from=${from}&ads_from=${adsFrom}${force ? "&fresh=1" : ""}&_=${Date.now()}`, CACHE_KEY, setCache, setLoading, setErr);
     }
+    // The EE shop next, on its own Etsy app key; if it fails, its orders in the ERP stand in.
+    if (force || stale(EE_CACHE_KEY, FRESH_MS)) {
+      const from = Math.floor(+monthStart(now, -5) / 1000), adsFrom = Math.floor(+monthStart(now, -1) / 1000);
+      await fetchInto(`/api/etsy?action=pulse&shop=earth&from=${from}&ads_from=${adsFrom}${force ? "&fresh=1" : ""}&_=${Date.now()}`, EE_CACHE_KEY, setEeCache, setLoading, setEeErr);
+    }
     if (force || stale(LIST_CACHE_KEY, LIST_FRESH_MS)) {
       await fetchInto(`/api/etsy?action=listing_pulse&from=${Math.floor(+monthStart(now, -1) / 1000)}${force ? "&fresh=1" : ""}&_=${Date.now()}`, LIST_CACHE_KEY, setLcache, setLloading, setLerr);
     }
@@ -970,7 +1085,8 @@ export default function EtsyPulse({ onEnter, rates }) {
   }, []);
 
   const fx = rates?.USD ? rates : ownRates;
-  const m = useMemo(() => cache?.data && fx ? buildModel(cache.data, fx, erpOrders, Date.now()) : null, [cache, fx, erpOrders, tick]);
+  const eeData = eeCache?.data || null;
+  const m = useMemo(() => cache?.data && fx ? buildModel(cache.data, fx, erpOrders, Date.now(), eeData) : null, [cache, eeData, fx, erpOrders, tick]);
   const lm = useMemo(() => lcache?.data ? buildListingModel(lcache.data, Date.now()) : null, [lcache, tick]);
   /* The sales card can step back through the months the pulse already holds
      (it reads six); a month needs the one before it too, for comparison. The
@@ -981,7 +1097,7 @@ export default function EtsyPulse({ onEnter, rates }) {
     while (k > -12 && +monthStart(now, k - 2) >= from - DAY) k--;
     return k;
   }, [cache]);
-  const sm = useMemo(() => soff && cache?.data && fx ? { ...buildModel(cache.data, fx, erpOrders, monthEnd(new Date(), soff)), closed: true } : m, [soff, cache, fx, erpOrders, m]);
+  const sm = useMemo(() => soff && cache?.data && fx ? { ...buildModel(cache.data, fx, erpOrders, monthEnd(new Date(), soff), eeData), closed: true } : m, [soff, cache, eeData, fx, erpOrders, m]);
   const pickMonth = (key, test) => {
     const now = new Date(), k = (new Date(key).getFullYear() - now.getFullYear()) * 12 + new Date(key).getMonth() - now.getMonth();
     if (k > 0 || k < salesMin) return false;
@@ -1055,7 +1171,7 @@ export default function EtsyPulse({ onEnter, rates }) {
       <div style={{ display: "grid", gridTemplateColumns: mob ? "1fr" : "minmax(0,1.5fr) minmax(0,1fr)", gap: 11, marginBottom: 11 }}>
         <div style={card}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <MonthNav off={soff} min={salesMin} onChange={setSoff}>Etsy · {monthLong(sm.m0)}{shownYear}{sm.closed ? " · closed" : ` · day ${sm.day} of ${sm.daysIn}`}</MonthNav>
+            <MonthNav off={soff} min={salesMin} onChange={setSoff}>All channels · {monthLong(sm.m0)}{shownYear}{sm.closed ? " · closed" : ` · day ${sm.day} of ${sm.daysIn}`}</MonthNav>
             <div style={{ flex: 1 }} />
             <span title={err ? `Last refresh failed: ${err}` : ""} style={{ fontSize: 10.5, color: err ? C.red : C.inkFaint }}>{err ? "Refresh failed · showing last numbers" : status}</span>
             <button onClick={load} disabled={loading || lloading} title="Refresh from Etsy" aria-label="Refresh from Etsy" style={{ background: "none", border: `1px solid ${C.border}`, borderRadius: 7, padding: "2px 7px", fontSize: 12, cursor: loading || lloading ? "default" : "pointer", color: C.inkMid, lineHeight: 1.3 }}>
@@ -1065,18 +1181,36 @@ export default function EtsyPulse({ onEnter, rates }) {
 
           <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", marginTop: 6 }}>
             <div style={{ fontFamily: SERIF, fontVariantNumeric: "lining-nums", fontSize: mob ? 42 : 54, fontWeight: 600, color: C.ink, lineHeight: 1, letterSpacing: "-.02em" }}>{usd(sm.usdNow)}</div>
-            <div style={{ fontSize: 13, color: C.inkMid }}>of {usd(GOAL_USD)} goal · <span style={{ color: C.inkFaint }}>{sm.shopFmt(sm.sales)}</span></div>
+            <div style={{ fontSize: 13, color: C.inkMid }}>of {usd(GOAL_USD)} goal · <span style={{ color: C.inkFaint }}>{rs(sm.usdNow * sm.usdRate)}</span></div>
           </div>
 
           {/* Goal meter: the fill is where we are, the tick is where we should be by now. */}
           <div style={{ position: "relative", height: 10, borderRadius: 5, background: C.card, marginTop: 14 }} role="meter" aria-valuemin={0} aria-valuemax={GOAL_USD} aria-valuenow={Math.round(sm.usdNow)} aria-label="Sales against the monthly goal">
-            <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${fill * 100}%`, borderRadius: 5, background: paceCol, transition: "width .6s ease" }} />
+            {/* the fill, split by channel: each segment is that channel's share of the goal */}
+            <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${fill * 100}%`, borderRadius: 5, overflow: "hidden", display: "flex", transition: "width .6s ease" }}>
+              {CHANNELS.map(c => sm.chNow[c.key] > 0 && <div key={c.key} title={`${c.label}: ${usd(sm.chNow[c.key])}`} style={{ flex: `${sm.chNow[c.key]} 0 0`, background: c.color, borderRight: `1px solid ${C.surface}` }} />)}
+            </div>
             {!reached && !sm.closed && <div title={`On track by now: ${usd(sm.pace)}`} style={{ position: "absolute", left: `calc(${sm.elapsed * 100}% - 1px)`, top: -4, bottom: -4, width: 2, borderRadius: 1, background: C.ink }} />}
           </div>
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: C.inkFaint, marginTop: 5, gap: 8 }}>
-            <span>{Math.round(sm.usdNow / GOAL_USD * 100)}% of goal</span>
+            <span style={{ color: paceCol, fontWeight: 600 }}>{Math.round(sm.usdNow / GOAL_USD * 100)}% of goal</span>
             {!reached && !sm.closed && <span>┃ on track would be {usd(sm.pace)} by now</span>}
           </div>
+
+          {/* Each channel's part: its dollars, its share of the month, and the same days last month. */}
+          <div style={{ display: "grid", gridTemplateColumns: mob ? "1fr 1fr" : `repeat(${CHANNELS.length},minmax(0,1fr))`, gap: 6, marginTop: 10 }}>
+            {CHANNELS.map(c => {
+              const v = sm.chNow[c.key], pv = sm.closed ? sm.chPrev[c.key] : sm.chPrevSame[c.key];
+              return (
+                <div key={c.key} style={{ borderLeft: `3px solid ${c.color}`, padding: "1px 0 1px 7px", minWidth: 0, opacity: v > 0 || pv > 0 ? 1 : 0.55 }}>
+                  <div style={{ fontSize: 10.5, color: C.inkMid, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.label}{c.key === "ee" && !sm.eeLive ? " *" : ""}</div>
+                  <div style={{ fontSize: 14, fontWeight: 750, color: C.ink, whiteSpace: "nowrap" }}>{usd(v)} <span style={{ fontSize: 10.5, fontWeight: 600, color: C.inkFaint }}>{sm.usdNow > 0 ? `${Math.round(v / sm.usdNow * 100)}%` : ""}</span></div>
+                  <div style={{ fontSize: 10, color: C.inkFaint, whiteSpace: "nowrap" }}>{monthShort(sm.mPrev)}{sm.closed ? "" : " same days"} {usd(pv)}</div>
+                </div>
+              );
+            })}
+          </div>
+          {!sm.eeLive && <div title={eeErr} style={{ fontSize: 10, color: C.inkFaint, marginTop: 4 }}>* EE Etsy from the ERP's synced orders: Etsy's own numbers for that shop didn't load.</div>}
 
           {/* The push: what the month needs from here. */}
           <div style={{ display: "grid", gridTemplateColumns: mob ? "1fr" : "repeat(3,minmax(0,1fr))", gap: 8, marginTop: 12 }}>
@@ -1102,7 +1236,7 @@ export default function EtsyPulse({ onEnter, rates }) {
             <Stat label={sm.closed ? `Orders · ${monthShort(sm.m0)}` : "Orders"} value={sm.orders} onClick={go}
               sub={<><Delta now={sm.orders} prev={sm.closed ? sm.ordersPrev : sm.ordersPrevSame} label={prevPeriod} /><div style={{ fontSize: 10.5, color: C.inkFaint }}>{plural(sm.items, "item")} sold</div></>} />
             <Stat label={sm.closed ? `Average order · ${monthShort(sm.m0)}` : "Average order"} value={sm.orders ? usd(sm.aov) : "—"}
-              sub={<><Delta now={sm.aov} prev={sm.aovPrev} label={monthShort(sm.mPrev)} /><div style={{ fontSize: 10.5, color: C.inkFaint }}>{sm.orders ? `${sm.shopFmt(sm.sales / sm.orders)} per order` : "no orders yet"}</div></>} />
+              sub={<><Delta now={sm.aov} prev={sm.aovPrev} label={monthShort(sm.mPrev)} /><div style={{ fontSize: 10.5, color: C.inkFaint }}>{sm.orders ? `${rs(sm.aov * sm.usdRate)} per order` : "no orders yet"}</div></>} />
           </div>
           <div style={{ ...card, flex: 1 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6, gap: 8 }}>
