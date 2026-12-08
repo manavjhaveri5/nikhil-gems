@@ -1224,7 +1224,12 @@ function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, delet
   const mark = m => {
     const on = !!d[m.key], warn = m.key === "skip";
     return (
-      <button key={m.key} type="button" onClick={() => { if (m.key === "dims") touched.current = true; set({ [m.key]: !on }); }}
+      <button key={m.key} type="button" onClick={() => {
+          if (m.key === "dims") touched.current = true;
+          // Skip stands alone: it clears the rest, and picking anything else takes Skip off.
+          if (m.key === "skip") set(on ? { skip: false } : { skip: true, link: false, reshoot: false, dims: false, reprice: false });
+          else set({ [m.key]: !on, ...(!on ? { skip: false } : {}) });
+        }}
         style={{ padding: phone ? "10px 6px" : "11px 8px", borderRadius: 10, cursor: "pointer", textAlign: "center", lineHeight: 1.2,
           border: `1.5px solid ${on ? (warn ? "#E5484D" : "#4C8DF6") : phone ? "rgba(255,255,255,.25)" : C.border}`,
           background: on ? (warn ? "rgba(229,72,77,.22)" : "rgba(76,141,246,.22)") : phone ? "rgba(255,255,255,.06)" : C.surface,
