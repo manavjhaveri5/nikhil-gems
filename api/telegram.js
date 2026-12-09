@@ -1702,13 +1702,31 @@ async function upsertItemK(key, item, { prepend = true } = {}) {
 /* Album photos can land on one warm instance at the same moment, so the listing
    path uploads through its own local state rather than the request-scoped
    _pendingFile slot the assistant path shares. */
+const isHeic = ({ name, mime }) => /hei[cf]/i.test(`${mime || ""} ${name || ""}`);
+// heic-convert is pure JS (libheif as wasm), so it runs in the function; loaded only when needed.
+async function heicToJpeg(buf) {
+  try {
+    const { default: convert } = await import("heic-convert");
+    return Buffer.from(await convert({ buffer: buf, format: "JPEG", quality: 0.92 }));
+  } catch (e) { console.error("HEIC → JPEG failed:", e.message, buf.length); return null; }
+}
+
 async function uploadTelegramMedia({ fileId, name, mime }, targetId, ctx) {
   const fileUrl = await tgFileUrl(fileId, ctx.token);
   if (!fileUrl) { console.error("Telegram getFile gave no path for", name); return null; }
   try {
     const resp = await fetch(fileUrl);
     if (!resp.ok) { console.error("Telegram file fetch failed:", resp.status, name); return null; }
-    const buf = Buffer.from(await resp.arrayBuffer());
+    let buf = Buffer.from(await resp.arrayBuffer());
+    /* iPhone originals sent as a File are often HEIC, which browsers, Etsy and
+       eBay can't show. Turn them into a full-size JPEG here so they go up like
+       any other photo; if that fails, the caller says so and nothing is saved. */
+    if (isHeic({ name, mime })) {
+      buf = await heicToJpeg(buf);
+      if (!buf) return null;
+      name = String(name || "photo").replace(/\.hei[cf]$/i, "") + ".jpg";
+      mime = "image/jpeg";
+    }
     const client = sb();
     await client.storage.createBucket("ng-media", { public: true }).catch(() => {});
     const ext = (String(name).split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
@@ -2308,8 +2326,7 @@ async function handleMediaListing({ chatId, message, caption, file, ctx }) {
   /* Telegram lets a bot download files up to 20 MB, so a longer or HD video
      can't be pulled at all — say that plainly instead of asking for a resend
      that would fail the same way. Anything else gets one quiet retry. */
-  /* iPhone originals sent as a File can be HEIC, which browsers, Etsy and eBay
-     can't show. Say so rather than save a photo nothing can display. */
+  /* HEIC (iPhone originals sent as a File) is turned into JPEG on upload. */
   /* A file that can't be pulled still answers for its place in the album, so
      the leader stops waiting on it — and keeps its caption, which is often the
      only one (the video goes first in an album and carries the line). */
@@ -2317,11 +2334,6 @@ async function handleMediaListing({ chatId, message, caption, file, ctx }) {
     id: rowId, groupId, messageId, chatId: String(chatId),
     caption: caption || "", kind: file.kind, ts: Date.now(), failed: true,
   }, { prepend: false }).catch(() => {}) : null;
-  if (file.kind === "photo" && /hei[cf]/i.test(`${file.mime} ${file.name}`)) {
-    await markFailed();
-    await send(chatId, `⚠️ That photo is HEIC, which Etsy, eBay and browsers can't show. On the iPhone set Settings → Camera → Formats → Most Compatible, then send it as a File again.${groupId ? " The rest of the album is still saved." : ""}`, ctx.token);
-    return;
-  }
   const mb = (Number(file.size) || 0) / 1048576;
   const tooBig = mb > 20;
   const uploaded = tooBig ? null
@@ -2329,6 +2341,10 @@ async function handleMediaListing({ chatId, message, caption, file, ctx }) {
       || await sleep(1500).then(() => uploadTelegramMedia(file, `listing-${file.uniqueId}`, ctx));
   if (!uploaded) {
     await markFailed();
+    if (file.kind === "photo" && isHeic(file)) {
+      await send(chatId, `⚠️ Couldn't convert that HEIC photo to JPEG.${groupId ? " The rest of the album is still saved." : ""} Send it again, or on the iPhone set Settings → Camera → Formats → Most Compatible.`, ctx.token);
+      return;
+    }
     const what = file.kind === "video" ? "video" : "photo";
     const rest = groupId ? " The rest of the album is still saved." : "";
     await send(chatId, tooBig
