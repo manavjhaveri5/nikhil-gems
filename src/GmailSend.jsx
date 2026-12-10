@@ -1,8 +1,9 @@
 /* Campaigns from our own Gmail (team@eartheditions.co), the free alternative to
    Omnisend. The server side is lib/mailList.js: one email per person, with
    unsubscribe headers, sent through the Gmail bridge a small batch at a time.
-   This page paces the batches, so it must stay open while a send runs; a send
-   that stops (page closed, daily limit) resumes from the Gmail list tab. */
+   The open page paces the batches; closed, the 15-minute server job
+   (driveSends) carries on at the same pace, so a send finishes either way.
+   Only Pause (or the daily limit) stops it; Resume is on the Gmail list tab. */
 import { useState, useEffect, useRef } from "react";
 import { C, FI, mob } from "./lmTheme.js";
 
@@ -18,29 +19,27 @@ const GAP = 20_000; // fallback; the server says how long to wait for each style
 /* Runs a send batch by batch until it finishes, pauses or is stopped. */
 export function useGmailRunner({ onProgress, onDone, onError }) {
   const [running, setRunning] = useState("");
-  const stop = useRef(false);
-  useEffect(() => () => { stop.current = true; }, []);
-  useEffect(() => {
-    if (!running) return;
-    const warn = e => { e.preventDefault(); e.returnValue = ""; };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [running]);
+  // "pause" = Sir pressed Pause; "leave" = the page closed, and the server carries on.
+  const stop = useRef("");
+  useEffect(() => () => { stop.current = stop.current || "leave"; }, []);
+  const halt = async id => {
+    if (stop.current === "pause") onProgress?.(await mailApi({ action: "gmail_campaign_status", id, status: "paused" }));
+  };
   const run = async id => {
-    stop.current = false; setRunning(id);
+    stop.current = ""; setRunning(id);
     try {
       for (;;) {
         const p = await mailApi({ action: "gmail_campaign_batch", id, start: true });
         onProgress?.(p);
         if (["done", "paused", "cancelled"].includes(p.status)) { if (p.status === "done") onDone?.(id, p); break; }
-        if (stop.current) { onProgress?.(await mailApi({ action: "gmail_campaign_status", id, status: "paused" })); break; }
+        if (stop.current) { await halt(id); break; }
         await sleep(p.busy ? 15_000 : (p.waitMs || GAP));
-        if (stop.current) { onProgress?.(await mailApi({ action: "gmail_campaign_status", id, status: "paused" })); break; }
+        if (stop.current) { await halt(id); break; }
       }
     } catch (e) { onError?.(e); }
     finally { setRunning(""); }
   };
-  return { running, run, stop: () => { stop.current = true; } };
+  return { running, run, stop: () => { stop.current = "pause"; } };
 }
 
 export function ProgressBar({ p }) {
@@ -190,7 +189,7 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
         </>}
       </div>
       {prog && <ProgressBar p={prog} />}
-      {running && <div style={{ fontSize: 11, color: C.amber }}>Sending — keep this window open. Closing it pauses the send; resume it from the Gmail list tab.</div>}
+      {running && <div style={{ fontSize: 11, color: C.amber }}>Sending. You can close this window: the server carries on every 15 minutes at the same pace (faster while it's open). Pause stops it.</div>}
       {err && <div style={{ fontSize: 12, color: C.red }}>{err}</div>}
     </div>
   );

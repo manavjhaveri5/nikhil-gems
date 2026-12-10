@@ -85,6 +85,8 @@ export default async function handler(req, res) {
     // with whatever time the weekly email left.
     const t0 = Date.now(), bridge = bridgeCall(), out = {};
     try { out.weekly = await weekly.tick({ bridge }); } catch (e) { console.error("weekly tick", e.message); out.weekly = { error: e.message }; }
+    // Gmail campaigns Sir started keep going with the page closed (lib/mailList.js driveSends).
+    try { out.campaigns = await list.driveSends({ bridge, budgetMs: Math.min(150_000, Math.max(0, 250_000 - (Date.now() - t0))) }); } catch (e) { console.error("campaign drive", e.message); out.campaigns = { error: e.message }; }
     try { out.outreach = await outreachTick({ bridge, budgetMs: Math.max(0, 280_000 - (Date.now() - t0)) }); } catch (e) { console.error("outreach tick", e.message); out.outreach = { error: e.message }; }
     // Thank-you + review email a day after an eartheditions.co order is delivered (lib/reviewAsk.js).
     try { out.reviews = await reviewTick({ send: sendTx }); } catch (e) { console.error("review tick", e.message); out.reviews = { error: e.message }; }
