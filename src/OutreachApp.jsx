@@ -30,8 +30,8 @@ const STAGE = { new: ["Not contacted", C.inkMid, C.card], sent: ["Sent", C.blue,
   ours: ["Already our customer", C.green, C.greenBg], list: ["On mailing list", C.green, C.greenBg] };
 const OPEN = ["sent", "followed_up"];
 // Safe daily limit for an ordinary mailbox, enforced on the server too (lib/outreach.js):
-// 20 new shops, 60 emails in all with follow-ups.
-const CAP = { email: 20 };
+// 50 new shops, 150 emails in all with follow-ups (Sir, 10 Dec 2026).
+const CAP = { email: 50 };
 const NO_COLD_EMAIL = ["DE", "AT"];
 const isDue = (l, today) => ["sent", "followed_up"].includes(l.stage) && l.next_followup && l.next_followup <= today && (l.followups || [])[l.followups_sent || 0];
 // Can the Send button send this lead's email right now?
@@ -328,7 +328,7 @@ export default function OutreachApp({ onHome }) {
       {kpis}
       <AutoCard onSent={refresh} />
       {scan && !scan.error && <ScanNote s={scan} />}
-      <div style={{ ...sub, marginBottom: 14 }}>Today: {usedE}/{CAP.email} new shops emailed. Follow-ups don't count toward the 20. Staying under this limit keeps the mailbox out of spam filters. Only shops with an email address are listed: no Instagram DMs, and no Germany/Austria. The autopilot above sends these by itself; tick shops and press Send only to send one sooner. Reply to anyone who answers within a day.</div>
+      <div style={{ ...sub, marginBottom: 14 }}>Today: {usedE}/{CAP.email} new shops emailed. Follow-ups don't count toward the 50. Staying under this limit keeps the mailbox out of spam filters. Only shops with an email address are listed: no Instagram DMs, and no Germany/Austria. The autopilot above sends these by itself; tick shops and press Send only to send one sooner. Reply to anyone who answers within a day.</div>
       <div style={{ fontFamily: SERIF, fontSize: 18, fontWeight: 700, margin: "0 0 10px" }}>Follow-ups due <span style={{ ...sub, fontFamily: FONT }}>{due.length}</span>{selAll(due.filter(l => canEmail(l, today)))}</div>
       <div style={{ display: "grid", gap: 10, marginBottom: 22 }}>{due.map(l => row(l, { open: true }))}{!due.length && <div style={{ ...card, ...sub }}>None due today.</div>}</div>
       <div style={{ fontFamily: SERIF, fontSize: 18, fontWeight: 700, margin: "0 0 10px" }}>Send today by email <span style={{ ...sub, fontFamily: FONT }}>{pickE.length}</span>{selAll(pickE)}</div>
