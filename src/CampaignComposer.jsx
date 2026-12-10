@@ -6,6 +6,7 @@ import { EARTH_LOGO_URL, KEYS } from "./constants.js";
 import { loadLiveTrade, setTradePrice, TRADE_SITE } from "./TradeSiteApp.jsx";
 import { loadStoreFacts, loadStoreProduct, publishListingToStore } from "./StoreApp.jsx";
 import { loadSent, recordSent, buildSentIndex, sentFor, normUrl, backfillSent } from "./campaignSent.js";
+import { simpleName, TRADE_QTY_RE } from "./listingChannels.js";
 import LotsPanel, { loadLots, saveLots, lotToProduct, videoToYoutube, posterFromVideo, makePoster, youtubeId } from "./CampaignLots.jsx";
 // A stored video sent to YouTube for a mailer, kept so it goes up once: { [stored url]: { url, poster } }.
 const CAMPAIGN_VIDEOS_KEY = "ng-campaign-videos-v1";
@@ -271,7 +272,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     const byProduct = new Map(base.filter(l => l.platforms?.trade?.product_id).map(l => [String(l.platforms.trade.product_id), l]));
     const tied = new Map(), only = [], view = [];
     for (const r of trade || []) {
-      const t = { id: r.id, url: `${TRADE_SITE}/p/${r.id}`, price: +r.price || 0, unit: ["piece", "lot", "ct"].includes(r.unit) ? r.unit : "kg", options: (r.variants || []).length };
+      const t = { id: r.id, title: r.title || "", url: `${TRADE_SITE}/p/${r.id}`, price: +r.price || 0, unit: ["piece", "lot", "ct"].includes(r.unit) ? r.unit : "kg", options: (r.variants || []).length };
       const lid = r.source?.listing_id || (String(r.id).startsWith("lm-") ? String(r.id).slice(3) : "");
       const l = byId.get(String(lid)) || byProduct.get(String(r.id));
       if (l) { if (!tied.has(l.id)) { const item = { ...l, _trade: t }; tied.set(l.id, item); view.push(item); } continue; }
@@ -386,9 +387,17 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   // A card goes where its price comes from: the trade site's page with trade prices, eartheditions.co with its prices.
   const shopLink = l => (priceMode === "earth" && storeLink(l)) || l.platforms?.shopify_earth?.storefront_url || l.platforms?.shopify_aty?.storefront_url || l.platforms?.etsy?.url || l.platforms?.ebay?.url || storeLink(l) || "";
   const linkOf = l => priceMode === "trade" ? l._trade?.url || shopLink(l) : shopLink(l) || l._trade?.url || "";
+  /* The name a card prints: the trade site's own short name for the lot, not
+     the long Etsy-style title (Sir, 11 Dec: "show the trade card name not this
+     fancy name for all"). Its "(1 kg)" is dropped: the price already says per
+     what. A piece not on the trade site gets the same plain name, cut from its title. */
+  const plainName = t => String(t || "").replace(TRADE_QTY_RE, "")
+    .replace(/^\s*[\d.,\s–-]+(?:x\s*[\d.]+\s*)?(?:mm|cm|inch(?:es)?|in|g|gm|gms|kg|ct|carats?)\b\.?\s*[|:–—-]?\s*/i, "")
+    .split(/\s+[-–—|]\s+|\s*[|:]\s*|,\s|(?<=[a-z])-\s/i).map(x => x.trim()).find(Boolean) || "";
+  const nameOf = l => plainName(l._trade?.title) || plainName(simpleName(l.title)) || plainName(l.title) || l.title || "Untitled";
   const metaOf = l => [l.material, l.shape, l.size].filter(Boolean).join(" · ");
   const baseProduct = l => ({
-    id: l.id, title: l.title || "Untitled", deal: deals.has(l.id),
+    id: l.id, title: nameOf(l), deal: deals.has(l.id),
     image: (l.images || [])[0] || "",
     url: linkOf(l),
     meta: metaOf(l),
@@ -655,7 +664,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
                       ? <img src={shot} alt="" style={{ width: 34, height: 34, borderRadius: 6, objectFit: "cover", flexShrink: 0 }} />
                       : <div style={{ width: 34, height: 34, borderRadius: 6, background: C.card, flexShrink: 0 }} />}
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{o.title?.trim() || l.title || "Untitled"}{edited(l) && <span title="Edited for this mailer" style={{ color: C.teal }}> ✎</span>}</div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{o.title?.trim() || nameOf(l)}{edited(l) && <span title="Edited for this mailer" style={{ color: C.teal }}> ✎</span>}</div>
                       {/* The price this card prints, as a button that opens where it's set; then the detail on one line. */}
                       <div style={{ fontSize: 10, color: C.inkFaint, display: "flex", alignItems: "center", gap: 6, marginTop: 2, minWidth: 0 }}>
                         <button type="button" title="Its prices on the trade site, eartheditions.co and its stock card: click to see and set them"
