@@ -3324,7 +3324,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 8 }}>{ns.editId ? `Edit stock card ${ns.sku || ""}` : "New stock card"}</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
           <div><Label>Stone</Label><input value={ns.material} onChange={e => upd({ material: e.target.value })} list="lm-mat-steps" placeholder="Ruby in Zoisite" style={FI()} /></div>
-          <div><Label>Shape</Label><select value={ns.shape} onChange={e => upd({ shape: e.target.value })} style={FI()}><option value="">—</option>{SHAPES.map(x => <option key={x} value={x}>{x}</option>)}</select></div>
+          <div><Label>Shape</Label><input list="lm-stock-shapes" value={ns.shape || ""} onChange={e => upd({ shape: e.target.value })} placeholder="Pick or type, e.g. Cabochon" style={FI()} /><datalist id="lm-stock-shapes">{SHAPES.map(x => <option key={x} value={x} />)}</datalist></div>
           <div style={{ gridColumn: "1 / -1", position: "relative" }}><Label>Vendor</Label>
             <input value={ns.vendor} onFocus={() => setVendorOpen(true)} onBlur={() => setTimeout(() => setVendorOpen(false), 150)}
               onChange={e => { upd({ vendor: e.target.value, vendorId: "" }); setVendorOpen(true); }} placeholder="Type to search our vendors" style={FI()} />
