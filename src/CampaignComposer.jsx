@@ -5,6 +5,7 @@ import { loadK, loadKFresh, saveK as saveKV, upsertItemK, upsertVersionedItemK, 
 import { EARTH_LOGO_URL, KEYS } from "./constants.js";
 import { loadLiveTrade, setTradePrice, TRADE_SITE } from "./TradeSiteApp.jsx";
 import { loadStoreFacts, loadStoreProduct, publishListingToStore } from "./StoreApp.jsx";
+import { loadSent, recordSent, buildSentIndex, sentFor, normUrl, backfillSent } from "./campaignSent.js";
 import LotsPanel, { loadLots, saveLots, lotToProduct, videoToYoutube, posterFromVideo, makePoster, youtubeId } from "./CampaignLots.jsx";
 // A stored video sent to YouTube for a mailer, kept so it goes up once: { [stored url]: { url, poster } }.
 const CAMPAIGN_VIDEOS_KEY = "ng-campaign-videos-v1";
@@ -186,6 +187,24 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   const [err, setErr] = useState("");
   // Lots: offers by video that aren't stock (src/CampaignLots.jsx). Picked ones print after the pieces.
   const [lots, setLots] = useState([]);
+  /* Pieces already mailed: the sent ledger, back-filled from Omnisend and the
+     Gmail log as the composer opens (reads only, never sends). */
+  const [ledger, setLedger] = useState([]);
+  const [hideSent, setHideSent] = useState(() => localStorage.getItem("cc-hide-sent") === "1");
+  const [unsentFirst, setUnsentFirst] = useState(() => localStorage.getItem("cc-unsent-first") !== "0");
+  useEffect(() => { localStorage.setItem("cc-hide-sent", hideSent ? "1" : "0"); localStorage.setItem("cc-unsent-first", unsentFirst ? "1" : "0"); }, [hideSent, unsentFirst]);
+  useEffect(() => {
+    let live = true;
+    loadSent().then(v => live && setLedger(v));
+    const omni = async payload => {
+      const r = await fetch("/api/omnisend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      return d;
+    };
+    backfillSent({ omni }).then(({ added }) => { if (live && added.length) setLedger(l => [...added, ...l]); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   const [lotSel, setLotSel] = useState(() => new Set(ds.lotSel || []));
   useEffect(() => { loadLots().then(setLots); }, []);
   /* A piece or stock card with a video can go out as its photo, its video
@@ -404,8 +423,36 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   };
   const clearOverrides = id => { setOverrides(o => { const n = { ...o }; delete n[id]; return n; }); invalidate(); };
 
+  /* What a row already knows about being mailed: every campaign it went out
+     in, from any of its ids or links, oldest first. */
+  const sentIndex = useMemo(() => buildSentIndex(ledger, listings), [ledger, listings]);
+  const rowKeys = l => {
+    const k = [];
+    if (l._stock) k.push(`s:${l._stock.id}`);
+    else if (!l.noListing) k.push(`l:${l.id}`);
+    if (l._trade) k.push(`t:${l._trade.id}`);
+    const c = cardOf(l); if (c) k.push(`s:${c.id}`);
+    const st = storeOf(l);
+    for (const u of [l._trade?.url, storeLink(l), st?.handle && `${STORE_SITE}/products/${st.handle}`, l.platforms?.etsy?.url, l.platforms?.shopify_earth?.storefront_url, l.platforms?.shopify_aty?.storefront_url]) {
+      const n = normUrl(u); if (n) k.push(`u:${n}`);
+    }
+    return k;
+  };
+  const sendsCache = new Map(); // per render: the picker asks for each row more than once
+  const sendsOf = l => { let v = sendsCache.get(l.id); if (!v) { v = sentFor(sentIndex, rowKeys(l)); sendsCache.set(l.id, v); } return v; };
+  const sentLabel = iso => {
+    const d = new Date(iso);
+    if (isNaN(d)) return "";
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+  };
+  const viaLabel = s => s.via === "gmail" ? "Gmail" : s.via === "omnisend" ? "Omnisend" : "";
+
   const ql = q.toLowerCase();
-  const visible = source === "lots" ? [] : (source === "trade" ? tradeView : source === "stock" ? stockView : pool.slice(0, listings.length)).filter(l => !ql || `${l.title || ""} ${l.material || ""} ${l.sku || ""}`.toLowerCase().includes(ql));
+  const matched = source === "lots" ? [] : (source === "trade" ? tradeView : source === "stock" ? stockView : pool.slice(0, listings.length)).filter(l => !ql || `${l.title || ""} ${l.material || ""} ${l.sku || ""}`.toLowerCase().includes(ql));
+  const sentCountHere = matched.filter(l => sendsOf(l).length).length;
+  // Picked rows always stay in view, so hiding sent pieces never hides a choice.
+  const shownRows = hideSent ? matched.filter(l => sel.has(l.id) || !sendsOf(l).length) : matched;
+  const visible = unsentFirst && !hideSent ? [...shownRows.filter(l => !sendsOf(l).length), ...shownRows.filter(l => sendsOf(l).length)] : shownRows;
   const chosen = pool.filter(l => sel.has(l.id));
   const pickedLots = lots.filter(l => lotSel.has(l.id));
   const products = [...chosen.flatMap(toProducts), ...pickedLots.map(lotToProduct)];
@@ -474,27 +521,10 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     try { await post({ action: "test_email", campaignId, emails: [testTo] }); setTestedOk(true); showToast?.(`✓ Test sent to ${testTo}`); }
     catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
-  /* What a listing already knows about being mailed. The newest entry wins —
-     entries are appended in send order. */
-  const sentOf = l => {
-    if (stamps[l.id]) return stamps[l.id];
-    const rows = Array.isArray(l.campaigns) ? l.campaigns : [];
-    return rows.length ? rows[rows.length - 1].sentAt : (l.last_campaign_at || "");
-  };
-  const sentLabel = iso => {
-    const d = new Date(iso);
-    return isNaN(d) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-  };
-  const sentCount = l => {
-    const rows = Array.isArray(l.campaigns) ? l.campaigns : (l.last_campaign_at ? [{ sentAt: l.last_campaign_at }] : []);
-    // The prop doesn't refresh under us, so a stamp written this session counts once more.
-    return rows.length + (stamps[l.id] && !rows.some(c => c.sentAt === stamps[l.id]) ? 1 : 0);
-  };
-
   /* A send is the only thing that marks a listing as mailed — a draft or a test
      is not, since neither reaches the list. Best-effort: the campaign is already
      out the door, so a failed stamp is reported, never thrown. */
-  const recordSend = async (sendId = campaignId) => {
+  const recordSend = async (sendId = campaignId, via = "omni") => {
     const campaignId = sendId;
     const sentAt = new Date().toISOString();
     const fresh = await loadK(LIST_KEY).catch(() => null);
@@ -512,6 +542,11 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
       done[l.id] = sentAt;
     }
     setStamps(s => ({ ...s, ...done }));
+    // Every piece, trade-only and stock cards included, goes in the sent ledger.
+    const row = { id: `${via}:${campaignId}`, via: via === "gmail" ? "gmail" : "omnisend", name: CAMPAIGN_NAME, subject, sentAt, draftId,
+      items: [...chosen.map(l => ({ id: l.id, title: l.title || "", url: linkOf(l), ...(l._trade ? { tradeId: l._trade.id } : {}), ...(l._stock ? { stockId: l._stock.id } : cardOf(l) ? { stockId: cardOf(l).id } : {}) })),
+        ...pickedLots.map(l => ({ id: `lot:${l.id}`, title: l.title || "" }))] };
+    try { await recordSent(row); } finally { setLedger(l => [row, ...l.filter(r => r.id !== row.id)]); }
     if (pickedLots.length) {
       const fresh = await loadLots();
       const next = fresh.map(l => lotSel.has(l.id) ? { ...l, mailedAt: sentAt, campaigns: [...(l.campaigns || []), { id: campaignId, name: CAMPAIGN_NAME, subject, sentAt }] } : l);
@@ -528,7 +563,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
       await post({ action: "send", campaignId, confirm: "SEND" });
       showToast?.("📣 Campaign sent");
       await saveDraft({ status: "sent", sentAt: new Date().toISOString(), omnisendId: campaignId }).catch(() => {});
-      try { await recordSend(); showToast?.(`✓ ${chosen.filter(l => !l.noListing).length} listing(s) marked as mailed`); }
+      try { await recordSend(); showToast?.(`✓ ${chosen.length + pickedLots.length} piece(s) marked as sent`); }
       catch (e) { showToast?.(`Sent — but the listings weren't marked: ${e.message}`); }
       onClose();
     }
@@ -587,6 +622,19 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
             {loadErr && <div style={{ fontSize: 11, color: C.red, marginBottom: 8 }}>{loadErr}</div>}
             {source === "lots" && <LotsPanel lots={lots} setLots={setLots} picked={lotSel} togglePick={toggleLot} onChange={invalidate} showToast={showToast} />}
             {source !== "lots" && <input value={q} onChange={e => setQ(e.target.value)} placeholder={source === "trade" ? "Search the trade site…" : source === "stock" ? "Search stock cards — stone, shape, SKU…" : "Search listings…"} style={{ ...FI(), marginBottom: 8 }} />}
+            {source !== "lots" && (
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 11, color: C.inkMid, marginBottom: 8 }}>
+                <span style={{ fontWeight: 700, color: sentCountHere ? "#a1281c" : C.inkFaint }}>{sentCountHere ? `${sentCountHere} already sent` : "None sent before"}</span>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                  <input type="checkbox" checked={hideSent} onChange={e => setHideSent(e.target.checked)} style={{ accentColor: C.teal }} /> Hide sent
+                </label>
+                {!hideSent && (
+                  <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
+                    <input type="checkbox" checked={unsentFirst} onChange={e => setUnsentFirst(e.target.checked)} style={{ accentColor: C.teal }} /> Unsent first
+                  </label>
+                )}
+              </div>
+            )}
             <div style={{ flex: m ? "0 1 auto" : 1, overflowY: "auto", maxHeight: m ? 300 : 420, display: "flex", flexDirection: "column", gap: 5 }}>
               {((source === "trade" && !trade) || (source === "stock" && !stockCards)) && !loadErr && <div style={{ fontSize: 12, color: C.inkFaint, padding: 10 }}>Loading {source === "trade" ? "the trade site" : "the stock cards"}…</div>}
               {visible.length === 0 && source !== "lots" && (source === "listings" || (source === "trade" ? trade : stockCards)) && <div style={{ fontSize: 12, color: C.inkFaint, padding: 10 }}>Nothing matches.</div>}
@@ -617,12 +665,20 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
                         </button>
                         <span title={detail} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{detail}</span>
                       </div>
-                      {sentOf(l) && (
-                        <div title={(l.campaigns || []).map(c => `${c.name} — ${sentLabel(c.sentAt)}`).join("\n")}
-                          style={{ fontSize: 10, color: C.teal, fontWeight: 600 }}>
-                          ✉ Mailed {sentLabel(sentOf(l))}{sentCount(l) > 1 ? ` · ${sentCount(l)}×` : ""}
-                        </div>
-                      )}
+                      {(() => {
+                        const sends = sendsOf(l);
+                        if (!sends.length) return null;
+                        const last = sends[sends.length - 1];
+                        const tip = `Already sent ${sends.length === 1 ? "once" : `${sends.length} times`}:\n` + sends.slice().reverse().map(c => `${sentLabel(c.sentAt)} — ${c.subject || c.name || "campaign"}${viaLabel(c) ? ` (${viaLabel(c)})` : ""}`).join("\n");
+                        return (
+                          <div title={tip} style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 3, minWidth: 0 }}>
+                            <span style={{ flexShrink: 0, background: "#fdecea", color: "#a1281c", border: "1px solid #f3c2bc", borderRadius: 4, padding: "0 5px", fontSize: 9.5, fontWeight: 800, letterSpacing: .3, textTransform: "uppercase", lineHeight: "15px" }}>
+                              ✓ Sent {sentLabel(last.sentAt)}{sends.length > 1 ? ` · ${sends.length}×` : ""}
+                            </span>
+                            <span style={{ fontSize: 9.5, color: C.inkFaint, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{last.name || last.subject}{viaLabel(last) ? ` · ${viaLabel(last)}` : ""}</span>
+                          </div>
+                        );
+                      })()}
                     </div>
                     {on && l.video && (
                       <span onClick={e => { e.preventDefault(); e.stopPropagation(); }} style={{ display: "flex", flexShrink: 0, border: `1px solid ${C.border}`, borderRadius: 6, overflow: "hidden" }} title={vidBusy[l.id] || "Show the photo, the video (opens on YouTube) or both"}>
@@ -1007,7 +1063,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
               testTo={testTo} setTestTo={setTestTo} showToast={showToast} ready={!!products.length && !!subject && !!senderName}
               onDone={async id => {
                 await saveDraft({ status: "sent", sentAt: new Date().toISOString(), gmailSendId: id }).catch(() => {});
-                try { await recordSend(id); } catch (e) { showToast?.(`Sent — but the listings weren't marked: ${e.message}`); }
+                try { await recordSend(id, "gmail"); } catch (e) { showToast?.(`Sent — but the listings weren't marked: ${e.message}`); }
               }} />
             <div style={{ fontSize: 11, color: C.inkFaint, lineHeight: 1.6 }}>
               Everything is saved in the ERP as you go — close it and carry on later from the Omnisend page. Nothing reaches Omnisend until "Final"; after an edit, "Final" replaces the draft there rather than adding another. Omnisend appends its own unsubscribe footer to campaigns; confirm it's present in the test email before sending. Sending is irreversible.
