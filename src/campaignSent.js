@@ -122,18 +122,19 @@ export async function backfillSent({ omni, resolve = () => null }) {
   // Gmail bridge sends.
   try {
     const { data, error } = await supabase.from("app_rows")
-      .select("id, status:data->>status, subject:data->>subject, createdAt:data->>createdAt, updatedAt:data->>updatedAt, draftId:data->>draftId, links:data->links, sent:data->sent, meta:data->meta")
+      .select("id, status:data->>status, subject:data->>subject, createdAt:data->>createdAt, startedAt:data->>startedAt, updatedAt:data->>updatedAt, draftId:data->>draftId, links:data->links, sent:data->sent, meta:data->meta")
       .eq("key", MAIL_SENDS).eq("deleted", false).limit(500);
     if (error) throw new Error(error.message);
     for (const s of data || []) {
-      const times = Object.values(s.sent || {}).filter(v => typeof v === "string").sort();
+      // sent: { email: { at, threadId, messageId } } — anyone in it got the email.
+      const times = Object.values(s.sent || {}).map(v => typeof v === "string" ? v : v?.at).filter(Boolean).sort();
       const went = times.length > 0;
       if (!went || have.has(`gmail:${s.id}`)) continue;
       const d = s.draftId && draftById.get(s.draftId);
       const items = d ? [...draftItems(d.state, resolve), ...lotItems(d.state)]
         : Object.entries(s.links || {}).filter(([u]) => !/youtu/.test(u)).map(([url, title]) => ({ url, title }));
       await put({ id: `gmail:${s.id}`, via: "gmail", name: s.meta?.weekly ? `Weekly new pieces ${s.meta.weekly}` : (d?.name || ""), subject: s.subject || "",
-        sentAt: times[0] || s.updatedAt || s.createdAt, items, backfill: true,
+        sentAt: times[0] || s.startedAt || s.updatedAt || s.createdAt, items, backfill: true,
         note: d ? "from its ERP draft" : "matched by the links in the email" });
     }
   } catch (e) { notes.push(`Gmail log: ${e.message}`); }
