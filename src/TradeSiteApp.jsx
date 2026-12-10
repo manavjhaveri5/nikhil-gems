@@ -878,7 +878,8 @@ function StockPicker({ onClose, onAdd, existing }) {
 
   const add = s => {
     const photos = (s.photos?.length ? s.photos : [s.photo]).filter(Boolean);
-    const unit = /^(pc|pcs|piece|pieces|nos?)$/i.test(String(s.unit || "").trim()) ? "piece" : "kg";
+    const u = String(s.unit || "").trim();
+    const unit = /^(pc|pcs|piece|pieces|nos?)$/i.test(u) ? "piece" : /^(ct|cts|carats?)$/i.test(u) ? "ct" : "kg";
     onAdd({
       id: `stock-${s.id}-${uid()}`, title: [s.material, s.shape && !/mineral/i.test(s.shape) ? s.shape : ""].filter(Boolean).join(" "),
       description: s.notes || "", shape: s.shape || "", material: s.material || "", product_type: s.productType || "",

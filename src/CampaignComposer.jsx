@@ -271,7 +271,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     const byProduct = new Map(base.filter(l => l.platforms?.trade?.product_id).map(l => [String(l.platforms.trade.product_id), l]));
     const tied = new Map(), only = [], view = [];
     for (const r of trade || []) {
-      const t = { id: r.id, url: `${TRADE_SITE}/p/${r.id}`, price: +r.price || 0, unit: r.unit === "piece" || r.unit === "lot" ? r.unit : "kg", options: (r.variants || []).length };
+      const t = { id: r.id, url: `${TRADE_SITE}/p/${r.id}`, price: +r.price || 0, unit: ["piece", "lot", "ct"].includes(r.unit) ? r.unit : "kg", options: (r.variants || []).length };
       const lid = r.source?.listing_id || (String(r.id).startsWith("lm-") ? String(r.id).slice(3) : "");
       const l = byId.get(String(lid)) || byProduct.get(String(r.id));
       if (l) { if (!tied.has(l.id)) { const item = { ...l, _trade: t }; tied.set(l.id, item); view.push(item); } continue; }

@@ -11704,7 +11704,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           // No count yet: start from the shape's usual pieces per kilo.
           const d = !t?.pieces && !g.pieces ? defaultPieces(listing) : null;
           ask = await askTrade(listing, {
-            unit: t?.unit || defaultUnit(listing),
+            // A stone counted in carats on its stock card is sold by the carat (Sir, 11 Dec: Golden Sapphire went up "/ kg").
+            unit: t?.unit || (String(stock.find(c => c.id === listing.linked_stock_id)?.unit || "").toLowerCase() === "ct" ? "ct" : defaultUnit(listing)),
             pieces: t?.pieces ? String(t.pieces) : g.pieces || (d ? String(d.pieces) : ""),
             pieces_max: t?.pieces_max ? String(t.pieces_max) : g.pieces ? g.pieces_max : d ? String(d.pieces_max) : "",
             origin: t?.origin || g.origin,
