@@ -1,6 +1,7 @@
 import { requireUser, adminClient, cronKeyOk, hasStoreSecret } from "../lib/auth.js";
 import { runInboxScan, SCAN_KEY } from "../lib/inbox-scan.js";
 import { outreachSend, outreachCheck, outreachCounts, outreachScan, outreachTick, autoStatus, setAutoSettings, outreachJoinList, outreachDigest } from "../lib/outreach.js";
+import { leadTick, leadStatus } from "../lib/leadFinder.js";
 import { tradeApproved, checkoutFollowup, orderShipped } from "../lib/mailTemplates.js";
 import * as list from "../lib/mailList.js";
 import { sirTelegram } from "../lib/girton.js";
@@ -56,6 +57,9 @@ export default async function handler(req, res) {
       return res.json({ ok: true, messageId: r.messageId, threadId: r.threadId });
     } catch (e) { return res.status(502).json({ error: e.message }); }
   }
+  if (req.body?.action === "lead_tick" && await cronKeyOk(req, "raj")) {
+    try { return res.json(req.body.status ? await leadStatus() : await leadTick({ budgetMs: 240_000, force: !!req.body.force })); } catch (e) { return res.status(502).json({ error: e.message }); }
+  }
   if (req.body?.action === "outreach_digest" && await cronKeyOk(req, "raj")) {
     try { return res.json(await outreachDigest({ force: true, dry: !!req.body.dry })); } catch (e) { return res.status(502).json({ error: e.message }); }
   }
@@ -69,6 +73,9 @@ export default async function handler(req, res) {
     try { out.reviews = await reviewTick({ send: sendTx }); } catch (e) { console.error("review tick", e.message); out.reviews = { error: e.message }; }
     // The daily outreach note to Sir on Telegram (09:00 IST, once a day).
     try { const d = await outreachDigest(); if (!d.skipped) out.digest = { sent: !!d.sent, error: d.error }; } catch (e) { console.error("outreach digest", e.message); out.digest = { error: e.message }; }
+    // New shops for the autopilot, found on the server from Etsy (lib/leadFinder.js), with whatever time is left.
+    const leftMs = 280_000 - (Date.now() - t0);
+    if (leftMs > 90_000) { try { out.leads = await leadTick({ budgetMs: leftMs - 15_000 }); } catch (e) { console.error("lead tick", e.message); out.leads = { error: e.message }; } }
     return res.status(out.weekly?.error && out.outreach?.error ? 502 : 200).json(out);
   }
   const user = await requireUser(req, res);
