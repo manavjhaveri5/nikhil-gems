@@ -806,7 +806,7 @@ function PricePost({ rows, facts, onClose, onRun }) {
    origin — filled from what's known (the trade site's own copy first, then
    the listing, then the shape's usual count), editable per row or for all
    at once. One button posts them all; no question pops up per piece. */
-const TP_UNITS = [["kg", "Kilo"], ["piece", "Piece"], ["lot", "Lot"]];
+const TP_UNITS = [["kg", "Kilo"], ["piece", "Piece"], ["lot", "Lot"], ["ct", "Carat"]];
 const countryOf = v => String(v || "").replace(/_{2,}/g, "").trim().split(",").pop().trim();
 function tradeStart(l, t) {
   const d = String(l.trade_description || l.shopify_description || "");
@@ -862,8 +862,8 @@ function TradePost({ rows: picked, trade, onDetect, onClose, onRun }) {
       const t = linkOf(l.id);
       if (t) return { l, link: t };
       return { l, price: +v.price || 0, ask: { unit: v.unit, origin: String(v.origin || "").trim(),
-        pieces: v.unit === "piece" ? null : (lo && hi ? Math.min(lo, hi) : lo || hi),
-        pieces_max: v.unit === "piece" || !(lo && hi) || lo === hi ? null : Math.max(lo, hi) } };
+        pieces: v.unit === "piece" || v.unit === "ct" ? null : (lo && hi ? Math.min(lo, hi) : lo || hi),
+        pieces_max: v.unit === "piece" || v.unit === "ct" || !(lo && hi) || lo === hi ? null : Math.max(lo, hi) } };
     });
     const r = await onRun(list, d => setBusy(d || 0.001));
     setBusy(0);
@@ -909,7 +909,7 @@ function TradePost({ rows: picked, trade, onDetect, onClose, onRun }) {
                 const v = vals[l.id], t = tOf(l), m = found[l.id] || [], lk = linkOf(l.id);
                 const img = (l.images || []).find(u => typeof u === "string");
                 const most = Math.max(+v.pieces || 0, +v.pieces_max || 0);
-                const each = v.unit !== "piece" && +v.price > 0 && most ? `≈ $${(+v.price / most).toFixed(2)}/pc` : "";
+                const each = v.unit !== "piece" && v.unit !== "ct" && +v.price > 0 && most ? `≈ $${(+v.price / most).toFixed(2)}/pc` : "";
                 return (
                   <tr key={l.id} style={{ borderTop: `1px solid ${C.border}` }}>
                     <td style={{ padding: "6px 4px", minWidth: 200, maxWidth: 260 }}>
@@ -936,7 +936,7 @@ function TradePost({ rows: picked, trade, onDetect, onClose, onRun }) {
                     <td style={{ padding: "6px 4px", opacity: lk ? .35 : 1, pointerEvents: lk ? "none" : "auto" }}><input inputMode="decimal" value={v.price} onChange={e => set(l.id, "price", e.target.value.replace(/[^\d.]/g, ""))} style={{ ...box(), borderColor: +v.price > 0 ? C.border : C.amber }} /></td>
                     <td style={{ padding: "6px 4px", opacity: lk ? .35 : 1, pointerEvents: lk ? "none" : "auto" }}><select value={v.unit} onChange={e => set(l.id, "unit", e.target.value)} style={box(84)}>{TP_UNITS.map(([k, tt]) => <option key={k} value={k}>{tt}</option>)}</select></td>
                     <td style={{ padding: "6px 4px", whiteSpace: "nowrap", opacity: lk ? .35 : 1, pointerEvents: lk ? "none" : "auto" }}>
-                      {v.unit === "piece" ? <span style={{ color: C.inkFaint }}>—</span> : <>
+                      {v.unit === "piece" || v.unit === "ct" ? <span style={{ color: C.inkFaint }}>—</span> : <>
                         <input inputMode="numeric" value={v.pieces} onChange={e => set(l.id, "pieces", e.target.value.replace(/\D/g, ""))} placeholder="from" style={box(54)} />
                         <span style={{ color: C.inkFaint, margin: "0 4px" }}>–</span>
                         <input inputMode="numeric" value={v.pieces_max} onChange={e => set(l.id, "pieces_max", e.target.value.replace(/\D/g, ""))} placeholder="to" style={box(54)} />

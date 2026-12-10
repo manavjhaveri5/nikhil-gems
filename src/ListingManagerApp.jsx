@@ -2738,7 +2738,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 13.5, fontWeight: 650, color: shownTitle ? C.ink : C.inkFaint, lineHeight: 1.3, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{shownTitle || "No title yet"}</div>
             <div style={{ fontSize: 12, color: C.inkMid, marginTop: 3 }}>
-              {tr ? (tr.price ? `$${tr.price} / ${tr.unit === "piece" ? "piece" : tr.unit === "lot" ? "lot" : "kg"}` : "Price on request")
+              {tr ? (tr.price ? `$${tr.price} / ${tr.unit === "piece" ? "piece" : tr.unit === "lot" ? "lot" : tr.unit === "ct" ? "ct" : "kg"}` : "Price on request")
                 : c.key === "store" && storeLive && !(+form.price_store > 0) && !(+form.price_store_inr > 0)
                 ? [`$${storeLive.price}`, storeLive.price_inr && `₹${(+storeLive.price_inr).toLocaleString("en-IN")}`, "live on the site (from Etsy)"].filter(Boolean).join(" · ")
                 : c.key === "store"
@@ -2864,7 +2864,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     } else if (key === "trade") {
       const rows = Object.entries(tradeFactsMap || {}).filter(([k]) => k.startsWith("#")).map(([, r]) => r);
       body = pickList(rows, r => linkTo("trade", { product_id: r.id, status: r.live ? "active" : "draft", url: `https://trade.eartheditions.co/p/${r.id}` }),
-        r => `${r.price ? `$${r.price} / ${r.unit === "piece" ? "piece" : r.unit === "lot" ? "lot" : "kg"}` : "Price on request"} · ${r.live ? "live" : "hidden"}`);
+        r => `${r.price ? `$${r.price} / ${r.unit === "piece" ? "piece" : r.unit === "lot" ? "lot" : r.unit === "ct" ? "ct" : "kg"}` : "Price on request"} · ${r.live ? "live" : "hidden"}`);
     } else if (key === "store") {
       if (!storeList) {
         if (!linkErr) listStoreProducts().then(rows => setStoreList(rows.map(r => ({ ...r, image: (r.images || [])[0] || "" })))).catch(e => setLinkErr(e.message));
@@ -2897,7 +2897,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
               <div style={{ width: 40, height: 40, borderRadius: 6, overflow: "hidden", background: C.bg, flex: "none" }}>{r.image && <img src={r.image} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />}</div>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 650, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.title || r.id}</div>
-                <div style={{ fontSize: 11, color: C.inkFaint }}>{r.price ? `$${r.price} / ${r.unit === "piece" ? "piece" : r.unit === "lot" ? "lot" : "kg"}` : "Price on request"} · {r.live ? "live" : "hidden"}</div>
+                <div style={{ fontSize: 11, color: C.inkFaint }}>{r.price ? `$${r.price} / ${r.unit === "piece" ? "piece" : r.unit === "lot" ? "lot" : r.unit === "ct" ? "ct" : "kg"}` : "Price on request"} · {r.live ? "live" : "hidden"}</div>
               </div>
               <button type="button" onClick={() => {
                 setForm(f => ({ ...f, platforms: { ...(f.platforms || {}), trade: { product_id: r.id, status: r.live ? "active" : "draft", url: `https://trade.eartheditions.co/p/${r.id}`, linked_only: true, connected_at: new Date().toISOString() } } }));
@@ -3174,9 +3174,9 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
             <option value="">—</option>{SHAPES.map(x => <option key={x} value={x}>{x}</option>)}</select></div>
           <div><Label>Origin</Label><input value={form.origin || ""} onChange={e => set("origin", e.target.value)} placeholder="Country" style={FI()} /></div>
           <div><Label>Sold per</Label><select value={unit} onChange={e => setTa({ unit: e.target.value })} style={FI()}>
-            <option value="kg">Kilo</option><option value="piece">Piece</option><option value="lot">Lot</option></select></div>
+            <option value="kg">Kilo</option><option value="piece">Piece</option><option value="lot">Lot</option><option value="ct">Carat</option></select></div>
         </div>
-        {unit !== "piece" && <div style={{ marginTop: 12 }}>
+        {unit !== "piece" && unit !== "ct" && <div style={{ marginTop: 12 }}>
           <Label>Pieces per {unit === "lot" ? "lot" : "kilo"}</Label>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <input type="number" inputMode="numeric" value={ta.pieces ?? (d ? d.pieces : "")} onChange={e => setTa({ pieces: e.target.value })} placeholder="from" style={FI({ width: 110 })} />
@@ -3788,7 +3788,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
             {channelHeader(c)}
             <Section title="How it's sold" accent="#1F8F4E">
               <div style={{ display: "grid", gridTemplateColumns: phone ? "1fr 1fr" : "1fr 1fr 1fr", gap: 12 }}>
-                <div><Label>Priced per</Label><div style={factBox}>{t?.unit === "piece" ? "Piece" : t?.unit === "lot" ? "Lot" : t ? "Kilo" : "—"}</div></div>
+                <div><Label>Priced per</Label><div style={factBox}>{t?.unit === "piece" ? "Piece" : t?.unit === "lot" ? "Lot" : t?.unit === "ct" ? "Carat" : t ? "Kilo" : "—"}</div></div>
                 <div><Label>Price</Label><div style={factBox}>{t?.price ? `$${t.price}` : "On request"}</div></div>
                 <div><Label>Pieces per kilo</Label><div style={factBox}>{pcsRange(t) || "—"}</div></div>
               </div>
@@ -3796,10 +3796,10 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           </> : <>
             {channelHeader(c)}
             {checklist(c)}
-            {priceCard({ ...P("trade"), priceLabel: "Wholesale price", hint: t?.unit === "piece" ? "US dollars, per piece" : t?.unit === "lot" ? "US dollars, per lot" : "US dollars, per kilo unless sold per piece" })}
+            {priceCard({ ...P("trade"), priceLabel: "Wholesale price", hint: t?.unit === "piece" ? "US dollars, per piece" : t?.unit === "lot" ? "US dollars, per lot" : t?.unit === "ct" ? "US dollars, per carat" : "US dollars, per kilo unless sold per piece" })}
             <Section title="How it's sold" accent="#1F8F4E">
               <div style={{ display: "grid", gridTemplateColumns: phone ? "1fr 1fr" : "1fr 1fr 1fr", gap: 12 }}>
-                <div><Label>Priced per</Label><div style={factBox}>{t?.unit === "piece" ? "Piece" : t?.unit === "lot" ? "Lot" : t ? "Kilo" : "Asked when first posted"}</div></div>
+                <div><Label>Priced per</Label><div style={factBox}>{t?.unit === "piece" ? "Piece" : t?.unit === "lot" ? "Lot" : t?.unit === "ct" ? "Carat" : t ? "Kilo" : "Asked when first posted"}</div></div>
                 <div><Label>Pieces per kilo</Label><div style={factBox}>{pcsRange(t) || (defaultPieces(form) ? `${defaultPieces(form).pieces}–${defaultPieces(form).pieces_max} (usual)` : "—")}</div></div>
                 <div><Label>Origin</Label><input value={form.origin} onChange={e => set("origin", e.target.value)} placeholder={t?.origin || "Country"} style={FI()} /></div>
               </div>
@@ -3986,7 +3986,7 @@ function useStoreFacts() {
 }
 const pcsRange = t => t?.pieces ? (t.pieces_max ? `${t.pieces}–${t.pieces_max}` : `${t.pieces}`) : "";
 const tradeFactsLine = t => !t ? "" : [
-  t.unit === "piece" ? "sold per piece" : `per ${t.unit === "lot" ? "lot" : "kg"}${pcsRange(t) ? ` ≈ ${pcsRange(t)} pcs` : ""}`,
+  t.unit === "piece" ? "sold per piece" : t.unit === "ct" ? "sold per carat" : `per ${t.unit === "lot" ? "lot" : "kg"}${pcsRange(t) ? ` ≈ ${pcsRange(t)} pcs` : ""}`,
   t.origin && `from ${t.origin}`,
 ].filter(Boolean).join(" · ");
 
@@ -4034,11 +4034,12 @@ function TradeAskModal({ listing, initial, onDone }) {
   const n = v => { const k = parseInt(v, 10); return k >= 1 ? k : null; };
   const lo = n(f.pieces), hi = n(f.pieces_max);
   const price = +listing.price_trade || 0;
-  const each = f.unit !== "piece" && price && (lo || hi) ? `≈ $${(price / Math.max(lo || 0, hi || 0)).toFixed(2)}${lo && hi && lo !== hi ? `–$${(price / Math.min(lo, hi)).toFixed(2)}` : ""} per piece` : "";
+  const noPcs = f.unit === "piece" || f.unit === "ct";
+  const each = !noPcs && price && (lo || hi) ? `≈ $${(price / Math.max(lo || 0, hi || 0)).toFixed(2)}${lo && hi && lo !== hi ? `–$${(price / Math.min(lo, hi)).toFixed(2)}` : ""} per piece` : "";
   const submit = () => onDone({
     unit: f.unit, origin: f.origin.trim(),
-    pieces: f.unit === "piece" ? null : (lo && hi ? Math.min(lo, hi) : lo || hi),
-    pieces_max: f.unit === "piece" || !(lo && hi) || lo === hi ? null : Math.max(lo, hi),
+    pieces: noPcs ? null : (lo && hi ? Math.min(lo, hi) : lo || hi),
+    pieces_max: noPcs || !(lo && hi) || lo === hi ? null : Math.max(lo, hi),
   });
   const chip = on => ({ padding: "7px 14px", borderRadius: 20, fontSize: 13, cursor: "pointer", fontWeight: 600,
     border: `1px solid ${on ? C.gold : C.border}`, background: on ? C.amberBg : "#fff", color: on ? C.ink : C.inkMid });
@@ -4054,10 +4055,10 @@ function TradeAskModal({ listing, initial, onDone }) {
         <div>
           <span style={lab}>Priced per</span>
           <div style={{ display: "flex", gap: 8 }}>
-            {[["kg", "Kilo"], ["piece", "Piece"], ["lot", "Lot"]].map(([k, l]) => <button key={k} type="button" onClick={() => set("unit", k)} style={chip(f.unit === k)}>{l}</button>)}
+            {[["kg", "Kilo"], ["piece", "Piece"], ["lot", "Lot"], ["ct", "Carat"]].map(([k, l]) => <button key={k} type="button" onClick={() => set("unit", k)} style={chip(f.unit === k)}>{l}</button>)}
           </div>
         </div>
-        {f.unit !== "piece" && (
+        {!noPcs && (
           <div>
             <span style={lab}>Pieces per {per}</span>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -11694,8 +11695,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         // Answered already in the listing steps: no need to ask again.
         const given = listing.trade_ask?.unit ? {
           unit: listing.trade_ask.unit, origin: String(listing.origin || "").trim(),
-          pieces: listing.trade_ask.unit === "piece" ? null : (+listing.trade_ask.pieces || null),
-          pieces_max: listing.trade_ask.unit === "piece" ? null : (+listing.trade_ask.pieces_max && +listing.trade_ask.pieces_max !== +listing.trade_ask.pieces ? +listing.trade_ask.pieces_max : null),
+          pieces: ["piece", "ct"].includes(listing.trade_ask.unit) ? null : (+listing.trade_ask.pieces || null),
+          pieces_max: ["piece", "ct"].includes(listing.trade_ask.unit) ? null : (+listing.trade_ask.pieces_max && +listing.trade_ask.pieces_max !== +listing.trade_ask.pieces ? +listing.trade_ask.pieces_max : null),
         } : null;
         if (!t?.live && given) ask = given;
         else if (!t?.live) {

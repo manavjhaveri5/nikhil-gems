@@ -781,7 +781,7 @@ function ProductEditor({ p, onClose, onSave }) {
   const setV = (i, k, val) => setF(x => ({ ...x, variants: x.variants.map((v, j) => j === i ? { ...v, [k]: val } : v) }));
   const submit = async () => {
     setBusy(true);
-    const variants = f.variants.map(({ pcs, ...v }) => ({ ...v, price: +v.price || 0, stock: v.stock === "" || v.stock == null ? null : +v.stock, ...piecesFrom(f.unit === "piece" ? "" : pcs) }));
+    const variants = f.variants.map(({ pcs, ...v }) => ({ ...v, price: +v.price || 0, stock: v.stock === "" || v.stock == null ? null : +v.stock, ...piecesFrom(f.unit === "piece" || f.unit === "ct" ? "" : pcs) }));
     const prices = variants.map(v => v.price).filter(x => x > 0);
     const tracked = variants.filter(v => v.stock != null);
     try {
@@ -837,21 +837,21 @@ function ProductEditor({ p, onClose, onSave }) {
         <div style={{ display: "grid", gridTemplateColumns: mob() ? "1fr" : "1fr 1fr 110px", gap: 10 }}>
           <div><span style={lab}>Shape</span><input value={f.shape} onChange={set("shape")} style={FI()} /></div>
           <div><span style={lab}>Type</span><input value={f.product_type} onChange={set("product_type")} style={FI()} /></div>
-          <div><span style={lab}>Sold per</span><select value={f.unit} onChange={set("unit")} style={FI()}><option value="kg">kg</option><option value="piece">piece</option><option value="lot">lot</option></select></div>
+          <div><span style={lab}>Sold per</span><select value={f.unit} onChange={set("unit")} style={FI()}><option value="kg">kg</option><option value="piece">piece</option><option value="lot">lot</option><option value="ct">carat</option></select></div>
         </div>
         <div style={{ display: "grid", gridTemplateColumns: mob() ? "1fr" : "1fr 200px", gap: 10 }}>
           <div><span style={lab}>Collections (comma separated)</span><input value={f.collections} onChange={set("collections")} style={FI()} /></div>
           <div><span style={lab}>Origin (country)</span><div style={{ display: "flex", gap: 6 }}><input value={f.origin} onChange={set("origin")} placeholder={detecting ? "Detecting…" : "e.g. India"} style={FI({ flex: 1 })} /><button type="button" onClick={detect} disabled={detecting} title="Suggest with AI" style={{ border: `1px solid ${C.border}`, background: "#fff", borderRadius: 8, padding: "0 10px", cursor: "pointer", fontSize: 13 }}>{detecting ? "…" : "✨"}</button></div></div>
         </div>
         <div>
-          <span style={lab}>Trade price per {f.unit === "piece" ? "piece" : f.unit === "lot" ? "lot" : "kilo"}{f.variants.length > 1 ? ", each option" : ""} (USD · blank = on request) · stock · pieces per {f.unit === "lot" ? "lot" : "kilo"}</span>
+          <span style={lab}>Trade price per {f.unit === "piece" ? "piece" : f.unit === "lot" ? "lot" : f.unit === "ct" ? "carat" : "kilo"}{f.variants.length > 1 ? ", each option" : ""} (USD · blank = on request) · stock · pieces per {f.unit === "lot" ? "lot" : "kilo"}</span>
           {f.variants.map((v, i) => (
             <div key={v.id} style={{ display: "grid", gridTemplateColumns: f.variants.length > 1 ? "1fr 100px 80px 80px auto" : "120px 80px 80px auto", gap: 8, marginBottom: 6, alignItems: "center" }}>
               {f.variants.length > 1 && <div style={{ fontSize: 12.5, color: C.inkMid }}>{optLabel(v.title)}</div>}
               <input value={v.price} onChange={e => setV(i, "price", e.target.value.replace(/[^\d.]/g, ""))} inputMode="decimal" placeholder="$" style={FI()} />
               <input value={v.stock ?? ""} onChange={e => setV(i, "stock", e.target.value.replace(/[^\d]/g, ""))} inputMode="numeric" placeholder="stock" title="Stock — blank = not tracked" style={FI()} />
-              <input value={v.pcs} onChange={e => setV(i, "pcs", e.target.value.replace(/[^\d–-]/g, ""))} disabled={f.unit === "piece"} placeholder="pcs e.g. 5-7" title="How many pieces one kilo / lot holds, e.g. 5-7 — buyers then see the price per piece" style={FI({ opacity: f.unit === "piece" ? .4 : 1 })} />
-              <span style={{ fontSize: 11.5, color: C.inkFaint, whiteSpace: "nowrap" }}>{f.unit !== "piece" && perPcText(v.price, piecesFrom(v.pcs))}</span>
+              <input value={v.pcs} onChange={e => setV(i, "pcs", e.target.value.replace(/[^\d–-]/g, ""))} disabled={f.unit === "piece" || f.unit === "ct"} placeholder="pcs e.g. 5-7" title="How many pieces one kilo / lot holds, e.g. 5-7 — buyers then see the price per piece" style={FI({ opacity: f.unit === "piece" || f.unit === "ct" ? .4 : 1 })} />
+              <span style={{ fontSize: 11.5, color: C.inkFaint, whiteSpace: "nowrap" }}>{f.unit !== "piece" && f.unit !== "ct" && perPcText(v.price, piecesFrom(v.pcs))}</span>
             </div>
           ))}
         </div>
@@ -1061,7 +1061,7 @@ export async function publishListingToTrade(listing, { syncOnly = false, ask = n
   if (syncOnly && !existing && listing.platforms?.trade?.product_id) return { product_id: id, status: "deleted" };
   const unit = ask?.unit || existing?.unit || "kg";   // trade prices are per kilo unless marked per piece
   const v0 = { ...(existing?.variants?.[0] || {}),
-    ...(ask ? unit === "piece" ? { pieces: null, pieces_max: null } : { pieces: ask.pieces || null, pieces_max: ask.pieces_max || null } : {}) };
+    ...(ask ? unit === "piece" || unit === "ct" ? { pieces: null, pieces_max: null } : { pieces: ask.pieces || null, pieces_max: ask.pieces_max || null } : {}) };
   /* A piece that came onto the trade site from Shopify has its trade price set
      there; a listing without one mustn't sync it back to "on request". */
   const price = +listing.price_trade || (existing ? +existing.price || +v0.price || 0 : 0);
