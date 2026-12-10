@@ -57,6 +57,23 @@ export default async function handler(req, res) {
       return res.json({ ok: true, messageId: r.messageId, threadId: r.threadId });
     } catch (e) { return res.status(502).json({ error: e.message }); }
   }
+  // Read-only: is each subscribed ERP list contact on Omnisend, and subscribed there? (Raj key)
+  if (req.body?.action === "omni_audit" && await cronKeyOk(req, "raj")) {
+    const om = new Map(); let after = "", pages = 0;
+    do {
+      const r = await omniList("/contacts", { limit: 250, ...(after ? { after } : {}) });
+      if (!r.ok) return res.status(502).json({ error: r.error });
+      for (const c of rowsOf(r.data, "contacts")) {
+        const id = (c.identifiers || []).find(i => i.type === "email");
+        const e = String(c.email || id?.id || "").toLowerCase();
+        if (e) om.set(e, { status: c.status || id?.channels?.email?.status || "", tags: c.tags || [] });
+      }
+      after = r.data?.paging?.hasMore ? r.data?.paging?.cursors?.after : ""; pages++;
+    } while (after && pages < 400);
+    const st = {}; for (const v of om.values()) st[v.status] = (st[v.status] || 0) + 1;
+    const emails = (req.body.emails || []).map(e => String(e).toLowerCase());
+    return res.json({ total: om.size, byStatus: st, check: Object.fromEntries(emails.map(e => [e, om.get(e) || null])) });
+  }
   if (req.body?.action === "lead_tick" && await cronKeyOk(req, "raj")) {
     try { return res.json(req.body.status ? await leadStatus() : await leadTick({ budgetMs: 240_000, force: !!req.body.force })); } catch (e) { return res.status(502).json({ error: e.message }); }
   }
