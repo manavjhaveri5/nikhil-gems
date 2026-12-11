@@ -294,8 +294,15 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
         setBusy(false);
         return;
       }
-      await patch(b.id, { status: "approved", approved_at: new Date().toISOString() });
-      const link = await invite(b);
+      // The server opens the account, makes the link and sends the welcome email, and says
+      // whether each step really happened (a browser update could silently save nothing).
+      const ar = await fetch("/api/mail", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "trade_approve", id: b.id, site_url: siteUrl }) });
+      const ad = await ar.json().catch(() => ({}));
+      if (!ar.ok || ad.error) throw new Error(ad.error || `Approve failed (${ar.status})`);
+      const link = ad.link;
+      setRows(r => r.map(x => x.id === b.id ? { ...x, status: "approved", approved_at: ad.buyer?.approved_at } : x));
+      setLinks(l => ({ ...l, [b.id]: link }));
       setJustApproved(x => ({ ...x, [b.id]: true }));
       const omni = async payload => {
         const r = await fetch("/api/omnisend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -313,15 +320,8 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
       // The approval email: sent by the ERP itself through Resend (from
       // eartheditions.co, so it reaches the inbox); until that's set up, the
       // Omnisend automation on wholesale_approved sends it.
-      const mailed = await fetch("/api/mail", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ template: "trade_approved", to: b.email, name: b.name, setup_url: link, site_url: siteUrl }) })
-        .then(async r => ({ ok: r.ok, status: r.status, d: await r.json().catch(() => ({})) })).catch(e => ({ ok: false, d: { error: e.message } }));
-      if (mailed.ok) notes.push("approval email sent");
-      else if (mailed.status === 503) {
-        await omni({ action: "trigger_event", eventName: "wholesale_approved", email: b.email,
-          properties: { setup_url: link, first_name: first, company: b.company || "", site_url: siteUrl } })
-          .then(() => notes.push("approval event sent to Omnisend")).catch(e => notes.push(`⚠ email: ${e.message}`));
-      } else notes.push(`⚠ email: ${mailed.d?.error || mailed.status} — send the set-up link on WhatsApp`);
+      // The welcome email already went from the server; if it failed, the 15-minute sweep retries it.
+      notes.push(ad.emailed ? "approval email sent" : `⚠ email didn't go (${ad.emailError}) — it retries automatically, or send the link on WhatsApp`);
       showToast(`✓ ${b.company || b.name} approved — ${notes.join(", ")}`);
     } catch (e) { showToast("⚠ " + e.message); }
     setBusy(false);

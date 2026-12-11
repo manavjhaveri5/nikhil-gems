@@ -3,6 +3,7 @@ import { runInboxScan, SCAN_KEY } from "../lib/inbox-scan.js";
 import { outreachSend, outreachCheck, outreachCounts, outreachScan, outreachTick, autoStatus, setAutoSettings, outreachJoinList, outreachDigest } from "../lib/outreach.js";
 import { leadTick, leadStatus } from "../lib/leadFinder.js";
 import { tradeApproved, checkoutFollowup, orderShipped } from "../lib/mailTemplates.js";
+import { approveBuyer, inviteSweep } from "../lib/tradeInvite.js";
 import * as list from "../lib/mailList.js";
 import { sirTelegram } from "../lib/girton.js";
 import * as weekly from "../lib/weekly.js";
@@ -92,6 +93,8 @@ export default async function handler(req, res) {
     try { out.reviews = await reviewTick({ send: sendTx }); } catch (e) { console.error("review tick", e.message); out.reviews = { error: e.message }; }
     // The daily outreach note to Sir on Telegram (09:00 IST, once a day).
     try { const d = await outreachDigest(); if (!d.skipped) out.digest = { sent: !!d.sent, error: d.error }; } catch (e) { console.error("outreach digest", e.message); out.digest = { error: e.message }; }
+    // Approved trade buyers whose welcome email never went out get it now (lib/tradeInvite.js).
+    try { out.invites = await inviteSweep({ sendTx }); } catch (e) { console.error("invite sweep", e.message); out.invites = { error: e.message }; }
     // New shops for the autopilot, found on the server from Etsy (lib/leadFinder.js), with whatever time is left.
     const leftMs = 280_000 - (Date.now() - t0);
     if (leftMs > 90_000) { try { out.leads = await leadTick({ budgetMs: leftMs - 15_000 }); } catch (e) { console.error("lead tick", e.message); out.leads = { error: e.message }; } }
@@ -100,6 +103,11 @@ export default async function handler(req, res) {
   const user = await requireUser(req, res);
   if (!user) return;
   req.user = user;
+  // Approve on the Trade page: status, set-up link and welcome email in one server step.
+  if (req.body?.action === "trade_approve") {
+    try { return res.json(await approveBuyer({ id: req.body.id, siteUrl: req.body.site_url, sendTx, by: user.email || "" })); }
+    catch (e) { return res.status(500).json({ error: e.message }); }
+  }
   // Staff can send a store email too (a missed order confirmation), with the same buyer-only check.
   if (req.body?.action === "store_mail") return storeMail(req, res);
   if (String(req.body?.action || "").startsWith("gmail_")) return gmail(req, res);
