@@ -1014,14 +1014,16 @@ function PlanNote({ plan, price }) {
 /* The reshoot and the size, done on the card: new photos and the video go
    straight onto the Etsy listing, the measured size into its dimension fields
    (and the description, when that gives none). Each is noted on the remark. */
-function TaskTools({ plan, who, showToast, onUpload, onDims, onPatch }) {
+function TaskTools({ plan, repeat, who, showToast, onUpload, onDims, onPatch }) {
   const phone = mob();
   const [photos, setPhotos] = useState([]);
   const [video, setVideo] = useState(null);
   const [replace, setReplace] = useState(false);
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
-  const [dm, setDm] = useState({ length: "", width: "", height: "", unit: "mm" });
+  const [dm, setDm] = useState({ length: "", width: "", height: "", lengthTo: "", widthTo: "", heightTo: "", unit: "mm" });
+  // An exact piece has one size; a repeatable (more than one in stock) a range.
+  const [range, setRange] = useState(!!repeat);
   const wantPhotos = plan.reshoot && plan.shootPhoto !== false, wantVideo = plan.reshoot && plan.shootVideo !== false;
   const box = { background: C.card, borderRadius: 10, padding: "10px 12px", marginTop: 8, fontSize: 13 };
   const go = { padding: "8px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: busy ? "wait" : "pointer" };
@@ -1041,7 +1043,7 @@ function TaskTools({ plan, who, showToast, onUpload, onDims, onPatch }) {
   const saveDims = async () => {
     setErr(""); setBusy("Saving the size…");
     try {
-      const d = await onDims(dm);
+      const d = await onDims({ ...dm, range });
       await onPatch({ dimsSet: d.text, dimsBy: who, dimsAt: new Date().toISOString() });
       showToast?.(`✓ Size on Etsy: ${d.text}${d.description ? " (added to the description too)" : ""}`);
     } catch (e) { setErr(e.message); }
@@ -1065,10 +1067,16 @@ function TaskTools({ plan, who, showToast, onUpload, onDims, onPatch }) {
       </div>}
       {plan.dims && <div style={box}>
         <div style={{ fontWeight: 800, marginBottom: 6 }}>📐 Size{plan.dimsSet && <span style={{ fontWeight: 600, color: C.green || C.blue }}> · ✓ {plan.dimsSet} on Etsy</span>}</div>
+        <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+          {[[false, "Exact piece"], [true, "Repeatable · from–to"]].map(([v, t]) => <button key={t} type="button" onClick={() => setRange(v)}
+            style={{ padding: "5px 10px", borderRadius: 99, fontSize: 12, fontWeight: 700, cursor: "pointer", border: `1px solid ${range === v ? C.ink : C.border}`, background: range === v ? C.ink : C.surface, color: range === v ? "#FAF0DC" : C.ink }}>{t}</button>)}
+        </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-          <input style={inp} inputMode="decimal" placeholder="Length" value={dm.length} onChange={e => setDm(x => ({ ...x, length: e.target.value }))} />×
-          <input style={inp} inputMode="decimal" placeholder="Width" value={dm.width} onChange={e => setDm(x => ({ ...x, width: e.target.value }))} />×
-          <input style={inp} inputMode="decimal" placeholder="Height" value={dm.height} onChange={e => setDm(x => ({ ...x, height: e.target.value }))} />
+          {["length", "width", "height"].map((k, n) => <span key={k} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            {n > 0 && <span style={{ color: C.inkFaint }}>×</span>}
+            <input style={inp} inputMode="decimal" placeholder={k[0].toUpperCase() + k.slice(1) + (range ? " from" : "")} value={dm[k]} onChange={e => setDm(x => ({ ...x, [k]: e.target.value }))} />
+            {range && <>–<input style={inp} inputMode="decimal" placeholder="to" value={dm[k + "To"]} onChange={e => setDm(x => ({ ...x, [k + "To"]: e.target.value }))} /></>}
+          </span>)}
           <select value={dm.unit} onChange={e => setDm(x => ({ ...x, unit: e.target.value }))} style={{ ...inp, width: "auto" }}>
             <option value="mm">mm</option><option value="cm">cm</option><option value="in">in</option></select>
           <button type="button" disabled={!!busy || !(+dm.length > 0 && +dm.width > 0)} onClick={saveDims} style={{ ...go, opacity: +dm.length > 0 && +dm.width > 0 ? 1 : 0.4 }}>{busy === "Saving the size…" ? busy : "Save size"}</button>
@@ -1109,7 +1117,7 @@ function TaskCard({ j, opening, onRenew, onEdit, onTaskDone, who, showToast, onU
             {todo ? <div style={{ fontWeight: 700, color: C.red }}>✕ Don't renew</div> : steps.map(t => <div key={t}>{t}</div>)}
             {plan.note && <div style={{ marginTop: 4, padding: "6px 10px", background: C.blueBg, borderRadius: 8 }}>💬 “{plan.note}” <span style={{ color: C.inkFaint, fontSize: 12 }}>— {byName(plan.by)}</span></div>}
           </div>
-          {!todo && (plan.reshoot || plan.dims) && <TaskTools plan={plan} who={who} showToast={showToast} onUpload={onUpload} onDims={onDims} onPatch={onPatch} />}
+          {!todo && (plan.reshoot || plan.dims) && <TaskTools plan={plan} repeat={+row.qty > 1} who={who} showToast={showToast} onUpload={onUpload} onDims={onDims} onPatch={onPatch} />}
         </div>
       </div>
       <div style={{ display: "flex", gap: 8, flexDirection: phone ? "row" : "column", flex: "none", width: phone ? "100%" : 150 }}>

@@ -1251,9 +1251,11 @@ async function etsyHandler(req, res) {
       return res.json({ ok: true });
     }
 
-    /* set_dimensions: a piece's measured size, from a renew task. Goes in
-       Etsy's dimension fields, and as a "Dimensions:" line at the end of the
-       description when the description doesn't give a size already. */
+    /* set_dimensions: a piece's measured size, from a renew task. An exact
+       piece's size goes in Etsy's dimension fields, and as a "Dimensions:"
+       line at the end of the description when that gives no size. A
+       repeatable (range: true) gets a from–to range in the description only:
+       Etsy's fields hold one number, and no one piece is that size. */
     if (action === "set_dimensions") {
       if (req.method !== "POST") return res.status(405).json({ error: "POST required" });
       if (!token) return res.status(401).json({ error: "OAuth token required" });
@@ -1261,15 +1263,18 @@ async function etsyHandler(req, res) {
       const id = String(b.listing_id || "").replace(/\D/g, "");
       const unit = ["mm", "cm", "in"].includes(b.unit) ? b.unit : "mm";
       const num = v => { const n = Math.round((parseFloat(v) || 0) * 100) / 100; return n > 0 ? n : 0; };
+      const range = !!b.range;
+      const side = k => { const a = num(b[k]), z = range ? num(b[k + "To"]) : 0; return !a ? "" : z && z !== a ? `${Math.min(a, z)}–${Math.max(a, z)}` : String(a); };
       const L = num(b.length), W = num(b.width), H = num(b.height);
       if (!id || !L || !W) return res.status(400).json({ error: "listing_id, length and width required" });
       const g = await fetch(`https://openapi.etsy.com/v3/application/listings/${id}`, { headers: authHeaders });
       const cur = await g.json().catch(() => ({}));
       if (!g.ok) return res.status(g.status).json({ error: etsyMessage(cur) || "Couldn't read the listing" });
-      const text = [L, W, H].filter(Boolean).join(" x ") + " " + unit;
+      const text = ["length", "width", "height"].map(side).filter(Boolean).join(" x ") + " " + unit + (range ? " (each piece varies)" : "");
       const desc = String(cur.description || "");
       const hasDims = /\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?|dimensions?\s*[:\-]?\s*\d|\d+(?:\.\d+)?\s*(?:-\s*\d+(?:\.\d+)?\s*)?(?:mm|cm|inch(?:es)?|in\b|")/i.test(desc);
-      const payload = { item_length: L, item_width: W, item_dimensions_unit: unit, ...(H ? { item_height: H } : {}) };
+      if (range && hasDims) return res.status(409).json({ error: "The description already gives a size: change it in the listing instead" });
+      const payload = range ? {} : { item_length: L, item_width: W, item_dimensions_unit: unit, ...(H ? { item_height: H } : {}) };
       if (!hasDims) payload.description = `${desc.trimEnd()}\n\nDimensions: ${text}`;
       const r = await fetch(`https://openapi.etsy.com/v3/application/shops/${sid}/listings/${id}`, {
         method: "PATCH", headers: { ...authHeaders, "Content-Type": "application/json" }, body: JSON.stringify(payload),
