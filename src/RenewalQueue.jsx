@@ -13,6 +13,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { C, FI, mob } from "./lmTheme.js";
 import { loadK, loadKFresh, upsertItemK, deleteItemK } from "./utils.js";
+import { uploadToStorage } from "./storageUtils.js";
 
 export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title, note? }]
 /* Manav's plan for a piece, made in Review one by one: worth renewing or not, a
@@ -459,6 +460,49 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     photoCache.current.set(row.id, left);
     return left;
   };
+  const etsyPost = async (url, body) => {
+    const tok = getToken ? await getToken() : null;
+    const r = await fetch(url, { method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(tok ? { "X-Etsy-Token": tok } : {}) }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.error) throw new Error(d.error || `Etsy didn't answer (${r.status})`);
+    return d;
+  };
+  /* A reshoot straight onto the Etsy listing: the new photos go first, in the
+     order picked; "replace" takes the old ones off once the new are up (or
+     before, as many as Etsy's ten-photo limit needs). A new video replaces
+     the old one, since Etsy holds one. */
+  const uploadMedia = async (row, { photos = [], video = null, replace = false }, step) => {
+    const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
+    let old = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0)).map(im => im.listing_image_id);
+    const over = old.length + photos.length - 10;
+    if (photos.length > 10) throw new Error("Etsy takes 10 photos at most");
+    if (over > 0 && !replace) throw new Error(`Etsy holds 10 photos and this listing has ${old.length}: tick "take the old photos off" or pick fewer`);
+    const del = id => etsyPost(`/api/etsy?action=delete_listing_image`, { listing_id: row.id, listing_image_id: id });
+    if (over > 0) { for (const id of old.slice(-over)) { step(`Making room…`); await del(id); } old = old.slice(0, -over); }
+    for (let i = 0; i < photos.length; i++) {
+      step(`Photo ${i + 1} of ${photos.length}…`);
+      const url = await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}-${i}.${(photos[i].name.split(".").pop() || "jpg").toLowerCase()}`, photos[i]);
+      await etsyPost(`/api/etsy?action=upload_listing_image&listing_id=${row.id}`, { image_url: url, rank: i + 1 });
+    }
+    if (replace && photos.length) for (const id of old) { step("Taking the old photos off…"); await del(id); }
+    if (video) {
+      const url = await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}.${(video.name.split(".").pop() || "mp4").toLowerCase()}`, video,
+        { onProgress: p => step(`Video ${Math.round(p * 100)}%…`) });
+      const was = (d.listing?.videos || []).find(x => x.video_id && x.video_state !== "deleted");
+      if (was) { step("Taking the old video off…"); await etsyPost(`/api/etsy?action=delete_listing_video`, { listing_id: row.id, video_id: was.video_id }); }
+      step("Sending the video to Etsy…");
+      await etsyPost(`/api/etsy?action=upload_listing_video&listing_id=${row.id}`, { video_url: url, name: String(row.title || "video").slice(0, 60) });
+    }
+    photoCache.current.delete(row.id);
+  };
+  const setDims = (row, dims) => etsyPost(`/api/etsy?action=set_dimensions`, { listing_id: row.id, ...dims });
+  // What Madiha has done on a remark (new photos, video, dimensions), kept on it.
+  const patchPlan = async (plan, patch) => {
+    const item = { ...plan, ...patch };
+    setPlans(list => list.map(x => String(x.id) === String(plan.id) ? item : x));
+    try { await upsertItemK(PLANS_KEY, item); } catch (e) { showToast?.(`⚠ Couldn't save: ${e.message}`); }
+  };
   /* Saved straight away, one piece at a time. A "not worth it" files the skip
      too; changing it back to "worth it" takes that skip away again. */
   const savePlan = async (row, p) => {
@@ -746,7 +790,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           </div>
           {!visible.length && <div style={{ padding: 36, textAlign: "center", color: C.inkMid, fontSize: 14 }}>Nothing left to do. 🎉</div>}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {visible.slice(0, shown).map(j => <TaskCard key={j.row.id} j={j} opening={opening === j.row.id} onRenew={() => renew(j)} onEdit={() => renew(j, "edit")} onTaskDone={() => taskDone(j.plan)} />)}
+            {visible.slice(0, shown).map(j => <TaskCard key={j.row.id} j={j} opening={opening === j.row.id} onRenew={() => renew(j)} onEdit={() => renew(j, "edit")} onTaskDone={() => taskDone(j.plan)} who={who} showToast={showToast}
+              onUpload={(o, step) => uploadMedia(j.row, o, step)} onDims={d => setDims(j.row, d)} onPatch={p => patchPlan(j.plan, p)} />)}
           </div>
           {visible.length > shown && <button type="button" onClick={() => setShown(n => n + PAGE)}
             style={{ display: "block", margin: "14px auto 0", border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 9, padding: "10px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
@@ -966,7 +1011,75 @@ function PlanNote({ plan, price }) {
 
 /* One of Manav's remarks as Madiha's to-do: the piece, where it is, what to
    do to it, his note, and one button to start. Nothing else. */
-function TaskCard({ j, opening, onRenew, onEdit, onTaskDone }) {
+/* The reshoot and the size, done on the card: new photos and the video go
+   straight onto the Etsy listing, the measured size into its dimension fields
+   (and the description, when that gives none). Each is noted on the remark. */
+function TaskTools({ plan, who, showToast, onUpload, onDims, onPatch }) {
+  const phone = mob();
+  const [photos, setPhotos] = useState([]);
+  const [video, setVideo] = useState(null);
+  const [replace, setReplace] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  const [dm, setDm] = useState({ length: "", width: "", height: "", unit: "mm" });
+  const wantPhotos = plan.reshoot && plan.shootPhoto !== false, wantVideo = plan.reshoot && plan.shootVideo !== false;
+  const box = { background: C.card, borderRadius: 10, padding: "10px 12px", marginTop: 8, fontSize: 13 };
+  const go = { padding: "8px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: busy ? "wait" : "pointer" };
+  const pick = { display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 12px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, fontWeight: 700, fontSize: 13, cursor: "pointer" };
+  const inp = { width: phone ? 58 : 70, padding: "8px 8px", borderRadius: 8, border: `1px solid ${C.border}`, fontSize: 14, background: C.surface, color: C.ink };
+  const send = async () => {
+    setErr(""); setBusy("Starting…");
+    try {
+      await onUpload({ photos, video, replace }, setBusy);
+      const at = new Date().toISOString();
+      await onPatch({ ...(photos.length ? { newPhotos: (plan.newPhotos || 0) + photos.length, photosAt: at } : {}), ...(video ? { newVideo: true, videoAt: at } : {}), shotBy: who });
+      showToast?.(`✓ On Etsy: ${[photos.length && `${photos.length} photo${photos.length > 1 ? "s" : ""}`, video && "the video"].filter(Boolean).join(" and ")}`);
+      setPhotos([]); setVideo(null);
+    } catch (e) { setErr(e.message); }
+    setBusy("");
+  };
+  const saveDims = async () => {
+    setErr(""); setBusy("Saving the size…");
+    try {
+      const d = await onDims(dm);
+      await onPatch({ dimsSet: d.text, dimsBy: who, dimsAt: new Date().toISOString() });
+      showToast?.(`✓ Size on Etsy: ${d.text}${d.description ? " (added to the description too)" : ""}`);
+    } catch (e) { setErr(e.message); }
+    setBusy("");
+  };
+  return (
+    <div onClick={e => e.stopPropagation()}>
+      {(wantPhotos || wantVideo) && <div style={box}>
+        <div style={{ fontWeight: 800, marginBottom: 6 }}>☀️ New {shootWhat(plan)}
+          {(plan.newPhotos || plan.newVideo) && <span style={{ fontWeight: 600, color: C.green || C.blue }}> · ✓ {[plan.newPhotos && `${plan.newPhotos} photo${plan.newPhotos > 1 ? "s" : ""}`, plan.newVideo && "video"].filter(Boolean).join(" + ")} up</span>}</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {wantPhotos && <label style={pick}>📷 {photos.length ? `${photos.length} photo${photos.length > 1 ? "s" : ""}` : "Add photos"}
+            <input type="file" accept="image/*" multiple hidden onChange={e => setPhotos([...e.target.files].slice(0, 10))} /></label>}
+          {wantVideo && <label style={pick}>🎬 {video ? "Video picked" : "Add video"}
+            <input type="file" accept="video/mp4,video/quicktime,video/*" hidden onChange={e => setVideo(e.target.files[0] || null)} /></label>}
+          {photos.length > 0 && <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, cursor: "pointer" }}>
+            <input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} /> Take the old photos off</label>}
+          {(photos.length > 0 || video) && <button type="button" disabled={!!busy} onClick={send} style={go}>{busy || "Put on Etsy"}</button>}
+        </div>
+        {photos.length > 0 && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 5 }}>The new photos go first, in the order picked.{video ? " The video replaces the old one." : ""}</div>}
+      </div>}
+      {plan.dims && <div style={box}>
+        <div style={{ fontWeight: 800, marginBottom: 6 }}>📐 Size{plan.dimsSet && <span style={{ fontWeight: 600, color: C.green || C.blue }}> · ✓ {plan.dimsSet} on Etsy</span>}</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <input style={inp} inputMode="decimal" placeholder="Length" value={dm.length} onChange={e => setDm(x => ({ ...x, length: e.target.value }))} />×
+          <input style={inp} inputMode="decimal" placeholder="Width" value={dm.width} onChange={e => setDm(x => ({ ...x, width: e.target.value }))} />×
+          <input style={inp} inputMode="decimal" placeholder="Height" value={dm.height} onChange={e => setDm(x => ({ ...x, height: e.target.value }))} />
+          <select value={dm.unit} onChange={e => setDm(x => ({ ...x, unit: e.target.value }))} style={{ ...inp, width: "auto" }}>
+            <option value="mm">mm</option><option value="cm">cm</option><option value="in">in</option></select>
+          <button type="button" disabled={!!busy || !(+dm.length > 0 && +dm.width > 0)} onClick={saveDims} style={{ ...go, opacity: +dm.length > 0 && +dm.width > 0 ? 1 : 0.4 }}>{busy === "Saving the size…" ? busy : "Save size"}</button>
+        </div>
+      </div>}
+      {err && <div style={{ marginTop: 6, color: C.red, fontSize: 12.5 }}>⚠ {err}</div>}
+    </div>
+  );
+}
+
+function TaskCard({ j, opening, onRenew, onEdit, onTaskDone, who, showToast, onUpload, onDims, onPatch }) {
   const { row, card, plan } = j;
   const phone = mob();
   const todo = task(plan);
@@ -996,6 +1109,7 @@ function TaskCard({ j, opening, onRenew, onEdit, onTaskDone }) {
             {todo ? <div style={{ fontWeight: 700, color: C.red }}>✕ Don't renew</div> : steps.map(t => <div key={t}>{t}</div>)}
             {plan.note && <div style={{ marginTop: 4, padding: "6px 10px", background: C.blueBg, borderRadius: 8 }}>💬 “{plan.note}” <span style={{ color: C.inkFaint, fontSize: 12 }}>— {byName(plan.by)}</span></div>}
           </div>
+          {!todo && (plan.reshoot || plan.dims) && <TaskTools plan={plan} who={who} showToast={showToast} onUpload={onUpload} onDims={onDims} onPatch={onPatch} />}
         </div>
       </div>
       <div style={{ display: "flex", gap: 8, flexDirection: phone ? "row" : "column", flex: "none", width: phone ? "100%" : 150 }}>

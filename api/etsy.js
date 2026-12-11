@@ -1236,6 +1236,49 @@ async function etsyHandler(req, res) {
       return res.json({ ok: true });
     }
 
+    /* delete_listing_video: Etsy holds one video a listing, so a reshot one
+       takes the old one off first (renew tasks). */
+    if (action === "delete_listing_video") {
+      if (req.method !== "POST") return res.status(405).json({ error: "POST required" });
+      if (!token) return res.status(401).json({ error: "OAuth token required" });
+      const { listing_id, video_id } = { ...req.query, ...(req.body || {}) };
+      if (!listing_id || !video_id) return res.status(400).json({ error: "listing_id and video_id required" });
+      const r = await fetch(
+        `https://openapi.etsy.com/v3/application/shops/${sid}/listings/${listing_id}/videos/${video_id}`,
+        { method: "DELETE", headers: authHeaders }
+      );
+      if (!r.ok) { const d = await r.json().catch(() => ({})); return res.status(r.status).json({ error: d.error || "Video delete failed" }); }
+      return res.json({ ok: true });
+    }
+
+    /* set_dimensions: a piece's measured size, from a renew task. Goes in
+       Etsy's dimension fields, and as a "Dimensions:" line at the end of the
+       description when the description doesn't give a size already. */
+    if (action === "set_dimensions") {
+      if (req.method !== "POST") return res.status(405).json({ error: "POST required" });
+      if (!token) return res.status(401).json({ error: "OAuth token required" });
+      const b = req.body || {};
+      const id = String(b.listing_id || "").replace(/\D/g, "");
+      const unit = ["mm", "cm", "in"].includes(b.unit) ? b.unit : "mm";
+      const num = v => { const n = Math.round((parseFloat(v) || 0) * 100) / 100; return n > 0 ? n : 0; };
+      const L = num(b.length), W = num(b.width), H = num(b.height);
+      if (!id || !L || !W) return res.status(400).json({ error: "listing_id, length and width required" });
+      const g = await fetch(`https://openapi.etsy.com/v3/application/listings/${id}`, { headers: authHeaders });
+      const cur = await g.json().catch(() => ({}));
+      if (!g.ok) return res.status(g.status).json({ error: etsyMessage(cur) || "Couldn't read the listing" });
+      const text = [L, W, H].filter(Boolean).join(" x ") + " " + unit;
+      const desc = String(cur.description || "");
+      const hasDims = /\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?|dimensions?\s*[:\-]?\s*\d|\d+(?:\.\d+)?\s*(?:-\s*\d+(?:\.\d+)?\s*)?(?:mm|cm|inch(?:es)?|in\b|")/i.test(desc);
+      const payload = { item_length: L, item_width: W, item_dimensions_unit: unit, ...(H ? { item_height: H } : {}) };
+      if (!hasDims) payload.description = `${desc.trimEnd()}\n\nDimensions: ${text}`;
+      const r = await fetch(`https://openapi.etsy.com/v3/application/shops/${sid}/listings/${id}`, {
+        method: "PATCH", headers: { ...authHeaders, "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      const { data } = await readJsonish(r);
+      if (!r.ok) return res.status(r.status).json({ error: `Etsy didn't take the dimensions: ${etsyMessage(data)}` });
+      return res.json({ ok: true, text, description: !hasDims });
+    }
+
     // ── update_listing: PATCH listing metadata (title, description, tags, state) ─
     if (action === "update_listing") {
       if (req.method !== "POST") return res.status(405).json({ error: "POST required" });
@@ -1451,7 +1494,7 @@ async function etsyHandler(req, res) {
       return res.status(r.ok ? 200 : r.status).json(r.ok ? data : { error: `Inventory update failed: ${etsyMessage(data)}`, details: data });
     }
 
-    return res.status(400).json({ error: "Unknown action. Use: ping, shop, orders, pulse, listing_pulse, published, listing_brief, renewal_queue, renewal_stats, renewal_ledger, renewal_listing, link_check, receipt, complete_order, add_tracking, listings, listings_all, listing_images, listing, upload_listing_image, upload_listing_video, delete_listing_image, update_listing, update_inventory, get_inventory, set_inventory" });
+    return res.status(400).json({ error: "Unknown action. Use: ping, shop, orders, pulse, listing_pulse, published, listing_brief, renewal_queue, renewal_stats, renewal_ledger, renewal_listing, link_check, receipt, complete_order, add_tracking, listings, listings_all, listing_images, listing, upload_listing_image, upload_listing_video, delete_listing_image, delete_listing_video, set_dimensions, update_listing, update_inventory, get_inventory, set_inventory" });
   } catch (e) {
     return res.status(500).json({ error: e.message });
   }
