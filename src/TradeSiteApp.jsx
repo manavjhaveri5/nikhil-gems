@@ -272,7 +272,12 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
   // read back — make a new one instead.
   const invite = async b => {
     const token = randomToken();
-    await patch(b.id, { invite_hash: await sha256(token), invite_expires: new Date(Date.now() + 14 * 864e5).toISOString() });
+    // Earlier unexpired links keep working (prefs.invite_prev), so a buyer who opens an older email isn't told it expired.
+    const { data: cur } = await supabase.from("trade_buyers").select("invite_hash,invite_expires,prefs").eq("id", b.id).maybeSingle();
+    const prefs = { ...(cur?.prefs || {}) };
+    if (cur?.invite_hash && cur.invite_expires && Date.parse(cur.invite_expires) > Date.now())
+      prefs.invite_prev = [cur.invite_hash, ...(prefs.invite_prev || [])].filter((h, i, a) => a.indexOf(h) === i).slice(0, 5);
+    await patch(b.id, { invite_hash: await sha256(token), invite_expires: new Date(Date.now() + 14 * 864e5).toISOString(), prefs });
     const link = `${siteUrl}/set-password?t=${token}`;
     setLinks(l => ({ ...l, [b.id]: link }));
     return link;
