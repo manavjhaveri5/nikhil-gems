@@ -29,7 +29,8 @@ export const normNgUnit = u => {
   if (["g", "gm", "gms", "gram", "grams"].includes(x)) return "gm";
   if (["kg", "kgs", "kilo", "kilograms"].includes(x)) return "kg";
   if (["ct", "cts", "carat", "carats"].includes(x)) return "ct";
-  if (["set", "sets"].includes(x)) return "set";
+  // A set (e.g. a reiki set) is sold as one piece.
+  if (["set", "sets"].includes(x)) return "pcs";
   if (["lot", "lots"].includes(x)) return "lot";
   return x;
 };
