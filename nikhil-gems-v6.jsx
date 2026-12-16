@@ -14498,6 +14498,9 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
         <div style={{padding:"10px 15px",borderBottom:`1px solid ${C.border}`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
           <div style={{fontSize:10,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.6}}>Items</div>
           <div style={{display:"flex",gap:6,alignItems:"center"}}>
+            <label style={{display:"flex",alignItems:"center",gap:5,fontSize:11,color:C.inkMid,cursor:"pointer",marginRight:6}} title="Two copies of this invoice: For Customs and For Customer. Only the line description can differ; switch copies in Preview.">
+              <input type="checkbox" checked={!!draft.twoCopies} onChange={e=>setDraft(d=>({...d,twoCopies:e.target.checked}))}/> Two invoices (customs + customer)
+            </label>
             {isConsolidated
               ?<button className="bs" style={{padding:"4px 10px",fontSize:11,color:C.blue,borderColor:C.blue,background:C.blueBg}} onClick={expandItems}>↕ Expand</button>
               :<button className="bs" style={{padding:"4px 10px",fontSize:11,color:C.teal,borderColor:C.teal,background:C.tealBg}} onClick={consolidateItems} title="Group rows by Customs Desc + unit, sum quantities">⊞ Consolidate</button>
