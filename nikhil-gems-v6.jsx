@@ -12429,14 +12429,57 @@ const cleanInvoiceNotes=notes=>String(notes||"")
 // rate/amount, the figures in the books and on the shipping bill. The customer copy swaps in
 // item.customerDesc / item.customerRate where set (Sir 16 Dec 2026); blank = same as customs.
 // A customer copy whose price differs drops the "actual price" declaration line.
-const customerCopyOfInv=inv=>{
+// Customer copy storage: inv.customerCopy = {fields:{key:value}, lines:{itemId:{key:value}},
+// extra:[items], removed:[itemIds]}. Anything not overridden follows the customs copy live.
+// (An earlier build stored a full snapshot; normCustomerCopy turns that into overrides.)
+const CC_FIELDS=["date","dueDate","currency","terms","portLading","portDischarge","buyerName","buyerAddress","buyerCountry","consigneeName","consigneeAddress","consigneeCountry","shippingCost","discountAmt","notes","termsText"];
+const CC_LINE_FIELDS=["acctDesc","customDesc","hsn","qty","unit","rate"];
+function customsCopyBase(inv,buyers){
+  const b=effectiveBuyer((buyers||[]).find(x=>x.id===inv.buyerId),inv);
+  const shipAddr=b?.shippingSameAsBilling!==false?(b?.billingAddress||b?.address||""):(b?.shippingAddress||b?.billingAddress||b?.address||"");
+  const same=inv.consigneeSameAsBuyer;
+  return{
+    date:inv.date||"",dueDate:inv.dueDate||"",currency:inv.currency||"USD",terms:inv.terms||"",
+    portLading:inv.portLading||"",portDischarge:inv.portDischarge||b?.port||"",
+    buyerName:b?.name||"",buyerAddress:b?.billingAddress||b?.address||"",buyerCountry:b?.country||"",
+    consigneeName:same?(b?.name||""):(inv.consigneeName||""),consigneeAddress:same?shipAddr:(inv.consigneeAddress||""),consigneeCountry:same?(b?.country||""):(inv.consigneeCountry||""),
+    shippingCost:inv.shippingCost||0,discountAmt:inv.discountAmt||0,notes:inv.notes||"",termsText:inv.termsText||"",
+    items:(inv.items||[]).map(it=>({id:it.id,acctDesc:it.acctDesc||it.desc||"",customDesc:it.customDesc||"",hsn:it.hsn||"",qty:it.qty??"",unit:it.unit||"",rate:it.rate??"",igst:it.igst||0})),
+  };
+}
+function normCustomerCopy(cc,base){
+  if(!cc||typeof cc!=="object")return{fields:{},lines:{},extra:[],removed:[]};
+  if(cc.fields||cc.lines||cc.extra||cc.removed)return{fields:cc.fields||{},lines:cc.lines||{},extra:cc.extra||[],removed:cc.removed||[]};
+  const fields={};
+  // The old snapshot was taken the moment the box was ticked, often before buyer/currency
+  // were set, so its header values are stale: only keep its typed text and prices.
+  const STALE=["date","dueDate","currency","terms","portLading","portDischarge","shippingCost","discountAmt"];
+  for(const k of CC_FIELDS.filter(k=>!STALE.includes(k))){const v=cc[k];if(v!==undefined&&String(v).trim()!==""&&String(v)!==String(base[k]??""))fields[k]=v;}
+  const lines={},extra=[];
+  for(const it of cc.items||[]){
+    const b=base.items.find(x=>x.id===it.id);
+    if(!b){extra.push(it);continue;}
+    const o={};for(const k of CC_LINE_FIELDS){const v=it[k];if(v!==undefined&&String(v).trim()!==""&&String(v)!==String(b[k]??""))o[k]=v;}
+    if(Object.keys(o).length)lines[it.id]=o;
+  }
+  return{fields,lines,extra,removed:[]};
+}
+function resolveCustomerCopy(inv,buyers){
+  const base=customsCopyBase(inv,buyers);
+  const n=normCustomerCopy(inv.customerCopy,base);
+  const out={...base,...n.fields};
+  out.items=[...base.items.filter(it=>!n.removed.includes(it.id)).map(it=>({...it,...(n.lines[it.id]||{})})),...n.extra]
+    .map(it=>({...it,amt:Math.round((parseFloat(it.qty)||0)*(parseFloat(it.rate)||0)*100)/100}));
+  return{base,norm:n,copy:out};
+}
+const customerCopyOfInv=(inv,buyers)=>{
   if(inv.customerCopy&&typeof inv.customerCopy==="object"){
-    const cc=inv.customerCopy;
-    const items=(cc.items||[]).map(it=>({...it,amt:Math.round((parseFloat(it.qty)||0)*(parseFloat(it.rate)||0)*100)/100}));
-    const sub=items.reduce((s,i)=>s+(+i.amt||0),0);
+    const{copy:cc}=resolveCustomerCopy(inv,buyers);
+    const sub=cc.items.reduce((s,i)=>s+(+i.amt||0),0);
     const total=Math.max(0,sub+(+cc.shippingCost||0)-(+cc.discountAmt||0));
     const realTotal=inv.totalAmt||Math.max(0,(inv.items||[]).reduce((s,i)=>s+(+i.amt||0),0)+(+inv.shippingCost||0)-(+inv.discountAmt||0));
-    return{...inv,...cc,buyerId:"",consigneeSameAsBuyer:false,items,totalAmt:total,customerCopy:undefined,_noPriceDeclaration:Math.abs(total-realTotal)>0.005};
+    const{items,...rest}=cc;
+    return{...inv,...rest,buyerId:"",consigneeSameAsBuyer:false,items,totalAmt:total,customerCopy:undefined,_noPriceDeclaration:Math.abs(total-realTotal)>0.005};
   }
   let repriced=false;
   const items=(inv.items||[]).map(it=>{
@@ -13966,82 +14009,84 @@ function InvAmtInput({amt,onAmt,style}){
     onChange={e=>{setText(e.target.value);onAmt(e.target.value);}} style={style}/>;
 }
 
-// Seed the editable customer copy from the real invoice (Sir 16 Dec 2026: "duplicate same view
-// with everything editable"). Picks up the earlier per-line customerDesc / customerRate.
-function seedCustomerCopy(inv,buyers){
-  const b=effectiveBuyer((buyers||[]).find(x=>x.id===inv.buyerId),inv);
-  const shipAddr=b?.shippingSameAsBilling!==false?(b?.billingAddress||b?.address||""):(b?.shippingAddress||b?.billingAddress||b?.address||"");
-  const same=inv.consigneeSameAsBuyer;
-  return{
-    date:inv.date||"",dueDate:inv.dueDate||"",currency:inv.currency||"USD",terms:inv.terms||"",
-    portLading:inv.portLading||"",portDischarge:inv.portDischarge||"",
-    buyerName:b?.name||"",buyerAddress:b?.billingAddress||b?.address||"",buyerCountry:b?.country||"",
-    consigneeName:same?(b?.name||""):(inv.consigneeName||""),consigneeAddress:same?shipAddr:(inv.consigneeAddress||""),consigneeCountry:same?(b?.country||""):(inv.consigneeCountry||""),
-    items:(inv.items||[]).map(it=>{const cd=String(it.customerDesc||"").trim(),cr=String(it.customerRate??"").trim();
-      return{id:it.id||uid(),acctDesc:cd||it.acctDesc||it.desc||"",customDesc:cd?"":(it.customDesc||""),hsn:it.hsn||"",qty:it.qty,unit:it.unit||"",rate:cr!==""?cr:it.rate,igst:it.igst||0};}),
-    shippingCost:inv.shippingCost||0,discountAmt:inv.discountAmt||0,notes:inv.notes||"",termsText:inv.termsText||"",
-  };
-}
+// Customer copy editor (Sir 16 Dec 2026: "duplicate same view with everything editable split
+// screen"). Shows the customs copy's values until a field is changed; clearing a field goes back
+// to following the customs copy.
 function CustomerCopyEditor({draft,setDraft,buyers}){
-  const cc=draft.customerCopy||seedCustomerCopy(draft,buyers);
-  const set=patch=>setDraft(d=>({...d,customerCopy:{...(d.customerCopy||seedCustomerCopy(d,buyers)),...patch}}));
-  const setItem=(idx,k,v)=>set({items:cc.items.map((it,i)=>i===idx?{...it,[k]:v}:it)});
-  const view=customerCopyOfInv({...draft,customerCopy:cc});
-  const card={background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"12px 14px",marginBottom:12};
+  const{base,norm,copy}=resolveCustomerCopy(draft,buyers);
+  const save=fn=>setDraft(d=>{const b=customsCopyBase(d,buyers);const n=normCustomerCopy(d.customerCopy,b);fn(n,b);return{...d,customerCopy:n};});
+  const setField=(k,v)=>save(n=>{const f={...n.fields};if(String(v).trim()===""||String(v)===String(base[k]??""))delete f[k];else f[k]=v;n.fields=f;});
+  const isExtra=id=>norm.extra.some(x=>x.id===id);
+  const setLine=(id,k,v)=>save((n,b)=>{
+    if(n.extra.some(x=>x.id===id)){n.extra=n.extra.map(x=>x.id===id?{...x,[k]:v}:x);return;}
+    const bi=b.items.find(x=>x.id===id)||{};const o={...(n.lines[id]||{})};
+    if(String(v).trim()===""||String(v)===String(bi[k]??""))delete o[k];else o[k]=v;
+    const lines={...n.lines};if(Object.keys(o).length)lines[id]=o;else delete lines[id];n.lines=lines;
+  });
+  const removeLine=id=>save(n=>{if(n.extra.some(x=>x.id===id))n.extra=n.extra.filter(x=>x.id!==id);else n.removed=[...n.removed,id];});
+  const addLine=()=>save(n=>{n.extra=[...n.extra,{id:uid(),acctDesc:"",customDesc:"",hsn:"",qty:"",unit:"pcs",rate:"",igst:0}];});
+  const view=customerCopyOfInv(draft,buyers);
+  const changed=k=>k in norm.fields;
+  const lineChanged=(id,k)=>isExtra(id)||!!(norm.lines[id]&&k in norm.lines[id]);
+  const hi=on=>on?{borderColor:C.blue,background:C.blueBg}:{};
+  const card={background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"11px 13px",marginBottom:10};
   const lab={fontSize:9,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.5,marginBottom:3,display:"block"};
-  const F=(label,k,props={})=>(<label style={{display:"block",marginBottom:8}}><span style={lab}>{label}</span>
-    {props.rows?<textarea value={cc[k]??""} onChange={e=>set({[k]:e.target.value})} rows={props.rows} style={{...FI,width:"100%",resize:"vertical",fontSize:12,boxSizing:"border-box"}}/>
-      :<input type={props.type||"text"} value={cc[k]??""} onChange={e=>set({[k]:e.target.value})} style={{...FI,width:"100%",fontSize:12,boxSizing:"border-box"}}/>}</label>);
+  const inp={...FI,width:"100%",fontSize:12,padding:"6px 8px",boxSizing:"border-box"};
+  const F=(label,k,props={})=>(<label style={{display:"block",marginBottom:7,minWidth:0}}><span style={lab}>{label}</span>
+    {props.rows?<textarea value={copy[k]??""} onChange={e=>setField(k,e.target.value)} rows={props.rows} style={{...inp,resize:"vertical",...hi(changed(k))}}/>
+      :<input type={props.type||"text"} value={copy[k]??""} onChange={e=>setField(k,e.target.value)} style={{...inp,...hi(changed(k))}}/>}</label>);
   const num=v=>(+v||0).toFixed(2);
+  const nChanged=Object.keys(norm.fields).length+Object.keys(norm.lines).length+norm.extra.length+norm.removed.length;
   return(
-    <div style={{flex:mob?"1 1 auto":"0 1 520px",minWidth:mob?0:400,marginTop:mob?16:0}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-        <div>
-          <div style={{fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:.6,color:C.blue}}>For Customer copy · {draft.invNo}</div>
-          <div style={{fontSize:10,color:C.inkFaint,marginTop:2}}>Everything here prints only on the customer copy. The form on the left is the customs copy and the books.</div>
+    <div style={{flex:mob?"1 1 auto":"0 0 400px",width:mob?"auto":400,marginTop:mob?16:0,position:mob?"static":"sticky",top:70,maxHeight:mob?"none":"calc(100vh - 90px)",overflowY:mob?"visible":"auto",paddingRight:mob?0:4}}>
+      <div style={{background:C.blueBg,border:`1px solid ${C.blue}55`,borderRadius:8,padding:"9px 12px",marginBottom:10}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+          <div style={{fontSize:12,fontWeight:700,color:C.blue,letterSpacing:.3}}>FOR CUSTOMER · {draft.invNo}</div>
+          {nChanged>0&&<button className="bs" style={{fontSize:10,padding:"3px 8px",whiteSpace:"nowrap"}} title="Drop every change: the customer copy matches the customs copy again" onClick={()=>{if(window.confirm("Make the customer copy match the customs copy again?"))setDraft(d=>({...d,customerCopy:{}}));}}>↺ Match customs</button>}
         </div>
-        <button className="bs" style={{fontSize:10,padding:"3px 8px"}} title="Start the customer copy again from the customs copy" onClick={()=>{if(window.confirm("Reset the customer copy to match the customs copy?"))setDraft(d=>({...d,customerCopy:seedCustomerCopy(d,buyers)}));}}>↺ Copy from customs</button>
+        <div style={{fontSize:10,color:C.inkMid,marginTop:3,lineHeight:1.4}}>Same as the customs copy until you change something here. Changed fields are tinted blue; clear one to follow customs again.</div>
       </div>
       <div style={card}>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 10px"}}>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 8px"}}>
           {F("Invoice date","date",{type:"date"})}{F("Due date","dueDate",{type:"date"})}
-          <label style={{display:"block",marginBottom:8}}><span style={lab}>Currency</span>
-            <select value={cc.currency||""} onChange={e=>set({currency:e.target.value})} style={{...FI,width:"100%",fontSize:12}}>{["USD","EUR","JPY","GBP","AUD","INR"].map(c=><option key={c}>{c}</option>)}</select></label>
+          <label style={{display:"block",marginBottom:7}}><span style={lab}>Currency</span>
+            <select value={copy.currency||""} onChange={e=>setField("currency",e.target.value)} style={{...inp,...hi(changed("currency"))}}>{["USD","EUR","JPY","GBP","AUD","INR"].map(c=><option key={c}>{c}</option>)}</select></label>
           {F("Terms","terms")}{F("Port of lading","portLading")}{F("Port of discharge","portDischarge")}
         </div>
       </div>
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
-        <div style={{...card,marginBottom:12}}><div style={{...lab,marginBottom:8}}>Buyer</div>{F("Name","buyerName")}{F("Address","buyerAddress",{rows:3})}{F("Country","buyerCountry")}</div>
-        <div style={{...card,marginBottom:12}}><div style={{...lab,marginBottom:8}}>Consignee</div>{F("Name","consigneeName")}{F("Address","consigneeAddress",{rows:3})}{F("Country","consigneeCountry")}</div>
+      <div style={card}>
+        <div style={{...lab,marginBottom:6}}>Buyer</div>{F("Name","buyerName")}{F("Address","buyerAddress",{rows:2})}{F("Country","buyerCountry")}
+        <div style={{...lab,margin:"6px 0"}}>Consignee</div>{F("Name","consigneeName")}{F("Address","consigneeAddress",{rows:2})}{F("Country","consigneeCountry")}
       </div>
       <div style={card}>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
           <span style={lab}>Items</span>
-          <button className="bs" style={{fontSize:10,padding:"3px 8px"}} onClick={()=>set({items:[...cc.items,{id:uid(),acctDesc:"",customDesc:"",hsn:"",qty:"",unit:"pcs",rate:"",igst:0}]})}>+ Add</button>
+          <button className="bs" style={{fontSize:10,padding:"3px 8px"}} onClick={addLine}>+ Add</button>
         </div>
-        {cc.items.map((it,idx)=>(
+        {copy.items.map((it,idx)=>(
           <div key={it.id||idx} style={{borderTop:idx?`1px solid ${C.border}`:"none",paddingTop:idx?8:0,marginBottom:8}}>
-            <div style={{display:"flex",gap:6}}>
-              <span style={{fontSize:11,color:C.inkFaint,paddingTop:7,width:14}}>{idx+1}</span>
-              <div style={{flex:1}}>
-                <input value={it.acctDesc||""} onChange={e=>setItem(idx,"acctDesc",e.target.value)} placeholder="Description" style={{...CI,width:"100%",fontSize:12}}/>
-                <input value={it.customDesc||""} onChange={e=>setItem(idx,"customDesc",e.target.value)} placeholder="Detail line (optional)" style={{...CI,width:"100%",fontSize:11,marginTop:4,fontStyle:"italic"}}/>
+            <div style={{display:"flex",gap:6,alignItems:"flex-start"}}>
+              <span style={{fontSize:11,color:C.inkFaint,paddingTop:7,width:14,flexShrink:0}}>{idx+1}</span>
+              <div style={{flex:1,minWidth:0}}>
+                <input value={it.acctDesc||""} onChange={e=>setLine(it.id,"acctDesc",e.target.value)} placeholder="Description" style={{...CI,width:"100%",fontSize:12,boxSizing:"border-box",...hi(lineChanged(it.id,"acctDesc"))}}/>
+                <input value={it.customDesc||""} onChange={e=>setLine(it.id,"customDesc",e.target.value)} placeholder="Detail line (optional)" style={{...CI,width:"100%",fontSize:11,marginTop:4,fontStyle:"italic",boxSizing:"border-box",...hi(lineChanged(it.id,"customDesc"))}}/>
               </div>
-              <button className="bs" title="Remove line from the customer copy" style={{fontSize:11,padding:"2px 7px",color:C.red,borderColor:"transparent",background:"none",alignSelf:"flex-start"}} onClick={()=>set({items:cc.items.filter((_,i)=>i!==idx)})}>×</button>
+              <button className="bs" title="Leave this line off the customer copy" style={{fontSize:12,padding:"2px 6px",color:C.red,borderColor:"transparent",background:"none"}} onClick={()=>removeLine(it.id)}>×</button>
             </div>
-            <div style={{display:"flex",gap:6,marginTop:5,marginLeft:20,alignItems:"center",flexWrap:"wrap",fontSize:11,color:C.inkMid}}>
-              HSN <input value={it.hsn||""} onChange={e=>setItem(idx,"hsn",e.target.value)} style={{...CI,width:78,fontSize:11}}/>
-              Qty <input type="number" value={it.qty??""} onChange={e=>setItem(idx,"qty",e.target.value)} style={{...CI,width:64,fontSize:11,textAlign:"right"}}/>
-              <input value={it.unit||""} onChange={e=>setItem(idx,"unit",e.target.value)} style={{...CI,width:42,fontSize:11}}/>
-              Rate <input type="number" value={it.rate??""} onChange={e=>setItem(idx,"rate",e.target.value)} style={{...CI,width:80,fontSize:11,textAlign:"right"}}/>
-              <b style={{marginLeft:"auto",color:C.ink}}>{cc.currency} {num((parseFloat(it.qty)||0)*(parseFloat(it.rate)||0))}</b>
+            <div style={{display:"grid",gridTemplateColumns:"1.3fr 0.9fr 0.7fr 1fr",gap:5,marginTop:5,marginLeft:20}}>
+              {[["HSN","hsn","text"],["Qty","qty","number"],["Unit","unit","text"],["Rate","rate","number"]].map(([l,k,t])=>(
+                <label key={k} style={{minWidth:0}}><span style={{...lab,fontSize:8,marginBottom:1}}>{l}</span>
+                  <input type={t} value={it[k]??""} onChange={e=>setLine(it.id,k,e.target.value)} style={{...CI,width:"100%",fontSize:11,boxSizing:"border-box",textAlign:t==="number"?"right":"left",...hi(lineChanged(it.id,k))}}/></label>
+              ))}
             </div>
+            <div style={{textAlign:"right",fontSize:12,fontWeight:700,marginTop:4}}>{copy.currency} {num(it.amt)}</div>
           </div>
         ))}
-        <div style={{borderTop:`1px solid ${C.border}`,paddingTop:8,display:"grid",gridTemplateColumns:"1fr auto",gap:"4px 10px",alignItems:"center",fontSize:12}}>
-          <span style={{textAlign:"right",color:C.inkMid}}>Shipping / freight</span><input type="number" value={cc.shippingCost??""} onChange={e=>set({shippingCost:e.target.value})} style={{...CI,width:100,textAlign:"right"}}/>
-          <span style={{textAlign:"right",color:C.inkMid}}>Discount</span><input type="number" value={cc.discountAmt??""} onChange={e=>set({discountAmt:e.target.value})} style={{...CI,width:100,textAlign:"right"}}/>
-          <span style={{textAlign:"right",fontWeight:700}}>Customer copy total</span><b style={{textAlign:"right",color:C.blue}}>{cc.currency} {num(view.totalAmt)}</b>
+        {norm.removed.length>0&&<button className="bs" style={{fontSize:10,padding:"2px 8px",marginBottom:6}} onClick={()=>save(n=>{n.removed=[];})}>Bring back {norm.removed.length} removed line{norm.removed.length===1?"":"s"}</button>}
+        <div style={{borderTop:`1px solid ${C.border}`,paddingTop:8,display:"grid",gridTemplateColumns:"1fr 100px",gap:"5px 8px",alignItems:"center",fontSize:12}}>
+          <span style={{textAlign:"right",color:C.inkMid}}>Shipping / freight</span><input type="number" value={copy.shippingCost??""} onChange={e=>setField("shippingCost",e.target.value)} style={{...CI,width:"100%",textAlign:"right",boxSizing:"border-box",...hi(changed("shippingCost"))}}/>
+          <span style={{textAlign:"right",color:C.inkMid}}>Discount</span><input type="number" value={copy.discountAmt??""} onChange={e=>setField("discountAmt",e.target.value)} style={{...CI,width:"100%",textAlign:"right",boxSizing:"border-box",...hi(changed("discountAmt"))}}/>
+          <span style={{textAlign:"right",fontWeight:700}}>Customer copy total</span><b style={{textAlign:"right",color:C.blue}}>{copy.currency} {num(view.totalAmt)}</b>
         </div>
       </div>
       <div style={card}>{F("Notes","notes",{rows:2})}{F("Terms & conditions","termsText",{rows:2})}</div>
@@ -14465,9 +14510,9 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
 
   return(
     <div style={{maxWidth:920}}>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:mob?"flex-start":"center",flexWrap:mob?"wrap":"nowrap",gap:mob?10:0,marginBottom:18}}>
-        <div style={{flex:1,minWidth:0}}>
-          <div style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:20,fontWeight:600}}>{draft.invNo}</div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:mob?"flex-start":"center",flexWrap:mob||draft.twoCopies?"wrap":"nowrap",gap:mob||draft.twoCopies?10:0,marginBottom:18}}>
+        <div style={{flex:draft.twoCopies?"0 0 auto":1,minWidth:0}}>
+          <div style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:20,fontWeight:600,whiteSpace:"nowrap"}}>{draft.invNo}{draft.twoCopies&&<span style={{fontFamily:"system-ui,sans-serif",fontSize:11,fontWeight:700,color:C.teal,background:C.tealBg,borderRadius:4,padding:"2px 7px",marginLeft:8,verticalAlign:"middle",letterSpacing:.3}}>FOR CUSTOMS</span>}</div>
           <div style={{fontSize:12,color:C.inkFaint}}>{draft.type==="proforma"?"Proforma Invoice":"Commercial Invoice (Export)"}</div>
         </div>
         <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",width:mob?"100%":"auto",marginLeft:mob?0:"auto"}}>
@@ -14600,7 +14645,7 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
           <div style={{fontSize:10,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.6}}>Items</div>
           <div style={{display:"flex",gap:6,alignItems:"center"}}>
             <label style={{display:"flex",alignItems:"center",gap:5,fontSize:11,color:C.inkMid,cursor:"pointer",marginRight:6}} title="Two copies of this invoice: For Customs (this form) and For Customer (fully editable, opens beside it). Switch copies in Preview.">
-              <input type="checkbox" checked={!!draft.twoCopies} onChange={e=>{const on=e.target.checked;setDraft(d=>({...d,twoCopies:on,customerCopy:on?(d.customerCopy||seedCustomerCopy(d,buyers)):d.customerCopy}));}}/> Two invoices (customs + customer)
+              <input type="checkbox" checked={!!draft.twoCopies} onChange={e=>{const on=e.target.checked;setDraft(d=>({...d,twoCopies:on,customerCopy:d.customerCopy||(on?{}:undefined)}));}}/> Two invoices (customs + customer)
             </label>
             {isConsolidated
               ?<button className="bs" style={{padding:"4px 10px",fontSize:11,color:C.blue,borderColor:C.blue,background:C.blueBg}} onClick={expandItems}>↕ Expand</button>
@@ -17102,8 +17147,8 @@ function InvoicePreview({inv:savedInv,buyers,company="ng",onBack,onSave,onEdit,o
   const [copyView,setCopyView]=useState("customs");
   const showCustomer=twoCopies&&copyView==="customer";
   // `inv` = the copy on screen (prints/shares/exports); `savedInv` = what gets saved.
-  const inv=showCustomer?customerCopyOfInv(savedInv):savedInv;
-  const setTwoCopies=on=>{onChange&&onChange(d=>({...d,twoCopies:on,customerCopy:on?(d.customerCopy||seedCustomerCopy(d,buyers)):d.customerCopy}));if(!on)setCopyView("customs");};
+  const inv=showCustomer?customerCopyOfInv(savedInv,buyers):savedInv;
+  const setTwoCopies=on=>{onChange&&onChange(d=>({...d,twoCopies:on,customerCopy:d.customerCopy||(on?{}:undefined)}));if(!on)setCopyView("customs");};
   const setCustomerDesc=(itemId,v)=>onChange&&onChange(d=>({...d,items:(d.items||[]).map(it=>it.id===itemId?{...it,customerDesc:v}:it)}));
   const co=companyProfileFromKey(company);
   const sigSrc=signatureForCompany(company);
