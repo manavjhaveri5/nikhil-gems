@@ -4519,7 +4519,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
       await saveTxns(next);
       setManual(blankManual());
       setManualOpen(false);
-      showToast?.("Conversion / transfer added");
+      showToast?.(isHiddenCashTxn(txn)?"Transfer saved — it's on a cash account, so it isn't shown in your ledger":"Conversion / transfer added");
       return;
     }
     if(!manual.amount||!manual.accountId){showToast?.("Add amount and account");return;}
@@ -4541,9 +4541,11 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
     };
     const next=[txn,...txns];
     await saveTxns(next);
-    setSelectedId(txn.id);
     setManual(blankManual());
     setManualOpen(false);
+    // A cash entry from a login that doesn't see cash is saved but not listed.
+    if(isHiddenCashTxn(txn)){showToast?.("Cash entry saved — cash payments aren't shown in your ledger");return;}
+    setSelectedId(txn.id);
     setClassifyOpen(true);
     showToast?.("Manual ledger entry added - classify it now");
   };
@@ -4951,7 +4953,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
               <Field label={manual.type==="credit"?"Into account":"From account"}>
                 <select value={manual.accountId} onChange={e=>{const acc=accounts.find(a=>a.id===e.target.value);setManual(m=>({...m,accountId:e.target.value,currency:acc?.currency||m.currency||"INR"}));}} style={{...inputS,padding:"10px 11px",fontSize:13,cursor:"pointer"}}>
                   <option value="">- Select account -</option>
-                  {(hideCash?visibleAccounts:accounts).map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
+                  {accounts.map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
                 </select>
               </Field>
               {manual.type==="conversion"?(
@@ -4959,7 +4961,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
                   <Field label="To account">
                     <select value={manual.accountToId} onChange={e=>setManual(m=>({...m,accountToId:e.target.value}))} style={{...inputS,padding:"10px 11px",fontSize:13,cursor:"pointer"}}>
                       <option value="">- Select account -</option>
-                      {(hideCash?visibleAccounts:accounts).map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
+                      {accounts.map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
                     </select>
                   </Field>
                   <Field label="Rate"><input type="number" value={manual.rate||""} onChange={e=>setManual(m=>({...m,rate:e.target.value,receivedAmount:e.target.value&&m.amount?String((+m.amount||0)*(+e.target.value||0)):m.receivedAmount}))} style={{...inputS,padding:"10px 11px",fontSize:13}} placeholder="e.g. 85"/></Field>
