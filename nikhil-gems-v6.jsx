@@ -1103,6 +1103,10 @@ const ledgerSidesOf=user=>{
   const s=user.ledgerSides.filter(x=>x==="debit"||x==="credit");
   return s.length===1?s:null;
 };
+/* Whether a staff login's Ledger lists cash payments (entries on a cash
+   account). user.ledgerShowCash, set on the Users screen; on unless set false.
+   Display only: the entries stay in the books. */
+const ledgerHidesCash=user=>!!user&&user.role!=="admin"&&user.ledgerShowCash===false;
 const userHides=(user,id)=>!!user&&user.role!=="admin"&&Array.isArray(user.hide)&&user.hide.includes(id);
 function Welcome({onEnter,onSignOut,allowedMods,todoKey="ng-todos-v1",isAdmin=true,allUsers=[],currentUser=null,onGoToActivity}){
   /* Which groups are open. Remembered, because a sidebar that folds itself shut
@@ -4176,18 +4180,18 @@ async function extractPdfText(url){
    "Finance has its own module", but Finance's ledger is a bank and cash list,
    not this one, so the component has sat in the bundle rendered by nothing ever
    since. This gives it the host it lost. */
-function LedgerApp({onHome,isAdmin=false,onViewBill,onOpenModule,sides=null}){
+function LedgerApp({onHome,isAdmin=false,onViewBill,onOpenModule,sides=null,hideCash=false}){
   const [toast,setToast]=useState("");
   const showToast=m=>{setToast(m);setTimeout(()=>setToast(""),3000);};
   return(
     <Shell title="Ledger" crumb="Accounting" onHome={onHome}>
-      <AccountingFinanceLedger showToast={showToast} isAdmin={isAdmin} onViewBill={onViewBill} onOpenModule={onOpenModule} sides={sides}/>
+      <AccountingFinanceLedger showToast={showToast} isAdmin={isAdmin} onViewBill={onViewBill} onOpenModule={onOpenModule} sides={sides} hideCash={hideCash}/>
       <Toast msg={toast}/>
     </Shell>
   );
 }
 
-function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModule,sides=null}){
+function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModule,sides=null,hideCash=false}){
   const [company,setCompany]=useState(()=>localStorage.getItem("ng-accounting-ledger-company")||"ng");
   const [accounts,setAccounts]=useState([]);
   const [txns,setTxns]=useState([]);
@@ -4389,7 +4393,8 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
   // it's used for everyday rupee cash movements the accountant wants alongside the bank.
   const isCashLike=a=>a.type==="cash"||["inr cash","usd cash","eur cash","jpy cash"].includes(String(a.name||"").trim().toLowerCase());
   const isInrCash=a=>String(a.name||"").trim().toLowerCase()==="inr cash"||(a.type==="cash"&&(a.currency||"").toUpperCase()==="INR");
-  const hiddenCashAccountIds=new Set(accounts.filter(a=>isCashLike(a)&&!isInrCash(a)).map(a=>a.id));
+  // A staff login with cash payments switched off (Users screen) loses INR Cash too.
+  const hiddenCashAccountIds=new Set(accounts.filter(a=>isCashLike(a)&&(hideCash||!isInrCash(a))).map(a=>a.id));
   const isHiddenCashTxn=t=>hiddenCashAccountIds.has(t.accountFrom)||hiddenCashAccountIds.has(t.accountTo)||(!!sides&&!sides.includes(t.type));
   const visibleAccounts=accounts.filter(a=>!hiddenCashAccountIds.has(a.id));
   const isFutureTxn=t=>(t.date||"")>today();
@@ -4946,7 +4951,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
               <Field label={manual.type==="credit"?"Into account":"From account"}>
                 <select value={manual.accountId} onChange={e=>{const acc=accounts.find(a=>a.id===e.target.value);setManual(m=>({...m,accountId:e.target.value,currency:acc?.currency||m.currency||"INR"}));}} style={{...inputS,padding:"10px 11px",fontSize:13,cursor:"pointer"}}>
                   <option value="">- Select account -</option>
-                  {accounts.map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
+                  {(hideCash?visibleAccounts:accounts).map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
                 </select>
               </Field>
               {manual.type==="conversion"?(
@@ -4954,7 +4959,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
                   <Field label="To account">
                     <select value={manual.accountToId} onChange={e=>setManual(m=>({...m,accountToId:e.target.value}))} style={{...inputS,padding:"10px 11px",fontSize:13,cursor:"pointer"}}>
                       <option value="">- Select account -</option>
-                      {accounts.map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
+                      {(hideCash?visibleAccounts:accounts).map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
                     </select>
                   </Field>
                   <Field label="Rate"><input type="number" value={manual.rate||""} onChange={e=>setManual(m=>({...m,rate:e.target.value,receivedAmount:e.target.value&&m.amount?String((+m.amount||0)*(+e.target.value||0)):m.receivedAmount}))} style={{...inputS,padding:"10px 11px",fontSize:13}} placeholder="e.g. 85"/></Field>
@@ -4991,7 +4996,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
           onOpenModule("recon");
         }:undefined}
         onOpenTxn={t=>{
-          if(isHiddenCashTxn(t)){showToast?.(sides&&!sides.includes(t.type)?"That entry isn't on your side of the ledger.":"That entry is on a foreign-cash account — classify it in Finance → Ledger.");return;}
+          if(isHiddenCashTxn(t)){showToast?.(sides&&!sides.includes(t.type)?"That entry isn't on your side of the ledger.":hideCash?"That entry is on a cash account, which isn't shown in your ledger.":"That entry is on a foreign-cash account — classify it in Finance → Ledger.");return;}
           setSearch("");setAccountFilter([]);setMonth(monthOf(t.date)||month);
           setTab(isUnclassified(t)?"unclassified":"all");setSelectedId(t.id);setCloseOpen(false);
         }}/>}
@@ -5151,7 +5156,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
                   {!transfer&&<Field label="Account">
                     <select value={selected.type==="credit"?selected.accountTo||"":selected.accountFrom||""} onChange={e=>patchTxn(selected.id,selected.type==="credit"?{accountTo:e.target.value}:{accountFrom:e.target.value})} style={{...inputS,cursor:"pointer"}}>
                       <option value="">- Select account -</option>
-                      {accounts.map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
+                      {(hideCash?visibleAccounts:accounts).map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
                     </select>
                   </Field>}
                   <Field label="Payee / source"><input value={payeeDraft} onChange={e=>setPayeeDraft(e.target.value)} style={inputS} placeholder="Who paid / who was paid"/></Field>
@@ -26557,7 +26562,7 @@ function UsersApp({onHome}){
     }
     const ledgerSides=Array.isArray(form.ledgerSides)?form.ledgerSides:["debit","credit"];
     if(form.allowedModules.includes("ledger")&&!ledgerSides.length){setSaving(false);return alert("Tick Debits, Credits or both for the Ledger — or untick Ledger.");}
-    const entry={id:form.id||uid(),name:form.name.trim(),email:form.email.trim().toLowerCase(),role:"staff",allowedModules:form.allowedModules,hide:form.hide||[],ledgerSides,language:form.language||"",supabaseId,createdAt:form.createdAt||new Date().toISOString()};
+    const entry={id:form.id||uid(),name:form.name.trim(),email:form.email.trim().toLowerCase(),role:"staff",allowedModules:form.allowedModules,hide:form.hide||[],ledgerSides,ledgerShowCash:form.ledgerShowCash!==false,language:form.language||"",supabaseId,createdAt:form.createdAt||new Date().toISOString()};
     const next=form.id?users.map(u=>u.id===form.id?entry:u):[...users,entry];
     await saveUsers(next);
     setSaving(false);setForm(null);showToast(form.id?"User updated":"User created");
@@ -26697,6 +26702,11 @@ function UsersApp({onHome}){
                           {label}
                         </label>);})}
                     </div>
+                    <label style={{display:"flex",alignItems:"center",gap:6,fontSize:12,cursor:"pointer",marginTop:8,fontWeight:form.ledgerShowCash!==false?600:400}}>
+                      <input type="checkbox" checked={form.ledgerShowCash!==false} onChange={()=>setForm(f=>({...f,ledgerShowCash:f.ledgerShowCash===false}))} style={{accentColor:C.gold,width:14,height:14}}/>
+                      Show cash payments in ledger
+                    </label>
+                    {form.ledgerShowCash===false&&<div style={{marginTop:4,fontSize:10,color:C.inkFaint}}>Entries on the INR Cash account are left out of this user's Ledger and its totals. Nothing is deleted.</div>}
                     {sides.length===1&&<div style={{marginTop:6,fontSize:10,color:C.inkFaint}}>One side only: the Ledger opens without transfers, month close or the Accounting dashboard.</div>}
                   </div>);})()}
                 <div style={{marginTop:6,fontSize:10,color:C.inkFaint}}>Finance and Users are always admin-only.</div>
@@ -26746,6 +26756,7 @@ function UsersApp({onHome}){
               <div style={{marginTop:5,display:"flex",flexWrap:"wrap",gap:4}}>
                 {u.allowedModules?.map(m=>{const mod=ALL_STAFF_MODS.find(x=>x.id===m);return mod?<span key={m} style={{fontSize:9,background:C.card,border:`1px solid ${C.border}`,borderRadius:3,padding:"1px 6px",color:C.inkMid,fontWeight:600}}>{mod.label}</span>:null;})}
                 {(u.allowedModules||[]).includes("ledger")&&ledgerSidesOf(u)&&<span style={{fontSize:9,background:C.amberBg,border:`1px solid ${C.goldBright}`,borderRadius:3,padding:"1px 6px",color:C.amber,fontWeight:600}}>Ledger: {ledgerSidesOf(u)[0]==="debit"?"debits only":"credits only"}</span>}
+                {(u.allowedModules||[]).includes("ledger")&&u.ledgerShowCash===false&&<span style={{fontSize:9,background:C.amberBg,border:`1px solid ${C.goldBright}`,borderRadius:3,padding:"1px 6px",color:C.amber,fontWeight:600}}>Ledger: no cash payments</span>}
                 {(u.hide||[]).map(h=>{const o=USER_HIDE_OPTIONS.find(x=>x.id===h);return o?<span key={h} style={{fontSize:9,background:"#FDECEC",border:`1px solid ${C.red}40`,borderRadius:3,padding:"1px 6px",color:C.red,fontWeight:600}}>Hidden: {o.label}</span>:null;})}
               </div>
             </div>
@@ -27264,7 +27275,7 @@ export default function Root({onSignOut}){
        bank and cash list, not this, so the component has sat in the bundle
        rendered by nothing ever since. Here it has its own module, gated like
        the other books. */
-    else if(mod==="ledger"&&(isAdmin||allowedMods.some(m=>m.id==="ledger")))content=<LedgerApp onHome={goHome} isAdmin={isAdmin} sides={isAdmin?null:ledgerSidesOf(currentUser)} onOpenModule={go} onViewBill={billId=>{setStartBillId(billId);setMod("purchases");setScreen("app");}}/>;
+    else if(mod==="ledger"&&(isAdmin||allowedMods.some(m=>m.id==="ledger")))content=<LedgerApp onHome={goHome} isAdmin={isAdmin} sides={isAdmin?null:ledgerSidesOf(currentUser)} hideCash={!isAdmin&&ledgerHidesCash(currentUser)} onOpenModule={go} onViewBill={billId=>{setStartBillId(billId);setMod("purchases");setScreen("app");}}/>;
     else if(mod==="journal")content=<StockJournalApp onHome={goHome} isAdmin={isAdmin} onViewBill={billId=>{setStartBillId(billId);setMod("purchases");setScreen("app");}}/>;
   }
   if(!content)content=<Welcome onEnter={go} onSignOut={onSignOut} allowedMods={allowedMods} todoKey={todoKey} isAdmin={isAdmin} allUsers={allUsers} currentUser={currentUser} onGoToActivity={handleGoToActivity}/>;
