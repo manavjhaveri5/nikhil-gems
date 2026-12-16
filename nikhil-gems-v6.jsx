@@ -12828,7 +12828,7 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
   const [invCurrF,setInvCurrF]=useState("all");
   const [invMonthF,setInvMonthF]=useState(()=>new Set());   // "YYYY-MM"s ticked; none = every month
   const [invMonthOpen,setInvMonthOpen]=useState(false);
-  const [invTypeF,setInvTypeF]=useState("all");
+  const [invTypeF,setInvTypeF]=useState("commercial"); // Sir 16 Dec 2026: list opens on Commercial
   const [accStock,setAccStock]=useState([]);
   const [finTxns,setFinTxns]=useState([]);
   const [customsDescs,setCustomsDescs]=useState([]); // [{shape,desc,hsn}]
@@ -13575,7 +13575,7 @@ Extract all line items. Currency from invoice (USD/JPY/EUR/INR). If buyer=consig
               ))}
             </div>}
             {/* Clear filters */}
-            {(invTypeF!=="all"||invBuyerF!=="all"||invCurrF!=="all"||invMonthF.size>0)&&<button onClick={()=>{setInvTypeF("all");setInvBuyerF("all");setInvCurrF("all");setInvMonthF(new Set());}} style={{fontSize:11,padding:"3px 9px",borderRadius:4,cursor:"pointer",border:`1px solid ${C.border}`,background:C.surface,color:C.inkFaint}}>Clear ×</button>}
+            {(invTypeF!=="commercial"||invBuyerF!=="all"||invCurrF!=="all"||invMonthF.size>0)&&<button onClick={()=>{setInvTypeF("commercial");setInvBuyerF("all");setInvCurrF("all");setInvMonthF(new Set());}} style={{fontSize:11,padding:"3px 9px",borderRadius:4,cursor:"pointer",border:`1px solid ${C.border}`,background:C.surface,color:C.inkFaint}}>Clear ×</button>}
             <span style={{fontSize:11,color:C.inkFaint,marginLeft:"auto"}}>{filteredInvoices.length} invoice{filteredInvoices.length!==1?"s":""}{invMonthF.size>0&&filteredInvoices.length>0?` · ${Object.entries(filteredInvoices.filter(i=>i.status!=="cancelled").reduce((m,i)=>{const c=i.currency||"USD";m[c]=(m[c]||0)+(+i.totalAmt||0);return m;},{})).map(([c,v])=>`${c} ${v.toLocaleString("en-US",{maximumFractionDigits:2})}`).join(" + ")}`:""}</span>
           </div>
           {/* Bulk action bar */}
