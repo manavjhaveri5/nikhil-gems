@@ -12752,6 +12752,32 @@ const invUnderpaid=inv=>{
 // receivables, totals and payment pickers.
 // A proforma is one saved as such, or one numbered "Proforma…" by hand.
 const invIsProforma=inv=>inv?.type==="proforma"||/^\s*proforma/i.test(String(inv?.invNo||""));
+/* The Indian financial year (April–March) a date falls in, as the year it starts:
+   an invoice dated 15 Jan 2027 belongs to 2026-27. Numbering off the calendar year
+   would start a "27-28" series on 1 January, three months early. */
+const invFyStart=d=>{
+  const m=String(d||"").match(/^(\d{4})-(\d{2})/);
+  if(m)return +m[2]>=4?+m[1]:+m[1]-1;
+  const x=new Date();return x.getMonth()>=3?x.getFullYear():x.getFullYear()-1;
+};
+/* The next number in the commercial series for the financial year of `date`
+   (NG-07/26-27). Counts every way the series has been written — NG-05/26-27,
+   NG-57-2025/26, NG-044/2025-26, NG-57-2025/2026. Proformas are quotes and are
+   not counted. */
+const nextInvoiceNo=(invoices,prefix,date)=>{
+  const y1=invFyStart(date),yr=`${String(y1).slice(-2)}-${String(y1+1).slice(-2)}`;
+  const num=n=>{const m=String(n||"").match(new RegExp(`^${prefix}-0*(\\d+)[-\\/]`));return m?+m[1]:0;};
+  const inFy=n=>{const s=String(n||"");return s.includes(`/${yr}`)||s.includes(`-${y1}/`)||s.includes(`/${y1}-`);};
+  const max=(Array.isArray(invoices)?invoices:[]).filter(i=>i?.type!=="proforma"&&inFy(i.invNo)).reduce((mx,i)=>Math.max(mx,num(i.invNo)),0);
+  return `${prefix}-${String(max+1).padStart(2,"0")}/${yr}`;
+};
+/* What a number amounts to however it is written: NG-54-2026/27 and NG-54/26-27 are
+   both number 54 of 2026-27. Anything not in a known shape compares as its own text. */
+const invNoKey=n=>{
+  const s=String(n||"").toUpperCase().replace(/\s+/g,"");
+  const m=s.match(/^([A-Z]+)-0*(\d+)[-\/](\d{4}|\d{2})[-\/](?:\d{4}|\d{2})$/);
+  return m?`${m[1]}#${+m[2]}#${m[3].length===2?2000+ +m[3]:+m[3]}`:s;
+};
 const invCancelled=inv=>String(inv?.status||"").toLowerCase()==="cancelled";
 // Printing is what finalises an invoice: the document leaves the building, so the
 // record is stamped and locked. Corrections after this are a cancellation, not an edit.
@@ -13018,7 +13044,7 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
     await saveK(INV_KEYS.buyers,list);
     return{draft:{...draftWithDischarge,buyerId:buyer.id,consigneeSameAsBuyer:true},buyers:list};
   };
-  useEffect(()=>{setDraft(null);setView("list");Promise.all([loadK(INV_KEYS.invoices),loadK(INV_KEYS.buyers),loadK(KEYS.accStock),KEYS.stock?loadK(KEYS.stock):Promise.resolve([]),loadK(KEYS.purchases),loadKFresh(vk.transactions),loadK("ng-customs-descs-v1")]).then(async([i,b,a,s,p,ft,cd])=>{let loadedBuyers=Array.isArray(b)?b:[];const reconciled=reconcileInvoiceList(i);const loadedInvoices=reconciled.next;setInvoices(loadedInvoices);if(reconciled.changed)await saveK(INV_KEYS.invoices,loadedInvoices);setBuyers(loadedBuyers);setAccStock(a||[]);setStock((s||[]).map(normalizeStockRecord));setPurchases(p||[]);setFinTxns(ft||[]);setCustomsDescs(Array.isArray(cd)&&cd.length?cd:[]);setLoaded(true);if(startDraft){const allInvs=loadedInvoices;const y1=new Date().getFullYear(),y2=y1+1;const fy=`${String(y1).slice(-2)}-${String(y2).slice(-2)}`;const extractNum=n=>{const m=(n||"").match(new RegExp(`^${invPrefix}-0*(\\d+)[-\\/]`));return m?+m[1]:0;};const isCurrFY=n=>{const s=n||"";return s.includes(`/${fy}`)||s.includes(`-${y1}/`)||s.includes(`/${y1}-`);};const maxNum=allInvs.filter(x=>x.type!=="proforma"&&isCurrFY(x.invNo)).reduce((mx,x)=>Math.max(mx,extractNum(x.invNo)),0);const nextNo=`${invPrefix}-${String(maxNum+1).padStart(2,"0")}/${fy}`;const prepared=await ensureBuyerForSbDraft({...startDraft,invNo:nextNo},loadedBuyers);loadedBuyers=prepared.buyers;setBuyers(loadedBuyers);setDraft(prepared.draft);setView("form");if(prepared.draft.autoAttach&&prepared.draft.sourceSbId)setAutoAttachId(prepared.draft.id);}});},[company]);
+  useEffect(()=>{setDraft(null);setView("list");Promise.all([loadK(INV_KEYS.invoices),loadK(INV_KEYS.buyers),loadK(KEYS.accStock),KEYS.stock?loadK(KEYS.stock):Promise.resolve([]),loadK(KEYS.purchases),loadKFresh(vk.transactions),loadK("ng-customs-descs-v1")]).then(async([i,b,a,s,p,ft,cd])=>{let loadedBuyers=Array.isArray(b)?b:[];const reconciled=reconcileInvoiceList(i);const loadedInvoices=reconciled.next;setInvoices(loadedInvoices);if(reconciled.changed)await saveK(INV_KEYS.invoices,loadedInvoices);setBuyers(loadedBuyers);setAccStock(a||[]);setStock((s||[]).map(normalizeStockRecord));setPurchases(p||[]);setFinTxns(ft||[]);setCustomsDescs(Array.isArray(cd)&&cd.length?cd:[]);setLoaded(true);if(startDraft){const nextNo=nextInvoiceNo(loadedInvoices,invPrefix,startDraft.date||today());const prepared=await ensureBuyerForSbDraft({...startDraft,invNo:nextNo},loadedBuyers);loadedBuyers=prepared.buyers;setBuyers(loadedBuyers);setDraft(prepared.draft);setView("form");if(prepared.draft.autoAttach&&prepared.draft.sourceSbId)setAutoAttachId(prepared.draft.id);}});},[company]);
   // Keep stock/acct stock live: realtime invalidations land here (items added in
   // the Stock module, stock journal, or another device while Invoicing is open).
   useEffect(()=>onCacheRefresh(keys=>{
@@ -13049,7 +13075,7 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
     setAutoAttachId(null);
     const {autoAttach,...inv}=draft;
     setDraft(inv); // drop the flag so later manual saves don't carry it
-    saveInvoice(inv,{navigateAway:false});
+    saveInvoice(inv,{navigateAway:false}).catch(e=>showToast("Save failed: "+(e?.message||"check connection")));
   },[loaded,autoAttachId,draft]);
 
   useEffect(()=>{
@@ -13088,19 +13114,8 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
     return()=>{cancelled=true;};
   },[startInvoiceId,invoices,company]);
 
-  const nextInvNo=useCallback(()=>{
-    const y1=new Date().getFullYear(), y2=y1+1;
-    const yr=`${String(y1).slice(-2)}-${String(y2).slice(-2)}`;
-    // Match all formats: NG-05/26-27, NG-57-2025/26, NG-044/2025-26, NG-57-2025/2026
-    const extractNum=invNo=>{
-      const m=(invNo||"").match(new RegExp(`^${invPrefix}-0*(\\d+)[-\\/]`));
-      return m?+m[1]:0;
-    };
-    // Only count invoices from current FY — match /26-27, -2026/xx, or /2026-xx formats
-    const isCurrFY=n=>{const s=n||"";return s.includes(`/${yr}`)||s.includes(`-${y1}/`)||s.includes(`/${y1}-`);};
-    const maxNo=invoices.filter(i=>i.type!=="proforma"&&isCurrFY(i.invNo)).reduce((mx,inv)=>Math.max(mx,extractNum(inv.invNo)),0);
-    return `${invPrefix}-${String(maxNo+1).padStart(2,"0")}/${yr}`;
-  },[invoices,company]);
+  // The series belongs to the financial year of the invoice's own date, not today's calendar year.
+  const nextInvNo=useCallback(date=>nextInvoiceNo(invoices,invPrefix,date||today()),[invoices,company]);
 
   // Atyahara's stock book rebuilds from invoices: its own sales, and NG invoices billed to it.
   const touchAtyStock=inv=>{if(company==="at"||(company==="ng"&&isToAtyahara(inv)))requestAtyStockRebuild();};
@@ -13122,6 +13137,22 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
       const err=new Error(`This invoice was updated by ${who} at ${when}. Reload latest before saving.`);
       err.code="STALE_RECORD";err.latest=latestInv;
       throw err;
+    }
+    /* A number is used once. Checked only when this save is what gives the invoice
+       its number — a new invoice, a renumbered one, a proforma turned into an
+       invoice — so two old invoices that already share a number can still be opened
+       and put right. Cancelled invoices keep their numbers, so they count too.
+       This sits before the stock update: a refused save must not move stock. */
+    if(!invIsProforma(inv)&&String(inv.invNo||"").trim()){
+      const all=Array.isArray(latestForVersion)?latestForVersion:invoices;
+      const stored=latestInv||invoices.find(i=>i.id===inv.id);
+      const numberIsNew=!stored||invIsProforma(stored)||invNoKey(stored.invNo)!==invNoKey(inv.invNo);
+      const twin=numberIsNew?all.find(i=>i.id!==inv.id&&!invIsProforma(i)&&invNoKey(i.invNo)===invNoKey(inv.invNo)):null;
+      if(twin){
+        const err=new Error(`Invoice number ${inv.invNo} is already used (${twin.invNo}, dated ${twin.date||"—"}${invCancelled(twin)?", cancelled":""}). The next free number is ${nextInvoiceNo(all,invPrefix,inv.date)}.`);
+        err.code="DUPLICATE_INVNO";err.twin=twin;
+        throw err;
+      }
     }
     // Diff-based stock update: restore old links then deduct new links.
     // This handles both new invoices (no old links) and edits (old links must be put back first).
@@ -13428,7 +13459,7 @@ Extract all line items. Currency from invoice (USD/JPY/EUR/INR). If buyer=consig
     const totalAmt=items.reduce((s,i)=>s+(+i.amt||0),0);
     // Try to match buyer to existing buyers list
     const matchedBuyer=buyers.find(b=>b.name?.toLowerCase()===ex.buyerName?.toLowerCase());
-    const d={...newDraft("commercial"),invNo:ex.invNo||nextInvNo(),date:ex.date||today(),dueDate:ex.dueDate||"",currency:ex.currency||"USD",terms:ex.terms||"T/T in advance",portLading:ex.portLading||"Mumbai, India",portDischarge:ex.portDischarge||ex.buyerCountry||ex.consigneeCountry||matchedBuyer?.port||matchedBuyer?.country||"",buyerId:matchedBuyer?.id||"",consigneeSameAsBuyer:!!ex.consigneeSameAsBuyer,consigneeName:ex.consigneeName||"",consigneeAddress:ex.consigneeAddress||"",consigneeCountry:ex.consigneeCountry||"",items,totalAmt,notes:ex.notes||"",termsText:ex.termsText||"",docData:fd.dataUrl};
+    const d={...newDraft("commercial"),invNo:ex.invNo||nextInvNo(ex.date),date:ex.date||today(),dueDate:ex.dueDate||"",currency:ex.currency||"USD",terms:ex.terms||"T/T in advance",portLading:ex.portLading||"Mumbai, India",portDischarge:ex.portDischarge||ex.buyerCountry||ex.consigneeCountry||matchedBuyer?.port||matchedBuyer?.country||"",buyerId:matchedBuyer?.id||"",consigneeSameAsBuyer:!!ex.consigneeSameAsBuyer,consigneeName:ex.consigneeName||"",consigneeAddress:ex.consigneeAddress||"",consigneeCountry:ex.consigneeCountry||"",items,totalAmt,notes:ex.notes||"",termsText:ex.termsText||"",docData:fd.dataUrl};
     // If buyer not matched, pre-fill name for manual matching
     if(!matchedBuyer&&ex.buyerName)d._extractedBuyerName=ex.buyerName;
     return d;
@@ -14378,7 +14409,17 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
   // Auto-compute dueDate when invoice date changes
   const handleDateChange=v=>{
     const due=new Date(new Date(v).getTime()+7*86400000).toISOString().slice(0,10);
-    setDraft(d=>({...d,date:v,dueDate:d.dueDate&&d.dueDate!==new Date(new Date(d.date||today()).getTime()+7*86400000).toISOString().slice(0,10)?d.dueDate:due}));
+    setDraft(d=>{
+      const next={...d,date:v,dueDate:d.dueDate&&d.dueDate!==new Date(new Date(d.date||today()).getTime()+7*86400000).toISOString().slice(0,10)?d.dueDate:due};
+      // A new invoice still on its automatic number follows its date into the right
+      // financial year: dated 30 March on 2 April, it takes last year's series.
+      // A number typed by hand, or one already saved, is left alone.
+      if(!isSaved&&!invIsProforma(d)&&d.invNo){
+        const pre=company==="at"?"AT":"NG",was=d.date||today();
+        if(invFyStart(v)!==invFyStart(was)&&d.invNo===nextInvoiceNo(invoices,pre,was))next.invNo=nextInvoiceNo(invoices,pre,v);
+      }
+      return next;
+    });
   };
   // All known accounting descriptions — read directly from the real accStock store
   const allAcctDescs=[...new Set([...accStock.map(s=>s.desc).filter(Boolean),...customsDescs.map(d=>d.desc).filter(Boolean)])].sort();
