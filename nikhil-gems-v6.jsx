@@ -14540,7 +14540,6 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
                     </td>
                     <td style={{padding:"5px 7px",minWidth:160}}>
                       <input value={item.customDesc||""} onChange={e=>si(idx,"customDesc",e.target.value)} style={{...CI,width:"100%",fontSize:11,color:C.inkMid,fontStyle:"italic"}} placeholder="e.g. Ganesha figurines carved in Corundum"/>
-                      {draft.twoCopies&&<input value={item.customerDesc||""} onChange={e=>si(idx,"customerDesc",e.target.value)} style={{...CI,width:"100%",fontSize:11,marginTop:4,borderStyle:"dashed"}} placeholder="Customer copy description (blank = same)" title="Two invoices is on: this text replaces the description on the customer copy only"/>}
                     </td>
                     <td style={{padding:"5px 7px"}}><input value={item.hsn||""} onChange={e=>si(idx,"hsn",e.target.value)} style={{...CI,width:55,textAlign:"center"}}/></td>
                     <td style={{padding:"5px 7px"}}><input type="number" value={item.qty} onChange={e=>si(idx,"qty",e.target.value)} style={{...CI,textAlign:"right",width:60}}/></td>
@@ -14562,6 +14561,41 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
             </tbody>
           </table>
         </div>
+        {draft.twoCopies&&(()=>{
+          const cell={padding:"6px 8px",borderBottom:`1px solid ${C.border}`,verticalAlign:"top",fontSize:12};
+          const num=v=>(+v||0).toFixed(2);
+          const side=(title,sub,customer)=>(
+            <div style={{flex:"1 1 340px",minWidth:0,border:`1px solid ${C.border}`,borderRadius:6,background:"#fff",overflow:"hidden"}}>
+              <div style={{padding:"8px 10px",background:customer?C.blueBg:C.tealBg,borderBottom:`1px solid ${C.border}`}}>
+                <div style={{fontSize:11,fontWeight:700,textTransform:"uppercase",letterSpacing:.5,color:customer?C.blue:C.teal}}>{title}</div>
+                <div style={{fontSize:10,color:C.inkFaint,marginTop:2}}>{sub}</div>
+              </div>
+              <table style={{width:"100%",borderCollapse:"collapse"}}><tbody>
+                {draft.items.map((item,idx)=>(
+                  <tr key={item.id}>
+                    <td style={{...cell,width:18,color:C.inkFaint}}>{idx+1}</td>
+                    <td style={cell}>
+                      {customer
+                        ?<textarea value={item.customerDesc||""} onChange={e=>si(idx,"customerDesc",e.target.value)} rows={2} placeholder={[item.acctDesc||item.desc,item.customDesc].filter(Boolean).join(" — ")||"Description on the customer copy"} style={{...CI,width:"100%",fontSize:12,resize:"vertical",boxSizing:"border-box"}}/>
+                        :<><input value={item.acctDesc||item.desc||""} onChange={e=>siAcctDesc(idx,e.target.value)} style={{...CI,width:"100%",fontSize:12}} placeholder="Customs description"/>
+                           <input value={item.customDesc||""} onChange={e=>si(idx,"customDesc",e.target.value)} style={{...CI,width:"100%",fontSize:11,marginTop:4,fontStyle:"italic",color:C.inkMid}} placeholder="Detail line (optional)"/></>}
+                    </td>
+                    <td style={{...cell,textAlign:"right",whiteSpace:"nowrap",color:C.inkMid}}>{formatInvQty(item.qty)} {item.unit} × {num(item.rate)}<br/><b style={{color:C.ink}}>{draft.currency} {num(item.amt)}</b></td>
+                  </tr>
+                ))}
+              </tbody></table>
+            </div>
+          );
+          return(
+            <div style={{padding:"12px 15px",borderTop:`1px solid ${C.border}`,background:C.card}}>
+              <div style={{display:"flex",gap:12,flexWrap:"wrap"}}>
+                {side("For Customs","Description as declared to customs",false)}
+                {side("For Customer","Blank line = same as customs",true)}
+              </div>
+              <div style={{fontSize:10,color:C.inkFaint,marginTop:6}}>Qty, rate and amount are the same on both copies: they come from the line above. Switch copies to print in Preview.</div>
+            </div>
+          );
+        })()}
         <div style={{padding:"10px 15px",borderTop:`1px solid ${C.border}`,background:C.card}}>
           {(()=>{const totals=qtyTotals(draft.items);return totals.length>0&&(
             <div style={{display:"flex",justifyContent:"flex-end",gap:12,alignItems:"center",marginBottom:6}}>
