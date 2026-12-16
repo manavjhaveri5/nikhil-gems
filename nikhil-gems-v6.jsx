@@ -14123,6 +14123,22 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
     }
     setPrinting(false);
   };
+  // Two invoices: print the customer copy straight from the form. Saves the invoice (so the
+  // customer copy's edits are kept) but doesn't add to the print count — that's the customs copy's.
+  const printCustomerCopy=async()=>{
+    if(printing)return;
+    setPrinting(true);
+    try{
+      const w=window.open("","_blank");
+      if(w){w.document.write(wrapInvDoc(draft.invNo,[buildInvBodyHTML(customerCopyOfInv(draft,buyers),buyers,company)]));w.document.close();w.focus();setTimeout(()=>w.print(),600);}
+      else showToast?.("Allow pop-ups to print this invoice");
+      await onSave?.(draft,{navigateAway:false});
+      showToast?.("Customer copy printed · invoice saved");
+    }catch(e){
+      showToast?.(isConflictError(e)?"This invoice changed in another tab. Reload latest before printing.":"Printed, but the save didn't go through: "+(e?.message||"check connection"));
+    }
+    setPrinting(false);
+  };
 	  const co=companyProfileFromKey(company);
 
   /* Valuation certificate: the same request typed out every time, to the same
@@ -14529,7 +14545,9 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
           <button className="bs" onClick={onPreview}>👁 Preview</button>
           <InvoiceSheetMenu inv={draft} buyers={buyers} company={company} onError={showToast}/>
           {isSaved&&!invCancelled(draft)&&
-            <button className="bs" disabled={printing} onClick={printDraft} title="Prints and marks this invoice as printed">{printing?"Printing…":invPrinted(draft)?"🖨 Reprint":"🖨 Print"}</button>}
+            <button className="bs" disabled={printing} onClick={printDraft} title="Prints and marks this invoice as printed">{printing?"Printing…":(invPrinted(draft)?"🖨 Reprint":"🖨 Print")+(draft.twoCopies?" customs":"")}</button>}
+          {isSaved&&!invCancelled(draft)&&draft.twoCopies&&
+            <button className="bs" disabled={printing} onClick={printCustomerCopy} style={{color:C.blue,borderColor:C.blue,background:C.blueBg}} title="Prints the For Customer copy (saves the invoice, print count unchanged)">🖨 Print customer</button>}
           {printedLock&&<button className="bs" onClick={()=>{if(window.confirm("This invoice has already been printed. Edit it anyway?\n\nIf the printed copy is already with the buyer, cancel this invoice and raise a new one instead."))setUnlocked(true);}}>✏ Edit anyway</button>}
           {invCancelled(draft)
             ?<button className="bs" onClick={()=>{if(window.confirm("Reinstate this invoice? It becomes editable again"+(draft.stockRestoredOnCancel?" and its stock is deducted from inventory again.":"."))) onReinstate?.(draft);}}>↩ Reinstate</button>
