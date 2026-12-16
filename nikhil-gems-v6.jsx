@@ -2016,7 +2016,7 @@ function VendorsApp({onHome,startVendor}){
     let docProps={docData:dataUrl,billName:fileName};
     try{const{url,ext}=await uploadBillDoc(purchaseId,dataUrl);docProps={docUrl:url,docExt:ext,billName:fileName};}catch(e){}
     const upd=purchases.map(p=>p.id!==purchaseId?p:{...p,...docProps});
-    setPurchases(upd);await savePurchasesK(upd);showToast("File attached");
+    setPurchases(upd);await savePurchasesK(upd,KEYS.purchases);showToast("File attached");
   };
   const attachDocToExpense=async(expId,dataUrl,fileName)=>{
     let receipt=dataUrl;
@@ -10140,13 +10140,17 @@ async function uploadBillDoc(billId,dataUrl){
 
 // Save purchases stripping embedded base64 photos — keeps Supabase row small.
 // docUrl (storage URL) is preserved so the image stays accessible.
-async function savePurchasesK(list){
+/* `key` is the purchase list to write. This function sits at module level, where KEYS
+   is the imported Nikhil Gems set — so a screen with a company switch (Purchases,
+   Vendors) must pass its own KEYS.purchases, or an Atyahara edit lands in the
+   Nikhil Gems list. */
+async function savePurchasesK(list,key=KEYS.purchases){
   // Strip docData before persisting — large base64 blobs should not go to DB
   const slim=list.map(p=>p.docData?{...p,docData:undefined}:p);
   // Use saveK so the shared in-memory cache is updated immediately.
   // Without this, StockApp would still read stale cache when the user navigates
   // to the Stock tab after confirming a bill in Purchases.
-  await saveK(KEYS.purchases,slim);
+  await saveK(key,slim);
 }
 // Which region a show sits in. Stock picks this up as its region stamp when it is
 // sent to a show — from the Stock module or from the show's own Stock tab, so both
@@ -10342,7 +10346,7 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     }
     setView("list");setExpandBill(null);setDraft(null);setFileData(null);
     showToast(savedItem.status==="pending"?"Bill saved as pending":`Bill saved${newPhysicalItems.length?` · ${newPhysicalItems.length} physical item${newPhysicalItems.length!==1?"s":""} added`:""}`);
-    try{await savePurchasesK(updated);if(isAt)requestAtyStockRebuild();logActivity({user:"Admin",action:"created",module:"purchases",label:`Purchase bill: ${savedItem.supplier||"vendor"} · ${savedItem.billNumber||savedItem.id.slice(0,6)}`,targetId:savedItem.id,targetMod:"purchases"});}catch(e){showToast("⚠ Saved locally — sync failed: "+e.message);}
+    try{await savePurchasesK(updated,KEYS.purchases);if(isAt)requestAtyStockRebuild();logActivity({user:"Admin",action:"created",module:"purchases",label:`Purchase bill: ${savedItem.supplier||"vendor"} · ${savedItem.billNumber||savedItem.id.slice(0,6)}`,targetId:savedItem.id,targetMod:"purchases"});}catch(e){showToast("⚠ Saved locally — sync failed: "+e.message);}
     onBillSaved?.(savedItem);
   },[purchases,vendors,upsertVendor,accStock,stock,onBillSaved]);
 
@@ -10364,13 +10368,13 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     setPurchases(upd);
     setView("list");setExpandBill(null);
     showToast(`${newSI.length} stock item${newSI.length!==1?"s":""} added to inventory`);
-    try{await savePurchasesK(upd);}catch(e){showToast("⚠ Purchases sync failed: "+e.message);}
+    try{await savePurchasesK(upd,KEYS.purchases);}catch(e){showToast("⚠ Purchases sync failed: "+e.message);}
   },[expandBill,purchases,stock]);
 
   const handleSavePO=useCallback(async item=>{
     await upsertVendor(item.supplier);
     const updated=[item,...purchases.filter(p=>p.id!==item.id)];
-    setPurchases(updated);await savePurchasesK(updated);
+    setPurchases(updated);await savePurchasesK(updated,KEYS.purchases);
     if(item.followUpDate){
       const calData=await loadK(CAL_KEY)||[];
       const events=Array.isArray(calData)?calData:[];
@@ -10394,7 +10398,7 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     const autoClose=fullyReceived||fullyPaid;
     const saved={...item,...(autoClose&&item.status!=="closed"?{status:"closed"}:{})};
     const updated=[saved,...purchases.filter(p=>p.id!==item.id)];
-    setPurchases(updated);await savePurchasesK(updated);
+    setPurchases(updated);await savePurchasesK(updated,KEYS.purchases);
     showToast(autoClose&&item.status!=="closed"?"PO closed — fully "+(fullyPaid?"paid":"received"):"Progress saved");
     setDetail({...saved});
   },[purchases]);
@@ -10412,7 +10416,7 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     const updated=upd.find(p=>p.id===id);
     setDetail(updated);
     showToast("Payment updated");
-    try{await savePurchasesK(upd);}catch(e){showToast("⚠ Saved locally — sync failed: "+e.message);}
+    try{await savePurchasesK(upd,KEYS.purchases);}catch(e){showToast("⚠ Saved locally — sync failed: "+e.message);}
   },[purchases]);
 
   const attachBillDocument=useCallback(async(id,dataUrl,fileName)=>{
@@ -10429,7 +10433,7 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     setPurchases(upd);
     const updated=upd.find(p=>p.id===id);
     setDetail(updated);
-    await savePurchasesK(upd);
+    await savePurchasesK(upd,KEYS.purchases);
     showToast("Bill PDF attached");
   },[purchases]);
 
@@ -10613,10 +10617,10 @@ IMPORTANT: supplierName must be the FULL business name. Extract every line item 
         </>
       )}
       {loaded&&view==="list"&&detail&&(detail.type==="po"
-        ?<PODetail po={detail} onBack={()=>setDetail(null)} onEdit={()=>{setDraft({...detail});setDetail(null);setView("po");}} onUpdate={handleUpdatePO} onConvertToBill={handleConvertToBill} onDelete={async()=>{const upd=purchases.filter(p=>p.id!==detail.id);setPurchases(upd);await savePurchasesK(upd);setDetail(null);showToast("Order deleted");}}/>
+        ?<PODetail po={detail} onBack={()=>setDetail(null)} onEdit={()=>{setDraft({...detail});setDetail(null);setView("po");}} onUpdate={handleUpdatePO} onConvertToBill={handleConvertToBill} onDelete={async()=>{const upd=purchases.filter(p=>p.id!==detail.id);setPurchases(upd);await savePurchasesK(upd,KEYS.purchases);setDetail(null);showToast("Order deleted");}}/>
         :<BillDetail bill={detail} onBack={()=>setDetail(null)} onUpdatePayment={updatePayment} onAttachBill={attachBillDocument} onExpand={()=>{setExpandBill(detail);setDetail(null);setView("expand");}} onEdit={()=>{setDraft({...detail});setDetail(null);setView("verify");}} onGoToVendor={onGoToVendor} onDelete={async()=>{
           const upd=purchases.filter(p=>p.id!==detail.id);
-          setPurchases(upd);await savePurchasesK(upd);
+          setPurchases(upd);await savePurchasesK(upd,KEYS.purchases);
           // Cascade: remove physical stock items created from this bill
           const curStock=await loadKFresh(KEYS.stock)||[];
           const linked=curStock.filter(s=>s.billId===detail.id);
