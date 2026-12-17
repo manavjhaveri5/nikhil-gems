@@ -8,6 +8,10 @@
    and shelf place are filled in only where the listing has none. */
 import { useEffect, useState } from "react";
 import { C } from "./lmTheme.js";
+import { linkOf } from "./listingChannels.js";
+
+// Is the listing on sale on eartheditions.co now? When it isn't, the merge offers to put it there.
+export const onStoreNow = form => { const k = linkOf(form, "store"); return k.linked && k.status === "active"; };
 
 const serif = "'Cormorant Garamond',Georgia,serif";
 export const ETSY_MAX = 10;   // Etsy holds ten photos and one video
@@ -27,6 +31,7 @@ export function mergeStart(form, merge) {
     video: form.video || (merge.videos || [])[0] || "",
     size: form.size ? "" : (merge.size || ""),
     weight: form.weight ? "" : (merge.weight || ""),
+    store: !onStoreNow(form),
   };
 }
 
@@ -184,6 +189,15 @@ export function MergeConfirm({ form, merge, mg, setMg, places = [] }) {
       {(!form.linked_stock_id && merge.linked_stock_id || !form.officeLocation && merge.officeLocation) &&
         <div style={line}><span style={{ color: C.inkMid }}>Stock card and place</span><span style={{ color: C.ink, fontWeight: 600 }}>{merge.stock_label || "this piece's card"}{merge.officeLocation ? ` · 📍 ${merge.officeLocation}` : ""} <span style={{ color: C.inkFaint, fontWeight: 500 }}>· added</span></span></div>}
     </div>
+    {!onStoreNow(form) && (
+      <label style={{ display: "flex", gap: 10, alignItems: "flex-start", background: C.surface, border: `1.5px solid ${mg.store ? C.green : C.border}`, borderRadius: 10, padding: "10px 12px", cursor: "pointer" }}>
+        <input type="checkbox" checked={!!mg.store} onChange={e => setMg(x => ({ ...x, store: e.target.checked }))} style={{ width: 16, height: 16, margin: "2px 0 0", accentColor: C.green }} />
+        <span style={{ flex: 1 }}>
+          <span style={{ display: "block", fontSize: 13.5, fontWeight: 800, color: C.ink }}>Also put it on sale on Earth Editions</span>
+          <span style={{ display: "block", fontSize: 11.5, color: C.inkMid, marginTop: 2 }}>This listing isn't on eartheditions.co{merge.dupOn?.includes("Earth Editions") ? ", and the copy that is there is the one being taken down" : ""}. Ticked, it goes on sale there now at its own price. No fee.</span>
+        </span>
+      </label>
+    )}
     <div style={{ fontSize: 12.5, color: C.inkMid, lineHeight: 1.5 }}>
       {places.length ? <>It is updated where it already is: <b style={{ color: C.ink }}>{places.join(", ")}</b>. Nothing is listed anew and nothing is renewed.</> : "It is an ERP draft, so only the draft changes."}
       {" "}Piece {merge.n} is then set aside as part of this listing{merge.dupOn?.length ? <>, and <b style={{ color: C.red }}>the separate listing made for it is taken down from {merge.dupOn.join(", ")} and deleted</b></> : merge.draft ? ", and the separate draft made for it is taken away" : ""}.

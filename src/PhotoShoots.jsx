@@ -459,6 +459,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     if (r.ok) { setDetail(g, { listing_id: "", listed: [], written_at: "" }); setAllListings(a => Array.isArray(a) ? a.filter(x => x.id !== id) : a); flash(`Piece ${g.n}: its second listing is taken down. Only the one it was merged into remains.`); }
     else flash(`Piece ${g.n}: its second listing is still up (${r.failed.join("; ")}). Take it down in Listing Manager.`);
   };
+  // The listing a piece was merged into, opened in the steps: to put it on Earth Editions, change its price, publish.
+  const openMerged = g => { const id = (detailsRef.current[g.id] || {}).reshoot_listing_id; if (id) setListingFor(x => ({ id, gid: g.id, n: (x?.n || 0) + 1, pick: ["store"] })); };
   const mergeInto = async (g, l) => {
     let d = detailsRef.current[g.id] || details[g.id] || {};
     const type = l.type === "repeatable" ? "repeatable" : "unique";
@@ -567,9 +569,17 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      after the box has gone, and when the shoot is opened. */
   const checkListed = async g => {
     const d = detailsRef.current[g.id] || {};
-    if (!d.listing_id) return;
-    const l = await getListingRow(d.listing_id).catch(() => null);
+    // A piece that went onto a listing we already had: where that listing is now.
+    const mergedTo = statusOf(g) === "skipped" && d.reshoot_listing_id ? d.reshoot_listing_id : "";
+    if (!d.listing_id && !mergedTo) return;
+    const l = await getListingRow(mergedTo || d.listing_id).catch(() => null);
     if (!l) return;
+    if (mergedTo) {
+      const on = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked)
+        .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", state: k.status || "", url: k.live || "" }));
+      if (JSON.stringify(d.merged_on || []) !== JSON.stringify(on)) setDetail(g, { merged_on: on });
+      return;
+    }
     const listed = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked)
       .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", url: k.live || "",
         // Uploaded to Etsy and waiting its turn in the queue: as good as listed, it goes live by itself.
@@ -581,7 +591,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   useEffect(() => {
     if (!shoot || checkedOnce.current || !groups.length) return;
     checkedOnce.current = true;
-    groups.filter(g => statusOf(g) === "approved").slice(0, 60).forEach(g => checkListed(g));
+    groups.filter(g => statusOf(g) === "approved" || (statusOf(g) === "skipped" && details[g.id]?.reshoot_listing_id)).slice(0, 60).forEach(g => checkListed(g));
   }, [shoot, groups]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The steps box closed: back to the shoot, or straight on to the next piece still to list.
@@ -786,7 +796,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)}
+              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)} onOpenMerged={() => openMerged(g)}
               naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
@@ -915,7 +925,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ onSame, onLinkLater, onTakeDown, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -1093,6 +1103,14 @@ export function PieceCard({ onSame, onLinkLater, onTakeDown, g, d, status, busy,
                 ? <div style={{ color: C.red, fontWeight: 700, marginTop: 3 }}>⚠ The listing made for this piece alone is still on {d.listed.map(x => x.label).join(", ")}. {onTakeDown ? <button onClick={() => { if (confirm(`Take the second listing down from ${d.listed.map(x => x.label).join(", ")} and delete it? On Etsy that is a real delete.`)) onTakeDown(); }}
                     style={{ marginLeft: 6, padding: "4px 10px", borderRadius: 8, border: "none", background: C.red, color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Take it down now</button> : "Take it down in Listing Manager so there aren't two."}</div>
                 : <div style={{ color: C.inkFaint }}>No new listing was made from this piece.</div>}
+              {/* Where the listing it went onto is now, so a piece is never left on sale nowhere without it showing. */}
+              {d.reshoot_listing_id ? <div style={{ marginTop: 5, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                {Array.isArray(d.merged_on) && (d.merged_on.some(x => x.live)
+                  ? d.merged_on.map(x => x.url ? <a key={x.key} href={x.url} target="_blank" rel="noreferrer" style={{ fontSize: 11, fontWeight: 700, borderRadius: 20, padding: "2px 9px", textDecoration: "none", color: x.live ? "#fff" : C.amber, background: x.live ? C.green : C.amberBg }}>{x.label}{x.live ? "" : ` · ${x.state === "expired" ? "expired" : "not on sale"}`} ↗</a> : null)
+                  : <span style={{ color: C.red, fontWeight: 700 }}>⚠ That listing isn't on sale anywhere right now{d.merged_on.length ? ` (${d.merged_on.map(x => `${x.label}: ${x.state || "off"}`).join(", ")})` : ""}.</span>)}
+                {onOpenMerged && <button onClick={onOpenMerged} style={{ padding: "4px 10px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Open that listing →</button>}
+              </div>
+                : d.merged && <div style={{ color: C.amber, fontWeight: 700, marginTop: 3 }}>It is an Etsy-only listing with no ERP copy, so it can't be put on Earth Editions from here. If it has expired, renew it from the Renew tab.</div>}
             </div>
           )}
           {listed.length > 0 && (

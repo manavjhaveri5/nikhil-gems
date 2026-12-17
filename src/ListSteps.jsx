@@ -8,7 +8,7 @@ import { CHANNELS, linkOf, tradeRefOnly, isEtsyKey, statusShort, statusLong } fr
 import { storeSettings, storePriceFor } from "./StoreApp.jsx";
 import { chooseEtsyPublish } from "./etsyQueue.jsx";
 import { recommendCarriers, carrierLabel } from "./shipping.js";
-import { MergePhotos, MergeConfirm, mergeStart, mergePatch } from "./MergeSteps.jsx";
+import { MergePhotos, MergeConfirm, mergeStart, mergePatch, onStoreNow } from "./MergeSteps.jsx";
 
 const serif = "'Cormorant Garamond',Georgia,serif";
 const DAY = 86400000;
@@ -484,7 +484,9 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     setMerging(true);
     setTimeout(() => setMerging(false), 12000);   // a save that was turned back leaves the button usable again
     if (next) onNext?.();
-    onApply(mergeFields(), {}, { live: false, liveKeys: [], skipKeys: [] });
+    // Earth Editions too, when ticked and it isn't on sale there: the one place a merge may add.
+    const store = !!mg.store && !onStoreNow(form);
+    onApply(mergeFields(), store ? { store: true } : {}, { live: store, liveKeys: store ? ["store"] : [], skipKeys: [] });
   };
 
   const money = (field, cur, placeholder) => (
