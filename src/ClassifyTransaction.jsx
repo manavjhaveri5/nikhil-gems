@@ -149,7 +149,10 @@ const ClassifyTransactionModal = forwardRef(function ClassifyTransactionModal({
     const hay = `${txn.notes || ""} ${txn.payee || ""}`.toLowerCase().replace(/\s+/g, "");
     return interPickerInvs.find(inv => { const n = interInvNo(inv).toLowerCase().replace(/\s+/g, ""); return n && hay.includes(n); })?.id || "";
   })();
-  const [interCoInvId, setInterCoInvId] = useState(txn.classifiedRef?.interCoInvoiceId || guessedInterId);
+  // One payment can pay several of the other company's invoices, so this is a set.
+  const [interCoInvIds, setInterCoInvIds] = useState(() => new Set(txn.classifiedRef?.interCoInvoiceIds || (txn.classifiedRef?.interCoInvoiceId ? [txn.classifiedRef.interCoInvoiceId] : guessedInterId ? [guessedInterId] : [])));
+  const interCoInvId = interCoInvIds.size ? [...interCoInvIds][0] : "";
+  const toggleInterInv = id => setInterCoInvIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const [showSettledInter, setShowSettledInter] = useState(false);
   const [selectedInvIds, setSelectedInvIds] = useState(() => new Set(txn.classifiedRef?.invoiceIds || (txn.classifiedRef?.invoiceId ? [txn.classifiedRef.invoiceId] : [])));
   const [linkedInvId, setLinkedInvId] = useState(txn.classifiedRef?.linkedInvoiceId || "");
@@ -537,9 +540,12 @@ const ClassifyTransactionModal = forwardRef(function ClassifyTransactionModal({
       // invoices — the payee marks the invoice paid when they classify the *receipt* in
       // their books. Writing it from the payer's side too would record the same money
       // twice (once here, once when they classify it), so this only records the link.
-      const inv = interPickerInvs.find(i => i.id === interCoInvId);
-      const total = invTotal(inv), already = invPaid(inv), due = Math.max(0, total - already);
-      classifiedRef = { interCo: true, linkOnly: true, interCoKey: interCo.otherKey, interCoCompany: interCo.otherName, interCoInvoiceId: inv.id, invNumber: interInvNo(inv), vendorName: interCo.otherName, paymentAmount: txnAmt, paymentCurrency: cur, invoiceTotal: total, invoiceDue: due, ...(due <= 0.01 ? { settledLinkOnly: true } : {}) };
+      // Several invoices: the payment is shared out oldest first, each up to what is due.
+      const picked = interPickerInvs.filter(i => interCoInvIds.has(i.id)).sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+      let left = txnAmt;
+      const interCoAllocations = picked.map(inv => { const total = invTotal(inv), due = Math.max(0, total - invPaid(inv)), amount = Math.round(Math.min(due, Math.max(0, left)) * 100) / 100; left -= amount; return { invoiceId: inv.id, invNumber: interInvNo(inv), invoiceTotal: total, invoiceDue: due, amount }; });
+      const first = interCoAllocations[0], totalDue = interCoAllocations.reduce((s, a) => s + a.invoiceDue, 0), totalInv = interCoAllocations.reduce((s, a) => s + a.invoiceTotal, 0);
+      classifiedRef = { interCo: true, linkOnly: true, interCoKey: interCo.otherKey, interCoCompany: interCo.otherName, interCoInvoiceId: first.invoiceId, interCoInvoiceIds: picked.map(i => i.id), invNumber: interCoAllocations.map(a => a.invNumber).join(", "), invNumbers: interCoAllocations.map(a => a.invNumber), ...(picked.length > 1 && { interCoAllocations }), vendorName: interCo.otherName, paymentAmount: txnAmt, paymentCurrency: cur, invoiceTotal: totalInv, invoiceDue: totalDue, ...(totalDue <= 0.01 ? { settledLinkOnly: true } : {}), ...(left > 0.01 && totalDue > 0.01 ? { overpaidBy: Math.round(left * 100) / 100 } : {}) };
     } else if (classType === "vendor_bill") {
       let remaining = txnAmt;
       const billUpdates = [];
@@ -759,28 +765,33 @@ const ClassifyTransactionModal = forwardRef(function ClassifyTransactionModal({
           {classType === "vendor_bill" && interCo?.active && (interInvs.length > 0 || interSettledInvs.length > 0) && (
             <div style={{ padding: "10px 12px", background: C.tealBg, border: `1px solid ${C.teal}66`, borderRadius: 9 }}>
               <div style={{ fontSize: 12, fontWeight: 900, color: C.ink }}>✨ Paying {interCo.otherName}</div>
-              <div style={{ fontSize: 11, color: C.inkMid, margin: "2px 0 8px" }}>Link this payment to the {interCo.otherName} invoice it pays — reference only. {interCo.otherName}'s invoice is marked paid when the receipt is classified in {interCo.otherName}'s own ledger.</div>
+              <div style={{ fontSize: 11, color: C.inkMid, margin: "2px 0 8px" }}>Tick every {interCo.otherName} invoice this payment pays — reference only. {interCo.otherName}'s invoice is marked paid when the receipt is classified in {interCo.otherName}'s own ledger.</div>
+              {interCoInvIds.size > 1 && (() => {
+                const picked = interPickerInvs.filter(i => interCoInvIds.has(i.id));
+                const due = picked.reduce((s, i) => s + Math.max(0, invTotal(i) - invPaid(i)), 0), diff = txnAmt - due;
+                return <div style={{ marginBottom: 8, padding: "7px 9px", background: C.surface, border: `1px solid ${C.teal}66`, borderRadius: 7, fontSize: 11, color: C.ink }}><b>{picked.length} invoices</b> · due ₹{due.toLocaleString("en-IN", { minimumFractionDigits: 2 })} · this payment ₹{txnAmt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}{Math.abs(diff) > 0.01 ? ` · ${diff > 0 ? "₹" + diff.toLocaleString("en-IN", { minimumFractionDigits: 2 }) + " more than due" : "₹" + (-diff).toLocaleString("en-IN", { minimumFractionDigits: 2 }) + " short"}` : " · exact"}. Shared out oldest invoice first.</div>;
+              })()}
               <div style={{ maxHeight: 220, overflowY: "auto", display: "grid", gap: 6 }}>
                 {interInvs.map(inv => {
-                  const sel = interCoInvId === inv.id, total = invTotal(inv), paid = invPaid(inv), due = Math.max(0, total - paid), likely = guessedInterId === inv.id;
+                  const sel = interCoInvIds.has(inv.id), total = invTotal(inv), paid = invPaid(inv), due = Math.max(0, total - paid), likely = guessedInterId === inv.id;
                   const buyerName = interCo.buyers?.find(b => b.id === inv.buyerId)?.name || inv.buyerName || inv.buyer || interCo.selfName;
-                  return <button key={inv.id} onClick={() => setInterCoInvId(sel ? "" : inv.id)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "9px 12px", background: sel ? C.card : C.surface, border: `1.5px solid ${sel ? C.teal : C.border}`, borderRadius: 7, cursor: "pointer", textAlign: "left" }}>
-                    <div style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${sel ? C.teal : C.border}`, background: sel ? C.teal : "transparent", flexShrink: 0 }} />
+                  return <button key={inv.id} onClick={() => toggleInterInv(inv.id)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "9px 12px", background: sel ? C.card : C.surface, border: `1.5px solid ${sel ? C.teal : C.border}`, borderRadius: 7, cursor: "pointer", textAlign: "left" }}>
+                    <div style={{ width: 16, height: 16, borderRadius: 4, border: `2px solid ${sel ? C.teal : C.border}`, background: sel ? C.teal : "transparent", flexShrink: 0 }} />
                     <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 12, fontWeight: 800, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{interInvNo(inv) || "(no number)"}{likely && <span style={{ marginLeft: 6, fontSize: 9, fontWeight: 900, color: C.teal }}>✨ LIKELY</span>}</div><div style={{ fontSize: 11, color: C.inkFaint }}>{buyerName} · {fmtDate(inv.date)} · {inv.status || "-"}</div></div>
                     <div style={{ textAlign: "right", flexShrink: 0, minWidth: 128 }}><div style={{ fontSize: 10, color: C.inkFaint }}>Invoice ₹{total.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</div><div style={{ fontSize: 10, color: C.inkFaint }}>Paid ₹{paid.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</div><div style={{ fontSize: 12, fontWeight: 800, color: C.red }}>Due ₹{due.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</div></div>
                   </button>;
                 })}
                 {interSettledInvs.length > 0 && <button type="button" onClick={() => setShowSettledInter(v => !v)} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.inkMid, borderRadius: 7, padding: "8px 10px", fontSize: 11, fontWeight: 800, cursor: "pointer", textAlign: "left" }}>{showSettledInter ? "Hide" : "Show"} {interSettledInvs.length} settled/closed invoice{interSettledInvs.length === 1 ? "" : "s"}</button>}
                 {showSettledInter && interSettledInvs.map(inv => {
-                  const sel = interCoInvId === inv.id, total = invTotal(inv), paid = invPaid(inv), likely = guessedInterId === inv.id;
+                  const sel = interCoInvIds.has(inv.id), total = invTotal(inv), paid = invPaid(inv), likely = guessedInterId === inv.id;
                   const buyerName = interCo.buyers?.find(b => b.id === inv.buyerId)?.name || inv.buyerName || inv.buyer || interCo.selfName;
-                  return <button key={inv.id} type="button" onClick={() => setInterCoInvId(sel ? "" : inv.id)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "9px 12px", background: sel ? C.card : C.surface, border: `1.5px solid ${sel ? C.teal : C.border}`, borderRadius: 7, cursor: "pointer", textAlign: "left" }}>
-                    <div style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${sel ? C.teal : C.border}`, background: sel ? C.teal : "transparent", flexShrink: 0 }} />
+                  return <button key={inv.id} type="button" onClick={() => toggleInterInv(inv.id)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "9px 12px", background: sel ? C.card : C.surface, border: `1.5px solid ${sel ? C.teal : C.border}`, borderRadius: 7, cursor: "pointer", textAlign: "left" }}>
+                    <div style={{ width: 16, height: 16, borderRadius: 4, border: `2px solid ${sel ? C.teal : C.border}`, background: sel ? C.teal : "transparent", flexShrink: 0 }} />
                     <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 12, fontWeight: 800, color: C.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{interInvNo(inv) || "(no number)"}{likely && <span style={{ marginLeft: 6, fontSize: 9, fontWeight: 900, color: C.teal }}>✨ LIKELY</span>}</div><div style={{ fontSize: 11, color: C.inkFaint }}>{buyerName} · {fmtDate(inv.date)} · {inv.status || "closed"}</div></div>
                     <div style={{ textAlign: "right", flexShrink: 0, minWidth: 128 }}><div style={{ fontSize: 10, color: C.inkFaint }}>Invoice ₹{total.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</div><div style={{ fontSize: 10, color: C.inkFaint }}>Paid ₹{paid.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</div><div style={{ fontSize: 11, fontWeight: 800, color: C.green || C.teal }}>Already settled · link only</div></div>
                   </button>;
                 })}
-                {showSettledInter && interSettledInvs.some(inv => inv.id === interCoInvId) && <div style={{ padding: "7px 9px", background: C.goldLight, border: `1px solid ${C.gold}66`, borderRadius: 7, fontSize: 11, color: C.ink }}>This invoice is already settled in {interCo.otherName}; selecting it links this payment without adding it again.</div>}
+                {showSettledInter && interSettledInvs.some(inv => interCoInvIds.has(inv.id)) && <div style={{ padding: "7px 9px", background: C.goldLight, border: `1px solid ${C.gold}66`, borderRadius: 7, fontSize: 11, color: C.ink }}>This invoice is already settled in {interCo.otherName}; selecting it links this payment without adding it again.</div>}
               </div>
             </div>
           )}
