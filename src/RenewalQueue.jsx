@@ -2,8 +2,8 @@
    time, with what each has done — how long it's been up, what it has sold
    over its life and lately, how many people favourited it — and a suggestion,
    so renewing is a decision rather than a reflex. Three stages:
-   1. Manav decides (renew it as it is in one press, give it to the team with
-      what to fix first and where it should sell, or don't renew);
+   1. Manav decides, one listing or many ticked at once (renew it as it is in
+      one press, give it to the team with what to fix first, or don't renew);
    2. the team works down what he gave them as numbered steps (check or make
       its stock card, type its size, add photos) and sends each card back;
    3. Manav checks what they did and makes it live himself.
@@ -16,21 +16,20 @@
    sold yet is still worth a term. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { C, FI, mob } from "./lmTheme.js";
-import { loadK, loadKFresh, upsertItemK, deleteItemK, DEMO_MODE } from "./utils.js";
+import { loadK, loadKFresh, upsertItemK, upsertItemsK, deleteItemK, DEMO_MODE } from "./utils.js";
 import { uploadToStorage } from "./storageUtils.js";
 import { CHANNELS } from "./listingChannels.js";
 
 export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title, note? }]
-/* Manav's plan for a piece, made in Review one by one: worth renewing or not, a
-   new price, reshoot it in sunlight, link it to its stock card, and a note.
-   Madiha sees it on the piece's card; Renew opens the steps at the new price.
-   "Not worth it" also files a skip, with the note, so it leaves the queue. */
+/* Manav's plan for a piece: what the team does before it is renewed (link its
+   stock card, add its size, reshoot it) and a note. They see it on the piece's
+   card. Older plans can also carry a price and the places to sell it; those
+   are set on the sheet in step 3 now. */
 export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" | "skip" | "later", price, reshoot, shootPhoto, shootVideo, link, dims, note, by, at, title, until? }]
-/* "Later": put out of Manav's review for LATER_DAYS, then back in it as not
-   reviewed. Madiha's list leaves it alone (it isn't a renew). */
+/* "Later" (from the old one-by-one screen): off Manav's list for LATER_DAYS,
+   then back on it. The team's list leaves it alone (it isn't a renew). */
 const LATER_DAYS = 10;
 const resting = p => p?.verdict === "later" && Date.parse(p.until || "") > Date.now();
-const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
 /* What the team works on: only what Manav said to renew. A "don't renew" is
    a skip and nothing more; its note stays with it under Done. */
 const remark = p => p?.verdict === "renew";
@@ -59,9 +58,6 @@ const teamSteps = (plan, card) => {
       said: [plan.newPhotos && `${plan.newPhotos} photo${plan.newPhotos > 1 ? "s" : ""}`, plan.newVideo && "video"].filter(Boolean).join(" + ") },
   ].filter(Boolean);
 };
-/* The queue carries Etsy's small thumbnail; the review shows the photo at full
-   quality, the file exactly as it was uploaded to Etsy. */
-const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_fullxfull.");
 // IndexedDB keys (see store below); the -v1 names were localStorage, and are cleared.
 const QUEUE_CACHE = "queue", STATS_CACHE = "stats", LEDGER_CACHE = "ledger-v2", BRIEFS_CACHE = "briefs";
 const OLD_LS_KEYS = ["ng-renew-queue-v1", "ng-renew-stats-v1", "ng-renew-ledger-v1"];
@@ -347,7 +343,7 @@ const TONE = {
   "":    { label: "…",     fg: "var(--c-inkFaint)", bg: "var(--c-card)" },
 };
 
-export default function RenewalQueue({ listings = [], stock = [], getToken, onRenew, showToast, who = "", onCount, admin = false, onLinkStock, onSaveStock, onRenewed, onSold, onUnsold, onPublish, salePct = 25, storeFrom }) {
+export default function RenewalQueue({ listings = [], stock = [], getToken, onRenew, showToast, who = "", onCount, admin = false, onLinkStock, onSaveStock, onRenewed, onSold, onUnsold, onPublish, onMedia, salePct = 25, storeFrom }) {
   const [ready, setReady] = useState(false);   // the caches are read back from IndexedDB
   const [queue, setQueue] = useState(null);     // { at, data }
   const [loading, setLoading] = useState(false);
@@ -367,7 +363,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const [mode, setModeRaw] = useState(admin ? "decide" : "todo");
   // Once someone picks a screen, the default further down leaves it alone.
   const pickedMode = useRef(false);
-  const setMode = m => { pickedMode.current = true; setModeRaw(m); setShown(PAGE); setReview(null); };
+  const setMode = m => { pickedMode.current = true; setModeRaw(m); setShown(PAGE); setPicked(new Set()); };
   const [view, setView] = useState("expired");      // decide: expired | ending
   const [doneView, setDoneView] = useState("renewed");   // done: renewed | skipped
   const [sort, setSort] = useState("first");        // first | recent | best | price
@@ -380,7 +376,11 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const [q, setQ] = useState("");                   // search: title, SKU, stock card or listing id
   const [opening, setOpening] = useState("");
   const [plans, setPlans] = useState([]);
-  const [review, setReview] = useState(null);       // { list: the cards as they stood, i }
+  const [picked, setPicked] = useState(() => new Set());   // decide: listings ticked, for one action on all of them
+  const [bulk, setBulk] = useState(null);           // the run on the ticked ones: { what, total, done }
+  const [fails, setFails] = useState({});           // listing id → why the last press left it as it was
+  const [tallyAll, setTallyAll] = useState(false);  // phone: where every expired listing is, spelled out
+  const bulkStop = useRef(false), bulkRun = useRef(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   /* Presses wait their turn. One listing goes live at a time (Etsy, the store
@@ -405,7 +405,9 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   };
   useEffect(() => () => {
     const left = [...inLine.current].filter(id => !started.current.has(id)).length;
-    if (left) showToast?.(`⚠ ${plural(left, "listing")} ${left === 1 ? "was" : "were"} still waiting to go live and ${left === 1 ? "was" : "were"} not listed. Press List it on ${left === 1 ? "it" : "them"} again.`, 12000);
+    const run = bulkRun.current;
+    if (run && run.done < run.total) showToast?.(`⚠ Stopped after ${run.done} of ${run.total}: the tab was left. The rest are still in the queue.`, 12000);
+    else if (left) showToast?.(`⚠ ${plural(left, "listing")} ${left === 1 ? "was" : "were"} still waiting to go live and ${left === 1 ? "was" : "were"} not listed. Press List it on ${left === 1 ? "it" : "them"} again.`, 12000);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const etsyFetch = async url => {
@@ -530,29 +532,16 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const photoCache = useRef(new Map());
   const loadPhotos = async row => {
     if (photoCache.current.has(row.id)) return photoCache.current.get(row.id);
-    const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&reviews=1&_=${Date.now()}`);
+    const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
     const list = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0))
       .map(im => ({ id: im.listing_image_id, src: im.url_fullxfull || im.url_570xN, full: im.url_570xN || "" }))
       .filter(m => m.src);
     // The video goes second, where Etsy shows it.
     const v = (d.listing?.videos || []).find(x => x.video_url && x.video_state !== "deleted");
     if (v) list.splice(Math.min(1, list.length), 0, { video: true, src: v.video_url, poster: v.thumbnail_url || "" });
-    list.reviews = d.reviews || null;
     list.dims = ["item_width", "item_height", "item_length"].some(k => +d.listing?.[k] > 0) || textHasDims(d.listing?.title, d.listing?.description);
     photoCache.current.set(row.id, list);
     return list;
-  };
-  /* Takes a photo off the Etsy listing for good (after Manav confirms). */
-  const deletePhoto = async (row, imageId) => {
-    const tok = getToken ? await getToken() : null;
-    const r = await fetch(`/api/etsy?action=delete_listing_image`, { method: "POST", cache: "no-store",
-      headers: { "Content-Type": "application/json", ...(tok ? { "X-Etsy-Token": tok } : {}) },
-      body: JSON.stringify({ listing_id: row.id, listing_image_id: imageId }) });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || !d.ok) throw new Error(d.error || `Etsy didn't answer (${r.status})`);
-    const left = (photoCache.current.get(row.id) || []).filter(m => m.id !== imageId);
-    photoCache.current.set(row.id, left);
-    return left;
   };
   const etsyPost = async (url, body) => {
     const tok = getToken ? await getToken() : null;
@@ -566,7 +555,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
      order picked; "replace" takes the old ones off once the new are up (or
      before, as many as Etsy's ten-photo limit needs). A new video replaces
      the old one, since Etsy holds one. */
-  const uploadMedia = async (row, { photos = [], video = null, replace = false }, step) => {
+  const uploadMedia = async (row, { photos = [], video = null, replace = false, piece = null }, step) => {
     const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
     let old = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0)).map(im => im.listing_image_id);
     const over = old.length + photos.length - 10;
@@ -574,14 +563,18 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     if (over > 0 && !replace) throw new Error(`Etsy holds 10 photos and this listing has ${old.length}: tick "take the old photos off" or pick fewer`);
     const del = id => etsyPost(`/api/etsy?action=delete_listing_image`, { listing_id: row.id, listing_image_id: id });
     if (over > 0) { for (const id of old.slice(-over)) { step(`Making room…`); await del(id); } old = old.slice(0, -over); }
+    const up = [];
+    let clip = "";
     for (let i = 0; i < photos.length; i++) {
       step(`Photo ${i + 1} of ${photos.length}…`);
-      const url = await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}-${i}.${(photos[i].name.split(".").pop() || "jpg").toLowerCase()}`, photos[i]);
+      // One picked from a shoot is in storage already; a file from this device goes there first.
+      const url = photos[i].url || await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}-${i}.${(photos[i].name.split(".").pop() || "jpg").toLowerCase()}`, photos[i]);
       await etsyPost(`/api/etsy?action=upload_listing_image&listing_id=${row.id}`, { image_url: url, rank: i + 1 });
+      up.push(url);
     }
     if (replace && photos.length) for (const id of old) { step("Taking the old photos off…"); await del(id); }
     if (video) {
-      const url = await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}.${(video.name.split(".").pop() || "mp4").toLowerCase()}`, video,
+      const url = clip = video.url || await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}.${(video.name.split(".").pop() || "mp4").toLowerCase()}`, video,
         { onProgress: p => step(`Video ${Math.round(p * 100)}%…`) });
       const was = (d.listing?.videos || []).find(x => x.video_id && x.video_state !== "deleted");
       if (was) { step("Taking the old video off…"); await etsyPost(`/api/etsy?action=delete_listing_video`, { listing_id: row.id, video_id: was.video_id }); }
@@ -589,6 +582,21 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       await etsyPost(`/api/etsy?action=upload_listing_video&listing_id=${row.id}`, { video_url: url, name: String(row.title || "video").slice(0, 60) });
     }
     photoCache.current.delete(row.id);
+    // The ERP's own copy takes the new photos too, so every other place the piece sells shows them, not only Etsy.
+    if (up.length || clip) await Promise.resolve(onMedia?.(row, { images: up, video: clip, replace: replace && up.length > 0 })).catch(() => {});
+    if (piece) await markPiece(row, piece);
+  };
+  /* A piece picked from a shoot in the Photos module has gone onto this
+     listing: it is marked there (set aside, with a note saying where it went),
+     so it isn't also approved into a new listing draft. */
+  const markPiece = async (row, piece) => {
+    try {
+      const ps = await import("./photoShoots.js");
+      const cur = (await ps.getGroups(piece.shootId)).find(g => g.id === piece.id) || { id: piece.id, shoot_id: piece.shootId, first: piece.first, type: "unique", qty: 1, note: "" };
+      await ps.saveGroup({ ...cur, status: "skipped", note: cur.note || `Reshoot of “${unescape(row.title).slice(0, 80)}”`, reshoot_of: row.id, reshoot_title: row.title, reshoot_by: who, reshoot_at: new Date().toISOString() });
+      const s = await ps.getShoot(piece.shootId);
+      if (s && s.status !== "uploading") await ps.saveShoot({ ...s, groupStatus: { ...(s.groupStatus || {}), [piece.id]: "skipped" } });
+    } catch (e) { showToast?.(`⚠ The photos are on Etsy, but the piece couldn't be marked as used in Photos: ${e.message}`, 9000); }
   };
   const setDims = (row, dims) => etsyPost(`/api/etsy?action=set_dimensions`, { listing_id: row.id, ...dims });
   // What Madiha has done on a remark (new photos, video, dimensions), kept on it.
@@ -792,6 +800,11 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       : sort === "price" ? (a, b) => (+b.row.price || 0) - (+a.row.price || 0) || rank(b) - rank(a) || b.row.ends - a.row.ends
       : view === "ending" ? (a, b) => a.row.ends - b.row.ends : (a, b) => b.row.ends - a.row.ends);
 
+  const shownRows = visible.slice(0, shown);
+  // Only what the list shows now is acted on: a tick hidden by a filter or a search waits until it is back.
+  const pickedRows = mode === "decide" ? visible.filter(j => picked.has(j.row.id)) : [];
+  const pickMany = (rows, on) => setPicked(s => { const n = new Set(s); for (const j of rows) { if (on) n.add(j.row.id); else n.delete(j.row.id); } return n; });
+
   const flight = useRef(false);
   const [busy, setBusy] = useState("");   // "" | "stats" | "ledger" | "briefs"
   // Pictures of the similar pieces on screen: one listing_brief call for up to a hundred.
@@ -895,26 +908,28 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     const want = Math.round(+opts.qty || 0);
     const qty = want > 0 && want !== Math.round(+row.qty || 0) && !row.variations ? want : 0;
     // A listing with options has a price for each: one figure would flatten them, so that one takes the full steps.
-    if (price && row.variations) { setReview(null); renew(j); return false; }
+    if (price && row.variations) { renew(j); return false; }
     const expired = row.state === "expired";
     // For a message that says exactly where a failure left things: what Etsy was asked to change, and what else already went through.
     const what = [price && `new price (${inr(price)})`, qty && `count (${qty})`].filter(Boolean).join(" and ");
     const also = opts.also ? ` ${opts.also} already went through.` : "";
     const why = e => String(e?.message || e || "no reason given").replace(/\.$/, "");
+    // In a run of many, what went wrong is kept for the row and the summary rather than flashed one after another.
+    const fail = text => opts.onFail ? opts.onFail(text) : showToast?.(`⚠ ${text}`, 12000);
     let took = false;
     if (alive.current) setRenewing(row.id);
     try {
       if (price || qty) {
         try { await etsyPost(`/api/etsy?action=update_inventory&listing_id=${row.id}`, { ...(price ? { price } : {}), ...(qty ? { quantity: qty } : {}) }); }
         catch (e) {
-          showToast?.(`⚠ Not renewed. Etsy refused the ${what}: ${why(e)}. No fee was spent.${also}`, 12000);
+          fail(`Not renewed. Etsy refused the ${what}: ${why(e)}. No fee was spent.${also}`);
           if (alive.current) setRenewing("");
           return false;
         }
         took = true;
         patchRow(row.id, { ...(price ? { price } : {}), ...(qty ? { qty } : {}) });
       }
-      try { await etsyPost(`/api/etsy?action=update_listing&listing_id=${row.id}`, expired ? { state: "active" } : { should_auto_renew: true }); }
+      try { await etsyPost(`/api/etsy?action=update_listing&listing_id=${row.id}`, expired ? { state: "active", ...(opts.auto ? { should_auto_renew: true } : {}) } : { should_auto_renew: true }); }
       catch (e) {
         /* Etsy can answer a renewal with an error and still put the listing
            back up, so what the listing is now settles it. One Etsy has deleted
@@ -922,17 +937,22 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
         const tok = getToken ? await getToken() : null;
         const r = await fetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`, { headers: tok ? { "X-Etsy-Token": tok } : {}, cache: "no-store" }).catch(() => null);
         const now = r ? await r.json().catch(() => ({})) : {};
-        if (now.gone) { if (alive.current) setRenewing(""); setReview(null); renew(j); return false; }
+        if (now.gone) {
+          if (alive.current) setRenewing("");
+          // In a run of many nothing is opened: the deleted one leaves the list, and its row's message says so.
+          if (opts.onFail) { dropGone(row.id); opts.onFail("Etsy has deleted it, so it left the list.", true); } else renew(j);
+          return false;
+        }
         if (!(expired ? now.listing?.state === "active" : now.listing?.should_auto_renew)) throw e;
       }
-      onRenewed?.(row, { price, qty, auto: !expired });
+      onRenewed?.(row, { price, qty, auto: !expired || !!opts.auto });
       // quiet: the caller says it all in one message (an earlier toast's timer would cut a second one short).
-      if (!opts.quiet) showToast?.(expired ? `✓ Back on Etsy for four months${price ? ` at ${inr(price)}` : ""}${qty ? `, ${qty} to sell` : ""}` : "✓ Auto-renew is on. Etsy renews it when it ends.");
-      try { await record({ id: row.id, decision: "renewed", at: new Date().toISOString(), by: who, title: row.title, ...(price ? { price } : {}) }); }
+      if (!opts.quiet) showToast?.(expired ? `✓ Back on Etsy for four months${price ? ` at ${inr(price)}` : ""}${qty ? `, ${qty} to sell` : ""}${opts.auto ? ". It renews itself from now on" : ""}` : "✓ Auto-renew is on. Etsy renews it when it ends.");
+      try { await record({ id: row.id, decision: "renewed", at: new Date().toISOString(), by: who, title: row.title, ...(price ? { price } : {}), ...(opts.auto ? { auto: true } : {}) }); }
       catch (e) { showToast?.(`⚠ It is renewed on Etsy, but that couldn't be saved here: ${e.message}`, 9000); }
       if (alive.current) setRenewing("");
       return true;
-    } catch (e) { showToast?.(`⚠ Etsy didn't ${expired ? "renew it" : "turn on auto-renew"}: ${why(e)}.${took ? ` It did take the ${what}, so the listing shows that now.` : ""}${also}`, 12000); }
+    } catch (e) { fail(`Etsy didn't ${expired ? "renew it" : "turn on auto-renew"}: ${why(e)}.${took ? ` It did take the ${what}, so the listing shows that now.` : ""}${also}`); }
     if (alive.current) setRenewing("");
     return false;
   };
@@ -940,7 +960,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
      saved, the piece put up or updated): if one refuses, nothing is renewed,
      so no fee is spent, and the message says which and why. Etsy is renewed
      last, at the price and count on the sheet. */
-  const listOne = async (j, { price = 0, qty = 0, others = [] } = {}) => {
+  const listOne = async (j, { price = 0, qty = 0, others = [], auto = false } = {}) => {
     const up = [];
     if (alive.current) setGoing(j.row.id);
     try {
@@ -954,14 +974,76 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           return false;
         }
       }
-      if (!(await renewNow(j, { price, qty, quiet: up.length > 0, also: up.join(" and ") }))) return false;   // not renewed: its own message says why
-      if (up.length) showToast?.(`✓ ${j.row.state === "expired" ? "Renewed on Etsy" : "Auto-renew on"}, and ${up.join(" and ")}`, 7000);
+      if (!(await renewNow(j, { price, qty, auto, quiet: up.length > 0, also: up.join(" and ") }))) return false;   // not renewed: its own message says why
+      if (up.length) showToast?.(`✓ ${j.row.state === "expired" ? `Renewed on Etsy${auto ? " (it renews itself from now on)" : ""}` : "Auto-renew on"}, and ${up.join(" and ")}`, 7000);
       return true;
     } catch (e) { showToast?.(`⚠ ${e.message}`, 9000); return false; }
     finally { if (alive.current) setGoing(""); }
   };
   // Pressed while another is going live: it waits its turn (inTurn), and its button says so.
   const listNow = (j, opts) => inTurn(j.row.id, () => listOne(j, opts));
+  const unfail = id => setFails(f => { if (!(id in f)) return f; const n = { ...f }; delete n[id]; return n; });
+  // One press, nothing changed: back on Etsy as it stands (auto-renew, for one still on sale).
+  const asIs = j => { unfail(j.row.id); return inTurn(j.row.id, () => renewNow(j, { price: 0 })); };
+  /* One action on every ticked listing. Renewals go one at a time through the
+     same line as single presses, and can be stopped. What Etsy refused stays
+     ticked, with why on its row, and the message at the end counts both. */
+  const renewMany = async (rows, auto) => {
+    if (bulkRun.current || !rows.length) return;
+    const expired = rows[0].row.state === "expired";
+    bulkStop.current = false;
+    bulkRun.current = { total: rows.length, done: 0 };
+    setBulk({ what: expired ? "Renewing" : "Turning on auto-renew for", total: rows.length, done: 0 });
+    setFails({});
+    const bad = {};
+    let ok = 0, gone = 0;
+    for (const j of rows) {
+      if (bulkStop.current || !alive.current) break;
+      let why = "", wasGone = false;
+      const good = await inTurn(j.row.id, () => renewNow(j, { price: 0, auto, quiet: true, onFail: (m, deleted) => { why = m; wasGone = !!deleted; } })).catch(e => { why = e.message; return false; });
+      // One Etsy has deleted is off the list already: it is counted, not left ticked with a message nobody can see.
+      if (good) ok++; else if (wasGone) gone++; else bad[j.row.id] = why || "It is already going live.";
+      bulkRun.current.done++;
+      if (alive.current) setBulk(b => b && { ...b, done: b.done + 1 });
+    }
+    const run = bulkRun.current, left = rows.slice(run.done).map(j => j.row.id), nBad = Object.keys(bad).length;
+    if (!alive.current) return;   // the tab was left: its own message said where it stopped
+    bulkRun.current = null;
+    setBulk(null); setFails(bad);
+    setPicked(new Set([...Object.keys(bad), ...left]));
+    const did = expired ? `${ok} back on Etsy for four months ($${(ok * RENEW_USD).toFixed(2)})${auto && ok ? ", renewing themselves from now on" : ""}` : `Auto-renew is on for ${ok}`;
+    showToast?.(`${nBad || left.length ? "⚠" : "✓"} ${did}.${nBad ? ` ${nBad} not done: ${nBad === 1 ? "it says" : "each says"} why on its row.` : ""}${gone ? ` ${gone} had been deleted on Etsy and left the list.` : ""}${left.length ? ` Stopped with ${left.length} left as they were.` : ""}${nBad || left.length ? ` ${nBad + left.length === 1 ? "It is" : "They are"} still ticked.` : ""}`, nBad || left.length ? 14000 : 7000);
+  };
+  const skipMany = async rows => {
+    const at = new Date().toISOString();
+    const items = rows.map(({ row }) => ({ id: row.id, decision: "skip", at, by: who, title: row.title, ends: row.ends }));
+    const ids = new Set(items.map(x => String(x.id))), was = decisions;
+    setDecisions(list => [...items, ...list.filter(x => !ids.has(String(x.id)))]);
+    setPicked(new Set()); setFails({});
+    try {
+      await saving(() => upsertItemsK(RENEWALS_KEY, items, { prepend: true }));
+      showToast?.(`✓ ${plural(items.length, "listing")} left off. Each can be brought back from Done.`, 6000);
+    } catch (e) { setDecisions(was); showToast?.(`⚠ Couldn't save that: ${e.message}`, 9000); }
+  };
+  /* The same instructions on every ticked listing. "Where missing" means just
+     that: one that has its stock card, or its size written down, isn't given
+     that step. One left with nothing for the team goes straight to step 3. */
+  const sendMany = async (rows, t) => {
+    const at = new Date().toISOString(), note = String(t.note || "").trim(), reshoot = !!(t.photos || t.video);
+    const items = rows.map(j => {
+      const item = { id: j.row.id, verdict: "renew", price: 0, reprice: false, reshoot, shootPhoto: reshoot && !!t.photos, shootVideo: reshoot && !!t.video,
+        link: !!t.link && !j.card, dims: !!t.dims && !knownDims(j.row, j.erp), note, by: who, at, title: j.row.title, channels: ["etsy"] };
+      return teamWork(item) ? item : { ...item, ready: true, readyBy: who, readyAt: at };
+    });
+    const ids = new Set(items.map(x => String(x.id))), was = plans;
+    setPlans(list => [...items, ...list.filter(x => !ids.has(String(x.id)))]);
+    setPicked(new Set()); setFails({});
+    try {
+      await saving(() => upsertItemsK(PLANS_KEY, items, { prepend: true }));
+      const direct = items.filter(x => x.ready).length, team = items.length - direct;
+      showToast?.(`✓ ${[team && `${team} sent to the team`, direct && `${direct} with nothing for them to do went to step 3`].filter(Boolean).join(", ")}`, 7000);
+    } catch (e) { setPlans(was); showToast?.(`⚠ Couldn't send them: ${e.message}`, 9000); }
+  };
   /* "Don't renew, it's sold": the skip, and the piece shown as Sold on
      eartheditions.co (put there first, never on sale, if the site didn't have
      it). The store goes first: if it can't be done the row stays, with why. */
@@ -1069,6 +1151,15 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const more = left => visible.length > shown && <button type="button" onClick={() => setShown(n => n + PAGE)}
     style={{ display: "block", margin: "14px auto 0", border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 9, padding: "10px 18px", fontSize: 13, fontWeight: 700, cursor: "pointer" }}>
     Show {Math.min(PAGE, visible.length - shown)} more{left ? ` · ${visible.length - shown} left` : ""}</button>;
+  const orderPick = (
+    <select value={sort} onChange={e => setSort(e.target.value)} title="The order of the list"
+      style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "5px 8px", fontSize: phone ? 16 : 12, fontWeight: 700, cursor: "pointer", maxWidth: "100%" }}>
+      <option value="first">Order: do first</option>
+      <option value="recent">{view === "ending" ? "Order: ending soonest" : "Order: ended most recently"}</option>
+      <option value="best">Order: best sellers</option>
+      <option value="price">Order: price high to low</option>
+    </select>
+  );
   const search = (
     <input value={q} onChange={e => { setQ(e.target.value); setShown(PAGE); }} placeholder="Search title, SKU, stone, box…"
       style={{ ...FI(), width: phone ? "100%" : 230, fontSize: 12.5, padding: "6px 12px", borderRadius: 20, boxSizing: "border-box" }} />
@@ -1078,15 +1169,16 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     <div>
       {/* heading */}
       <div style={{ display: "flex", alignItems: "flex-end", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
-        <div style={{ flex: 1, minWidth: 240 }}>
-          <div style={{ fontFamily: serif, fontSize: 28, color: C.ink, lineHeight: 1.1 }}>Renew on Etsy</div>
-          <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 4, lineHeight: 1.5 }}>
-            {mode === "decide" ? `For each listing: renew it as it is, give it to the team with what to fix first, or don't renew. Renewing costs $${RENEW_USD.toFixed(2)} for four months.`
+        <div style={{ flex: 1, minWidth: phone ? 0 : 240 }}>
+          <div style={{ fontFamily: serif, fontSize: phone ? 22 : 28, color: C.ink, lineHeight: 1.1 }}>Renew on Etsy</div>
+          {/* On Manav's phone the tabs say this already, and the room goes to the list. The team keeps its line. */}
+          {(!phone || !admin) && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 4, lineHeight: 1.5 }}>
+            {mode === "decide" ? `For each listing: renew it, give it to the team with what to fix first, or don't renew. Tick several to do them in one go. Renewing costs $${RENEW_USD.toFixed(2)} for four months.`
               : mode === "todo" ? (admin ? "What the team is preparing. A card moves to step 3 when they send it back to you."
                 : "Do the steps on each card, top to bottom, then send it to Manav. He checks it and puts it back on sale.")
               : mode === "check" ? "The team has finished these. Look over the photos, size and stock card, then make each one live. Not right? Send it back."
               : "What has been renewed from here, and what was left off."}
-          </div>
+          </div>}
         </div>
         <div style={{ ...small, textAlign: "right" }}>
           {loading ? "Reading Etsy…" : loadedAt ? `Read ${nowMs - loadedAt < 3600000 ? `${Math.max(1, Math.round((nowMs - loadedAt) / 60000))} min` : `${Math.round((nowMs - loadedAt) / 3600000)} h`} ago` : ""}
@@ -1105,18 +1197,18 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           {bigTab("done", "Done", null, `${lists.renewed.length} renewed · ${lists.skipped.length} not renewed`)}
         </div>
 
-        {mode === "decide" && review && (
-          <Review list={review.list} i={review.i} planById={planById} usdRate={usdRate} nowMs={nowMs}
-            onSave={savePlan} onRenewNow={j => inTurn(j.row.id, () => renewNow(j))} onMove={i => setReview(r => ({ ...r, i }))} onClose={() => setReview(null)} loadPhotos={loadPhotos} deletePhoto={deletePhoto} showToast={showToast} />
-        )}
-
-        {mode === "decide" && !review && <>
+        {mode === "decide" && <>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, alignItems: "center" }}>
             {chip(view === "expired", () => { setView("expired"); setShown(PAGE); setOnly("all"); }, `Expired · ${lists.expired.filter(r => !waiting(planById.get(r.id))).length}`)}
             {chip(view === "ending", () => { setView("ending"); setShown(PAGE); setOnly("all"); }, `Ending in ${data.days} days · ${lists.ending.filter(r => !waiting(planById.get(r.id))).length}`)}
             <div style={{ flex: 1 }} />
-            {search}
+            {!phone && search}
           </div>
+          {/* On a phone the search and the order share one row, so the list starts higher. */}
+          {phone && <div style={{ display: "flex", gap: 8, marginBottom: 10, alignItems: "center" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>{search}</div>
+            {orderPick}
+          </div>}
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
             <span style={{ ...small, marginRight: 2 }}>Suggested</span>
             {pill(only === "all", () => { setOnly("all"); setShown(PAGE); }, `All ${undecided.length}`)}
@@ -1124,18 +1216,10 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
             {pill(only === "maybe", () => { setOnly("maybe"); setShown(PAGE); }, `Maybe ${counts.maybe || 0}`)}
             {pill(only === "skip", () => { setOnly("skip"); setShown(PAGE); }, `Skip ${counts.skip || 0}`)}
             <div style={{ flex: 1 }} />
-            <span style={{ ...small, marginRight: 2 }}>Order</span>
-            {pill(sort === "first", () => setSort("first"), "Do first")}
-            {pill(sort === "recent", () => setSort("recent"), view === "ending" ? "Ending soonest" : "Ended most recently")}
-            {pill(sort === "best", () => setSort("best"), "Best sellers")}
-            {pill(sort === "price", () => setSort("price"), "Price high to low")}
-            <button type="button" disabled={!visible.length} title="One listing at a time, full screen, with its photos"
-              onClick={() => { const list = visible.filter(j => !resting(j.plan)); setReview({ list, i: 0 }); }}
-              style={{ marginLeft: 6, padding: "6px 12px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 12, cursor: visible.length ? "pointer" : "default" }}>
-              ▶ One by one</button>
+            {!phone && orderPick}
           </div>
           {view === "expired" && tally.etsy > 0 && <div style={{ ...small, marginBottom: 8, lineHeight: 1.5 }}>
-            Etsy counts <b style={{ color: C.inkMid }}>{tally.etsy} expired</b>: {[
+            Etsy counts <b style={{ color: C.inkMid }}>{tally.etsy} expired</b>: {(all => phone && !tallyAll ? all.slice(0, 1) : all)([
               `${tally.decide} to decide`,
               tally.team && `${tally.team} with the team`,
               tally.check && `${tally.check} back with you to make live`,
@@ -1144,7 +1228,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
               tally.moved && `${tally.moved} moved to EarthEditions`,
               tally.renewed && `${tally.renewed} renewed just now`,
               tally.older && `${tally.older} expired over four years ago (not shown)`,
-            ].filter(Boolean).join(" · ")}
+            ].filter(Boolean)).join(" · ")}
+            {phone && !tallyAll && tally.etsy > tally.decide && <button type="button" onClick={() => setTallyAll(true)} style={{ border: "none", background: "none", padding: "0 0 0 6px", color: C.blue, fontSize: 11.5, cursor: "pointer" }}>and the rest?</button>}
           </div>}
           {sort === "first" && missing.length > 0 && !statsErr && <div style={{ ...small, marginBottom: 8 }}>Reading sales for {missing.length} more listing{missing.length === 1 ? "" : "s"}; the order settles as they come in.</div>}
           {statsErr && <div style={{ background: C.amberBg, color: C.amber, borderRadius: 10, padding: "8px 12px", fontSize: 12.5, marginBottom: 10 }}>
@@ -1158,12 +1243,24 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           {!visible.length && <div style={{ padding: 36, textAlign: "center", color: C.inkMid, fontSize: 14 }}>
             {undecided.length ? "Nothing with that suggestion." : work.length ? "All decided. 🎉 The team's list has the rest." : view === "expired" ? "Nothing expired to look at." : "Nothing ending without auto-renew."}
           </div>}
+          {visible.length > 0 && <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", margin: "0 0 8px 2px", fontSize: 12.5 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 7, cursor: "pointer", fontWeight: 700, color: C.ink }}>
+              <input type="checkbox" checked={shownRows.every(j => picked.has(j.row.id))} disabled={!!bulk} onChange={e => pickMany(shownRows, e.target.checked)} style={{ width: 17, height: 17 }} />
+              Select these {shownRows.length}</label>
+            {visible.length > shownRows.length && <button type="button" disabled={!!bulk} onClick={() => pickMany(visible, true)}
+              style={{ border: "none", background: "none", padding: 0, color: C.blue, fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Select all {visible.length}</button>}
+            {pickedRows.length > 0 && <button type="button" disabled={!!bulk} onClick={() => setPicked(new Set())}
+              style={{ border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12.5, cursor: "pointer", textDecoration: "underline" }}>Clear</button>}
+          </div>}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            {visible.slice(0, shown).map(j => <DecideRow key={j.row.id} j={j} nowMs={nowMs} fee={idx.fee} usdRate={usdRate} briefs={briefs} simReady={simReady}
+            {shownRows.map(j => <DecideRow key={j.row.id} j={j} nowMs={nowMs} fee={idx.fee} usdRate={usdRate} briefs={briefs} simReady={simReady}
               busy={renewing === j.row.id || going === j.row.id} lined={queued.includes(j.row.id)} opening={opening === j.row.id} loadPhotos={loadPhotos} salePct={salePct} storeFrom={storeFrom}
-              onRenewNow={opts => listNow(j, opts)} onSend={p => sendToTeam(j, p)} onSkip={() => skip(j.row)} onSold={() => soldOnStore(j.row)} selling={selling === j.row.id} onFull={() => renew(j, "edit")} />)}
+              picked={picked.has(j.row.id)} onPick={() => pickMany([j], !picked.has(j.row.id))} fail={fails[j.row.id]} locked={!!bulk} onAsIs={() => asIs(j)}
+              onRenewNow={opts => { unfail(j.row.id); return listNow(j, opts); }} onSend={p => sendToTeam(j, p)} onSkip={() => skip(j.row)} onSold={() => soldOnStore(j.row)} selling={selling === j.row.id} onFull={() => renew(j, "edit")} />)}
           </div>
           {more(true)}
+          {(pickedRows.length > 0 || bulk) && <BulkBar n={pickedRows.length} expired={view === "expired"} bulk={bulk} onStop={() => { bulkStop.current = true; }}
+            onRenew={auto => renewMany(pickedRows, auto)} onSkip={() => skipMany(pickedRows)} onSend={t => sendMany(pickedRows, t)} onClear={() => setPicked(new Set())} />}
         </>}
 
         {mode === "todo" && <>
@@ -1338,6 +1435,75 @@ const textHasDims = (...t) => t.some(x => DIMS_RE.test(unescape(String(x || ""))
 const shootWhat = p => p.shootPhoto === false ? "video" : p.shootVideo === false ? "photos" : "photos and video";
 // The plans are saved under the login's name; Manav's login is "Admin".
 const byName = n => !n || n === "Admin" ? "Manav" : n;
+/* Photos for a reshoot, taken from a shoot already dropped in the Photos
+   module: the piece is picked here and goes onto this listing, so the files
+   aren't uploaded a second time. Only pieces still waiting there are offered:
+   one approved into a new draft, or used for another reshoot, is spoken for. */
+function ShootPicker({ onPick }) {
+  const phone = mob();
+  const [shoots, setShoots] = useState(null);
+  const [open, setOpen] = useState(null);   // { id, title, pieces }; pieces null while it is read
+  const [err, setErr] = useState("");
+  const live = useRef(true), lib = useRef(null);
+  const photosLib = () => lib.current || (lib.current = import("./photoShoots.js"));
+  const day = s => s.title || (s.created_at ? new Date(s.created_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "Shoot");
+  const openShoot = async id => {
+    setOpen({ id, pieces: null }); setErr("");
+    try {
+      const m = await photosLib();
+      const [s, gs] = await Promise.all([m.getShoot(id), m.getGroups(id)]);
+      if (!s) throw new Error("that shoot isn't there any more");
+      const det = Object.fromEntries(gs.map(g => [g.id, g]));
+      const pieces = m.groupsOf(s).map(g => {
+        const d = det[g.id] || null;
+        const video = d?.video_url || (g.files.find(f => f.id === d?.video_id) || g.files.find(f => f.kind === "video"))?.url || "";
+        return { g, d, status: d?.status || s.groupStatus?.[g.id] || "suggested", photos: m.orderedPhotos(g, d), video };
+      });
+      if (live.current) setOpen({ id, title: day(s), pieces });
+    } catch (e) { if (live.current) { setErr(e.message || "Couldn't read that shoot"); setOpen(null); } }
+  };
+  useEffect(() => {
+    live.current = true;
+    photosLib().then(m => m.listShoots(12)).then(s => { if (!live.current) return; setShoots(s); if (s[0]) openShoot(s[0].id); })
+      .catch(e => { if (live.current) setErr(e.message || "Couldn't read the shoots"); });
+    return () => { live.current = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const faint = { fontSize: 12.5, color: C.inkFaint, padding: "4px 0" };
+  return (
+    <div style={{ marginTop: 8, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: 10 }}>
+      {err && <div style={{ color: C.red, fontSize: 12.5 }}>⚠ {err}</div>}
+      {!shoots && !err && <div style={faint}>Reading the shoots…</div>}
+      {shoots && !shoots.length && <div style={{ fontSize: 13, color: C.inkMid, lineHeight: 1.5 }}>
+        No shoots yet. Drop the shoot in the Photos module first, then pick its piece here. <a href="?m=photos" target="_blank" rel="noreferrer" style={{ color: C.blue, fontWeight: 700 }}>Open Photos</a></div>}
+      {shoots?.length > 0 && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
+        {shoots.map(s => <button key={s.id} type="button" onClick={() => openShoot(s.id)}
+          style={{ padding: "6px 11px", borderRadius: 99, fontSize: 12.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", border: `1px solid ${open?.id === s.id ? C.ink : C.border}`, background: open?.id === s.id ? C.ink : C.surface, color: open?.id === s.id ? "#FAF0DC" : C.ink }}>
+          {day(s)} · {s.groups || 0} piece{s.groups === 1 ? "" : "s"}</button>)}
+      </div>}
+      {open && !open.pieces && <div style={faint}>Reading its pieces…</div>}
+      {open?.pieces && !open.pieces.length && <div style={faint}>No pieces in that shoot yet.</div>}
+      {(open?.pieces || []).map(p => {
+        const free = p.status === "suggested";
+        return (
+          <div key={p.g.id} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: `1px solid ${C.border}`, opacity: free ? 1 : 0.5 }}>
+            <div style={{ display: "flex", gap: 4, flex: "none" }}>
+              {p.photos.slice(0, phone ? 3 : 5).map(f => <img key={f.id} src={f.thumb || f.url} alt="" loading="lazy" style={{ width: 48, height: 48, borderRadius: 6, objectFit: "cover", background: C.card }} />)}
+            </div>
+            <div style={{ flex: 1, minWidth: 120 }}>
+              <div style={{ fontSize: 13, fontWeight: 800, color: C.ink }}>Piece {p.g.n} · {p.photos.length} photo{p.photos.length === 1 ? "" : "s"}{p.video ? " + video" : ""}</div>
+              <div style={{ fontSize: 12, color: C.inkMid, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {free ? (String(p.d?.note || "").split("\n")[0] || "no note yet") : p.d?.reshoot_of ? "Used for a reshoot already" : p.status === "approved" ? "Already a new listing draft" : "Set aside in Photos"}</div>
+            </div>
+            {free && <button type="button" onClick={() => onPick({ id: p.g.id, shootId: open.id, first: p.g.first, n: p.g.n, shootTitle: open.title,
+              photos: p.photos.map(f => ({ url: f.url, thumb: f.thumb || f.url, name: f.name || "photo.jpg" })), video: p.video ? { url: p.video, name: "video.mp4" } : null })}
+              style={{ padding: "8px 13px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer", flex: "none" }}>Use this piece</button>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /* The reshoot and the size, done on the card: new photos and the video go
    straight onto the Etsy listing, the measured size into its dimension fields
    (and the description, when that gives none). Each is noted on the remark. */
@@ -1347,6 +1513,8 @@ function TaskTools({ plan, repeat, who, showToast, onUpload, onDims, onPatch, pa
   const [photos, setPhotos] = useState([]);
   const [video, setVideo] = useState(null);
   const [replace, setReplace] = useState(false);
+  const [piece, setPiece] = useState(null);     // the piece picked from a shoot in the Photos module, when the photos came from one
+  const [browse, setBrowse] = useState(false);  // the shoots, open to pick from
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
   const [dm, setDm] = useState({ length: "", width: "", height: "", lengthTo: "", widthTo: "", heightTo: "", unit: "mm" });
@@ -1360,13 +1528,21 @@ function TaskTools({ plan, repeat, who, showToast, onUpload, onDims, onPatch, pa
   const send = async () => {
     setErr(""); setBusy("Starting…");
     try {
-      await onUpload({ photos, video, replace }, setBusy);
+      await onUpload({ photos, video, replace, piece }, setBusy);
       const at = new Date().toISOString();
       await onPatch({ ...(photos.length ? { newPhotos: (plan.newPhotos || 0) + photos.length, photosAt: at } : {}), ...(video ? { newVideo: true, videoAt: at } : {}), shotBy: who });
       showToast?.(`✓ On Etsy: ${[photos.length && `${photos.length} photo${photos.length > 1 ? "s" : ""}`, video && "the video"].filter(Boolean).join(" and ")}`);
-      setPhotos([]); setVideo(null);
+      setPhotos([]); setVideo(null); setPiece(null);
     } catch (e) { setErr(e.message); }
     setBusy("");
+  };
+  // A piece from a shoot: its photos (Etsy holds ten) and its video, in place of the old ones.
+  const usePiece = p => {
+    const ph = wantPhotos ? p.photos.slice(0, 10) : [], v = wantVideo ? p.video : null;
+    if (!ph.length && !v) { setErr(wantPhotos ? "That piece has no photos." : "That piece has no video."); return; }
+    setErr(""); setPhotos(ph); setVideo(v); setReplace(ph.length > 0);
+    setPiece({ id: p.id, shootId: p.shootId, first: p.first, n: p.n, shootTitle: p.shootTitle, of: wantPhotos && p.photos.length > 10 ? p.photos.length : 0 });
+    setBrowse(false);
   };
   const saveDims = async () => {
     setErr(""); setBusy("Saving the size…");
@@ -1384,14 +1560,21 @@ function TaskTools({ plan, repeat, who, showToast, onUpload, onDims, onPatch, pa
           {(plan.newPhotos || plan.newVideo) && <span style={{ fontWeight: 600, color: C.green || C.blue }}> · ✓ {[plan.newPhotos && `${plan.newPhotos} photo${plan.newPhotos > 1 ? "s" : ""}`, plan.newVideo && "video"].filter(Boolean).join(" + ")} up</span>}</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           {wantPhotos && <label style={pick}>📷 {photos.length ? `${photos.length} photo${photos.length > 1 ? "s" : ""}` : "Add photos"}
-            <input type="file" accept="image/*" multiple hidden onChange={e => setPhotos([...e.target.files].slice(0, 10))} /></label>}
+            <input type="file" accept="image/*" multiple hidden onChange={e => { setPiece(null); setVideo(v => v?.url ? null : v); setPhotos([...e.target.files].slice(0, 10)); }} /></label>}
           {wantVideo && <label style={pick}>🎬 {video ? "Video picked" : "Add video"}
             <input type="file" accept="video/mp4,video/quicktime,video/*" hidden onChange={e => setVideo(e.target.files[0] || null)} /></label>}
+          <button type="button" onClick={() => setBrowse(b => !b)} title="Use a piece from a shoot already dropped in the Photos module"
+            style={{ ...pick, color: C.ink, ...(browse ? { borderColor: C.blue, background: C.blueBg } : {}) }}>🗂 From a shoot</button>
           {photos.length > 0 && <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, cursor: "pointer" }}>
             <input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} /> Take the old photos off</label>}
           {(photos.length > 0 || video) && <button type="button" disabled={!!busy} onClick={send} style={go}>{busy || "Put on Etsy"}</button>}
         </div>
         {photos.length > 0 && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 5 }}>The new photos go first, in the order picked.{video ? " The video replaces the old one." : ""}</div>}
+        {piece && <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
+          {photos.filter(p => p.thumb).map(p => <img key={p.url} src={p.thumb} alt="" style={{ width: 44, height: 44, borderRadius: 6, objectFit: "cover", background: C.surface }} />)}
+          <span style={{ fontSize: 11.5, color: C.inkMid }}>Piece {piece.n} of “{piece.shootTitle}”{piece.of ? `: the first 10 of its ${piece.of} photos (Etsy holds ten)` : ""}</span>
+        </div>}
+        {browse && <ShootPicker onPick={usePiece} />}
       </div>}
       {plan.dims && part !== "photos" && <div style={box}>
         <div style={{ fontWeight: 800, marginBottom: 6 }}>📐 Size{plan.dimsSet && <span style={{ fontWeight: 600, color: C.green || C.blue }}> · ✓ {plan.dimsSet} on Etsy</span>}</div>
@@ -1425,8 +1608,6 @@ function TaskTools({ plan, repeat, who, showToast, onUpload, onDims, onPatch, pa
 }
 
 const stockPic = s => s?.photo || s?.photoUrl || s?.imageUrl || s?.image || s?.thumbnailUrl || (Array.isArray(s?.photos) ? s.photos.find(Boolean) : "") || "";
-/* Where Manav wants the piece on sale. Etsy is this queue's own; the others
-   are the same places the listing steps publish to. At least one stays on. */
 /* A change to a card, put onto the saved copy. `mine` is the card as this
    screen read it, `theirs` the saved one now: whatever differs in theirs was
    changed by someone else since, and is kept; the change goes on top. */
@@ -1436,7 +1617,7 @@ export const mergePlan = (mine, theirs, change) => ({ ...mine,
 /* "Sold" puts a Sold mark on the public site, so it takes two taps: the first
    arms the button and says so, the second does it. It lets go by itself after
    a few seconds, so a stray tap does nothing. */
-function SoldButton({ onSold, busy, disabled, style, title, label = "Sold", sure = "Sure? Tap again", doing = "Marking…" }) {
+function SoldButton({ onSold, onGo = onSold, busy, disabled, style, title, label = "Sold", sure = "Sure? Tap again", doing = "Marking…" }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -1445,33 +1626,9 @@ function SoldButton({ onSold, busy, disabled, style, title, label = "Sold", sure
   }, [armed]);
   return (
     <button type="button" disabled={disabled || busy} title={title}
-      onClick={() => { if (armed) { setArmed(false); onSold(); } else setArmed(true); }}
+      onClick={() => { if (armed) { setArmed(false); onGo(); } else setArmed(true); }}
       style={{ ...style, ...(armed ? { background: C.amberBg, color: C.amber, borderColor: C.amber, fontWeight: 800 } : {}) }}>
       {busy ? doing : armed ? sure : label}</button>
-  );
-}
-
-/* One piece goes on one Etsy shop. Renewing keeps it on this one, so the
-   other shop isn't offered as a place to add it (moving a piece across is
-   done in the full listing). */
-const PICKABLE = CHANNELS.filter(c => c.key !== "etsy_ee");
-function ChannelChips({ value, onChange, erp }) {
-  const on = new Set(value);
-  const flip = k => {
-    const next = PICKABLE.map(c => c.key).filter(x => (x === k ? !on.has(x) : on.has(x)));
-    if (next.length) onChange(next);
-  };
-  return (
-    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-      {PICKABLE.map(c => {
-        const live = c.key !== "etsy" && erp?.platforms?.[c.key]?.status === "active";
-        return (
-          <button key={c.key} type="button" onClick={() => flip(c.key)}
-            style={{ padding: "7px 11px", borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: "pointer", border: `1.5px solid ${on.has(c.key) ? C.ink : C.border}`, background: on.has(c.key) ? C.card : C.surface, color: C.ink }}>
-            {on.has(c.key) ? "☑" : "☐"} {c.label}{live ? " · live now" : ""}</button>
-        );
-      })}
-    </div>
   );
 }
 
@@ -1800,6 +1957,10 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
   const [prices, setPrices] = useState(() => Object.fromEntries(rest.map(c => [c.key, saved(c)])));
   const [add, setAdd] = useState(() => new Set((startOn || []).filter(k => k !== "etsy" && k !== "etsy_ee" && !liveOn(k))));
   const [qty, setQty] = useState(String(+startQty > 0 ? startQty : row.qty || 1));
+  const [auto, setAuto] = useState(false);   // an expired one: renewed now, and by Etsy itself from then on
+  const foot = useRef(null);
+  // On a phone the button is a screen below the row's own: brought into view when the sheet opens.
+  useEffect(() => { if (phone && onCancel) foot.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (+startQty > 0) setQty(String(startQty)); }, [startQty]);
   const pcs = cardPcs(card);
   const etsyNew = !row.variations && +etsy > 0 && Math.round(+etsy) !== was ? Math.round(+etsy) : 0;
@@ -1818,9 +1979,14 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
   // The store with no price of its own takes one worked out from the Etsy price.
   const storeAuto = !saved(CHANNELS.find(c => c.key === "store")) && !(+prices.store > 0) ? +storeFrom?.(+etsy || was) || 0 : 0;
   const lacking = rows.filter(x => x.needsPrice);
+  /* A one-off with no shelf place is refused by every other place (it has to
+     be findable to be sold), which used to show only after the press. Said
+     here first, when the ERP has the listing to tell from. */
+  const linkedLoc = erp?.linked_stock_id && card?.id === erp.linked_stock_id ? card.location : "";
+  const noPlace = !!erp && erp.type !== "repeatable" && !String(erp.officeLocation || linkedLoc || "").trim() && !erp.stock_exception;
   const others = rows.filter(x => x.go).map(x => ({ key: x.c.key, price: x.changed && x.c.key !== "etsy_ee" ? +x.val : 0 }));
   const qtyOk = row.variations || +qty > 0;
-  const go = () => onGo({ price: etsyNew, qty: row.variations ? 0 : +qty, others });
+  const go = () => onGo({ price: etsyNew, qty: row.variations ? 0 : +qty, others, auto: expired && auto });
   /* A price that lands far from the old one (under half, or over double) is
      usually a slipped digit, and one press would put it on sale: the button
      asks once more, naming the change. Changing a figure asks afresh. */
@@ -1832,7 +1998,7 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
   const armed = jumps.length > 0 && sure === jumpKey;
   const press = () => { if (jumps.length && !armed) setSure(jumpKey); else go(); };
   const does = [
-    expired ? `renews on Etsy ($${RENEW_USD.toFixed(2)})` : "turns on auto-renew on Etsy",
+    expired ? `renews on Etsy ($${RENEW_USD.toFixed(2)})${auto ? " and keeps renewing it" : ""}` : "turns on auto-renew on Etsy",
     etsyNew && `Etsy price ${inr(was)} → ${inr(etsyNew)}`,
     qtyNew && `${qtyNew} to sell${rows.some(x => x.live) ? ", the same on every place it is live" : ""}`,
     ...rows.filter(x => x.go).map(x => `${x.live ? "updates" : "adds"} ${x.c.label}${x.changed && x.c.key !== "etsy_ee" ? ` at ${money(x.c, x.val)}` : ""}`),
@@ -1876,8 +2042,8 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
             </span>
             {c.key === "etsy_ee" ? <span style={{ fontSize: 13, color: C.inkMid, flex: "none" }}>same price as Etsy</span>
               : box(c.cur, prices[c.key], v => { setPrices(p => ({ ...p, [c.key]: v })); if (!x.live && +v > 0) setAdd(s => new Set(s).add(c.key)); }, x.changed, c.key === "store" && !saved(c) ? (storeAuto ? String(storeAuto) : "from Etsy") : "price")}
-            <span style={{ ...note, color: x.needsPrice ? C.amber : C.inkMid }}>
-              {x.needsPrice ? "Type its price to add it here." : x.live ? (x.changed ? `was ${saved(c) ? money(c, saved(c)) : "not set"}` : c.key === "store" && storeAuto ? "worked out from the Etsy price" : "")
+            <span style={{ ...note, color: x.needsPrice || (x.go && noPlace) ? C.amber : C.inkMid }}>
+              {x.needsPrice ? "Type its price to add it here." : x.go && noPlace ? `It has no shelf place, so ${c.label} will refuse it. Link its stock card first (Give to team).` : x.live ? (x.changed ? `was ${saved(c) ? money(c, saved(c)) : "not set"}` : c.key === "store" && storeAuto ? "worked out from the Etsy price" : "")
                 : x.on ? (c.key === "store" && storeAuto ? `Goes up at $${storeAuto}, worked out from the Etsy price.` : "Goes up when you list.") : "Not listed here. Tick it to add."}
             </span>
           </div>
@@ -1889,12 +2055,16 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
         <span style={note}>Etsy has {row.qty}{+startQty > 0 ? ` · ${byName(stockBy)} put ${startQty} on the stock card` : pcs > 0 ? ` · stock card has ${pcs}` : ""}
           {pcs > 0 && pcs !== +qty && <button type="button" onClick={() => setQty(String(pcs))} style={{ marginLeft: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "4px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Use {pcs}</button>}</span>
       </div>}
+      {expired && <label style={{ ...cell, cursor: "pointer" }}>
+        <span style={name}><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} style={{ marginRight: 7, width: 16, height: 16, verticalAlign: "-3px" }} />Keep it renewing</span>
+        <span style={note}>Etsy renews it by itself every four months (${RENEW_USD.toFixed(2)} each time), so it doesn't come back to this list.{j.st?.u365 > 0 ? ` It sold ${j.st.u365} in the last year.` : ""}</span>
+      </label>}
       {jumps.length > 0 && <div style={{ marginTop: 10, background: C.amberBg, color: C.amber, borderRadius: 9, padding: "8px 12px", fontSize: 13, fontWeight: 700, lineHeight: 1.45 }}>
         ⚠ Big price change: {jumps.join(", ")}. {armed ? "Press the button again if that is right." : "Is that right? The button asks once more."}</div>}
-      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}>
+      <div ref={foot} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 12, scrollMarginBottom: 12 }}>
         <button type="button" disabled={busy || lined || opening || !qtyOk || lacking.length > 0} onClick={press}
           style={{ padding: "12px 26px", borderRadius: 10, border: "none", background: armed ? C.amber : C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy || lined ? "wait" : "pointer", opacity: !qtyOk || lacking.length ? 0.4 : 1, width: phone ? "100%" : "auto" }}>
-          {busy ? "Listing…" : lined ? "Waiting its turn…" : opening ? "Opening…" : armed ? "Yes, that's right" : expired ? "List it" : "Keep it up"}</button>
+          {busy ? "Listing…" : lined ? "Waiting its turn…" : opening ? "Opening…" : armed ? "Yes, that's right" : expired ? "List it" : "Turn on auto-renew"}</button>
         {onCancel && <button type="button" onClick={onCancel} disabled={busy || lined} style={{ padding: "11px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer", width: phone ? "100%" : "auto" }}>Cancel</button>}
         <span style={{ fontSize: 12.5, color: C.inkMid, flex: 1, minWidth: 180, lineHeight: 1.45 }}>{does.join(" · ").replace(/^./, m => m.toUpperCase())}.</span>
         {onFull && <button type="button" onClick={onFull} style={{ border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12, cursor: "pointer", textDecoration: "underline" }}>Open the full listing</button>}
@@ -1903,11 +2073,80 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
   );
 }
 
+/* One action on every ticked listing, in a bar that stays at the foot of the
+   screen. Renewing spends money and "don't renew" clears many rows at once,
+   so each takes a second tap, with the count and the cost on the button. */
+function BulkBar({ n, expired, bulk, onStop, onRenew, onSkip, onSend, onClear }) {
+  const phone = mob();
+  const [auto, setAuto] = useState(false);
+  const [team, setTeam] = useState(false);
+  const [t, setT] = useState({ link: true, dims: true, photos: false, video: false, note: "" });
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => { if (!bulk) setStopping(false); }, [bulk]);
+  const cost = `$${(n * RENEW_USD).toFixed(2)}`;
+  const some = t.link || t.dims || t.photos || t.video || !!t.note.trim();
+  const light = { padding: phone ? "11px 12px" : "9px 14px", borderRadius: 9, border: "1px solid rgba(250,240,220,.4)", background: "transparent", color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap", flex: "none" };
+  const main = { ...light, background: "#FAF0DC", color: C.ink, border: "1px solid #FAF0DC", flex: phone ? "1 1 100%" : "none" };
+  const tick = (key, label) => (
+    <button key={key} type="button" onClick={() => setT(x => ({ ...x, [key]: !x[key] }))}
+      style={{ padding: "8px 12px", borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: "pointer", border: `1.5px solid ${t[key] ? C.blue : C.border}`, background: t[key] ? C.blueBg : C.surface, color: C.ink }}>
+      {t[key] ? "☑" : "☐"} {label}</button>
+  );
+  /* The app's own round Team Board button floats over the bottom right corner.
+     Nothing to press is put under it: on a wide screen the bar's content stops
+     short of it, and on a phone the last row is kept to the left. */
+  return (
+    <div style={{ position: "sticky", bottom: phone ? 8 : 14, zIndex: 30, marginTop: 14, background: C.ink, color: "#FAF0DC", borderRadius: 14, padding: phone ? "10px 12px" : "12px 80px 12px 16px", boxShadow: "0 8px 26px rgba(0,0,0,.3)" }}>
+      {bulk ? (
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexDirection: phone ? "row-reverse" : "row" }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 14, fontWeight: 800 }}>{bulk.what} {Math.min(bulk.done + 1, bulk.total)} of {bulk.total}…</div>
+            <div style={{ height: 6, borderRadius: 3, background: "rgba(250,240,220,.2)", marginTop: 6, overflow: "hidden" }}>
+              <div style={{ width: `${Math.round(100 * bulk.done / bulk.total)}%`, height: "100%", background: "#FAF0DC" }} /></div>
+          </div>
+          <button type="button" disabled={stopping} onClick={() => { setStopping(true); onStop(); }} style={light}>{stopping ? "Stopping after this one…" : "Stop"}</button>
+        </div>
+      ) : (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 14, fontWeight: 800, flex: phone ? 1 : "none" }}>{n} selected</span>
+          <button type="button" onClick={onClear} style={{ border: "none", background: "none", color: "#FAF0DC", opacity: 0.75, fontSize: 12.5, cursor: "pointer", textDecoration: "underline", padding: "4px 2px", marginRight: phone ? 0 : 6 }}>Clear</button>
+          {phone && <div style={{ flexBasis: "100%", height: 0 }} />}
+          <SoldButton onGo={() => onRenew(expired && auto)} style={main} label={expired ? `Renew as they are · ${cost}` : "Turn on auto-renew"} sure={expired ? `Sure? Tap again · ${cost}` : "Sure? Tap again"}
+            title={expired ? `Each goes back on Etsy as it is, for four months. $${RENEW_USD.toFixed(2)} each.` : "Etsy renews each by itself when it ends."} />
+          {expired && <label title={`Etsy renews each by itself every four months ($${RENEW_USD.toFixed(2)} each time), so they don't come back to this list`}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer", flex: phone ? "1 1 100%" : "none" }}>
+            <input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} style={{ width: 16, height: 16 }} /> and keep them renewing</label>}
+          <button type="button" onClick={() => setTeam(x => !x)} style={{ ...light, ...(team ? { background: "rgba(250,240,220,.18)" } : {}) }}>Give to team</button>
+          <SoldButton onGo={onSkip} style={light} label="Don't renew" sure={`Sure? Leave off ${n}`} title="They leave the queue. Each can be brought back from Done." />
+        </div>
+      )}
+      {!bulk && team && <div style={{ marginTop: 10, background: C.surface, color: C.ink, borderRadius: 10, padding: 12 }}>
+        <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>What should the team do on these {n}? Each comes back to you to make live.</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {tick("link", "📦 Stock card, where missing")}
+          {tick("dims", "📐 Size, where missing")}
+          {tick("photos", "📷 New photos")}
+          {tick("video", "🎬 New video")}
+        </div>
+        <textarea value={t.note} onChange={e => setT(x => ({ ...x, note: e.target.value }))} placeholder="A comment for the team, on every one (optional)" rows={2}
+          style={{ ...FI(), width: "100%", marginTop: 10, fontSize: 14, resize: "vertical", boxSizing: "border-box", fontFamily: "inherit" }} />
+        <div style={{ fontSize: 12, color: C.inkFaint, marginTop: 8 }}>{some ? "One that already has its stock card and size, with nothing else ticked, goes straight to step 3." : "Tick what they should do, or write them a comment."}</div>
+        <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" disabled={!some} onClick={() => { onSend(t); setTeam(false); }}
+            style={{ padding: "9px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer", opacity: some ? 1 : 0.4 }}>Send {n} to the team</button>
+          <button type="button" onClick={() => setTeam(false)} style={{ padding: "9px 14px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Cancel</button>
+        </div>
+      </div>}
+    </div>
+  );
+}
+
 /* One listing for Manav to decide on: what it is, the suggestion and why, and
-   three ways out: renew it as it is (one click), give it to the team with
-   what to fix first, or don't renew. The numbers behind the suggestion are a
+   its ways out: renew it through the sheet, renew it as it is (one press),
+   give it to the team with what to fix first, or don't renew. A tick puts it
+   with others, for one action on all of them. The numbers behind the suggestion are a
    tap away, not on the row. */
-function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, opening, selling, salePct, storeFrom, onRenewNow, onSend, onSkip, onSold, onFull, loadPhotos }) {
+function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, opening, selling, salePct, storeFrom, onRenewNow, onSend, onSkip, onSold, onFull, loadPhotos, picked, onPick, fail, locked, onAsIs }) {
   const { row, card, erp, v, why, hard } = j;
   const phone = mob();
   const tone = TONE[v] || TONE[""];
@@ -1917,7 +2156,7 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
   const touched = useRef(false);
   const [saving, setSaving] = useState(false);
   // What is missing starts ticked: no stock card, no size written anywhere.
-  const [d, setD] = useState(() => ({ link: !card, dims: !knownDims(row, erp), photos: false, video: false, reprice: false, price: "", note: "", channels: ["etsy"] }));
+  const [d, setD] = useState(() => ({ link: !card, dims: !knownDims(row, erp), photos: false, video: false, note: "" }));
   // Every other place the ERP has it: live, a draft, sold.
   const elsewhere = wherePlaces(row, erp).filter(x => x.key !== "etsy");
   const set = patch => { touched.current = true; setD(x => ({ ...x, ...patch })); };
@@ -1928,14 +2167,12 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
     loadPhotos?.(row).then(list => { if (live && list?.dims && !touched.current) setD(x => ({ ...x, dims: false })); }).catch(() => {});
     return () => { live = false; };
   }, [panel]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Something for the team to do, or only something for Manav's own last step.
+  // Step 1 asks only what the team must do. The price and where it sells are set once, on the sheet, when it is made live.
   const forTeam = d.link || d.dims || d.photos || d.video || !!d.note.trim();
-  const nothing = !forTeam && !d.reprice && d.channels.join() === "etsy";
-  const priceMissing = d.reprice && !(+d.price > 0);
   const send = async () => {
-    if (saving || priceMissing || nothing) return;
+    if (saving || !forTeam) return;
     setSaving(true);
-    try { await onSend({ verdict: "renew", link: d.link, dims: d.dims, reshoot: d.photos || d.video, shootPhoto: d.photos, shootVideo: d.video, reprice: d.reprice, price: d.reprice ? d.price : "", note: d.note, channels: d.channels }); }
+    try { await onSend({ verdict: "renew", link: d.link, dims: d.dims, reshoot: d.photos || d.video, shootPhoto: d.photos, shootVideo: d.video, note: d.note }); }
     catch { setSaving(false); }   // sent: the row leaves the list; not sent: the toast says why
   };
   const btn = primary => ({ padding: phone ? "11px 10px" : "9px 14px", borderRadius: 9, fontWeight: 800, fontSize: 13, whiteSpace: "nowrap", flex: phone ? 1 : "none", cursor: busy || opening ? "wait" : "pointer",
@@ -1948,7 +2185,9 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
   return (
     <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `4px solid ${tone.fg}`, borderRadius: 12, padding: phone ? 12 : "12px 16px" }}>
       <div style={{ display: "flex", gap: 12, alignItems: phone ? "stretch" : "center", flexDirection: phone ? "column" : "row" }}>
-        <div style={{ display: "flex", gap: 12, flex: 1, minWidth: 0 }}>
+        <div style={{ display: "flex", gap: phone ? 10 : 12, flex: 1, minWidth: 0 }}>
+          <input type="checkbox" checked={!!picked} onChange={onPick} disabled={busy || lined || locked} title="Tick several, then do them in one go"
+            style={{ width: 18, height: 18, flex: "none", alignSelf: "center", cursor: "pointer", margin: 0 }} />
           <a href={row.url} target="_blank" rel="noreferrer" style={{ flex: "none" }}>
             {row.img ? <img src={row.img} alt="" style={{ width: 64, height: 64, borderRadius: 9, objectFit: "cover", background: C.card, display: "block" }} />
               : <div style={{ width: 64, height: 64, borderRadius: 9, background: C.card }} />}
@@ -1969,17 +2208,22 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
             </div>
           </div>
         </div>
-        <div style={phone ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } : { display: "flex", gap: 8, flex: "none" }}>
-          <button type="button" onClick={() => setPanel(p => p === "live" ? "" : "live")} disabled={busy || opening} title="Shows where it sells and at what price, with one button to list it"
-            style={{ ...btn(!no), ...(panel === "live" ? { background: C.blueBg, color: C.ink, borderColor: C.blue } : {}) }}>
+        <div style={phone ? { display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 8 } : { display: "flex", gap: 8, flex: "none" }}>
+          <button type="button" onClick={() => setPanel(p => p === "live" ? "" : "live")} disabled={busy || opening || locked} title="Shows where it sells and at what price, with one button to list it"
+            style={{ ...btn(!no), ...(phone ? { gridColumn: "span 3" } : {}), ...(panel === "live" ? { background: C.blueBg, color: C.ink, borderColor: C.blue } : {}) }}>
             {busy ? "Listing…" : lined ? "Waiting…" : opening ? "Opening…" : expired ? "Renew now" : "Keep it up"}</button>
-          <button type="button" onClick={() => setPanel(p => p === "send" ? "" : "send")} disabled={busy || lined} title="Choose what the team fixes first, and leave them a comment"
-            style={{ ...btn(false), ...(panel === "send" ? { borderColor: C.blue, background: C.blueBg } : {}) }}>Give to team</button>
-          <button type="button" onClick={onSkip} disabled={busy || lined} title="Leaves the queue. It can be brought back from Done." style={{ ...btn(no), ...(no ? {} : { color: C.inkMid, fontWeight: 700 }) }}>Don't renew</button>
-          <SoldButton onSold={onSold} busy={selling} disabled={busy || lined || opening} title="It sold: doesn't renew it, and shows it as Sold on eartheditions.co. Two taps."
-            style={{ ...btn(false), color: C.inkMid, fontWeight: 700, cursor: selling ? "wait" : "pointer" }} />
+          <button type="button" onClick={onAsIs} disabled={busy || lined || opening || locked}
+            title={expired ? `One press: back on Etsy exactly as it is, at ${inr(row.price)}. $${RENEW_USD.toFixed(2)}.` : "One press: Etsy renews it by itself when it ends."}
+            style={{ ...btn(false), ...(phone ? { gridColumn: "span 3" } : {}) }}>⚡ As is</button>
+          <button type="button" onClick={() => setPanel(p => p === "send" ? "" : "send")} disabled={busy || lined || locked} title="Choose what the team fixes first, and leave them a comment"
+            style={{ ...btn(false), ...(phone ? { gridColumn: "span 2", padding: "11px 4px" } : {}), ...(panel === "send" ? { borderColor: C.blue, background: C.blueBg } : {}) }}>Give to team</button>
+          <button type="button" onClick={onSkip} disabled={busy || lined || locked} title="Leaves the queue. It can be brought back from Done."
+            style={{ ...btn(no), ...(phone ? { gridColumn: "span 2", padding: "11px 4px" } : {}), ...(no ? {} : { color: C.inkMid, fontWeight: 700 }) }}>Don't renew</button>
+          <SoldButton onSold={onSold} busy={selling} disabled={busy || lined || opening || locked} title="It sold: doesn't renew it, and shows it as Sold on eartheditions.co. Two taps."
+            style={{ ...btn(false), ...(phone ? { gridColumn: "span 2", padding: "11px 4px" } : {}), color: C.inkMid, fontWeight: 700, cursor: selling ? "wait" : "pointer" }} />
         </div>
       </div>
+      {fail && <div style={{ marginTop: 8, background: C.amberBg, color: C.amber, borderRadius: 8, padding: "6px 10px", fontSize: 12.5, fontWeight: 700, lineHeight: 1.4 }}>⚠ {fail}</div>}
       {panel === "live" && <LiveSheet j={j} salePct={salePct} storeFrom={storeFrom} lined={lined} busy={busy} opening={opening} onGo={onRenewNow} onCancel={() => setPanel("")} onFull={onFull} />}
       {panel === "send" && <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
         <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 8 }}>What should the team do first? It comes back to you to make live.</div>
@@ -1988,19 +2232,14 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
           {tick("dims", "📐 Add dimensions")}
           {tick("photos", "📷 New photos")}
           {tick("video", "🎬 New video")}
-          {tick("reprice", "💰 New price")}
-          {d.reprice && <input value={d.price} onChange={e => set({ price: e.target.value.replace(/[^\d.]/g, "") })} inputMode="decimal" placeholder={`now ${inr(row.price)}`} autoFocus
-            style={{ ...FI(), width: 130, fontSize: 14, borderColor: priceMissing ? C.amber : undefined }} />}
         </div>
         <textarea value={d.note} onChange={e => set({ note: e.target.value })} placeholder="A comment for the team (optional)" rows={2}
           style={{ ...FI(), width: "100%", marginTop: 10, fontSize: 14, resize: "vertical", boxSizing: "border-box", fontFamily: "inherit" }} />
-        <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, margin: "12px 0 8px" }}>Where should it go live?</div>
-        <ChannelChips value={d.channels} onChange={c => set({ channels: c })} erp={erp} />
         <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <button type="button" onClick={send} disabled={saving || priceMissing || nothing} style={{ ...btn(true), flex: "none", opacity: priceMissing || nothing ? 0.4 : 1 }}>{saving ? "Sending…" : forTeam || nothing ? "Send to team" : "Skip the team: to step 3"}</button>
+          <button type="button" onClick={send} disabled={saving || !forTeam} style={{ ...btn(true), flex: "none", opacity: forTeam ? 1 : 0.4 }}>{saving ? "Sending…" : "Send to team"}</button>
           <button type="button" onClick={() => setPanel("")} style={{ ...btn(false), flex: "none" }}>Cancel</button>
-          <span style={{ fontSize: 12, color: C.inkFaint }}>{priceMissing ? "Type the new price." : nothing ? "Tick what they should do, or write them a comment."
-            : forTeam ? "They do these in order and send it back. You check it and make it live." : "Nothing here for the team, so it waits in step 3 for you."}</span>
+          <span style={{ fontSize: 12, color: C.inkFaint }}>{forTeam ? "They do these in order and send it back. The price and where it sells are yours to set when you make it live."
+            : "Tick what they should do, or write them a comment."}</span>
           <div style={{ flex: 1 }} />
           <button type="button" onClick={onFull} style={{ border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12, cursor: "pointer", textDecoration: "underline" }}>Open the full listing</button>
         </div>
@@ -2009,58 +2248,6 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}` }}><WhereListed row={row} erp={erp} /></div>
         <RowNumbers j={j} nowMs={nowMs} fee={fee} usdRate={usdRate} briefs={briefs} simReady={simReady} />
       </>}
-    </div>
-  );
-}
-
-/* Manav's review, one piece at a time in the list's order. On a phone it fills
-   the screen like reels: swipe up when done (it saves) for the next piece,
-   down to go back, tap the right or left of the photo for its other photos.
-   Four marks — stock card, reshoot, reprice, skip — and a comment, which
-   Madiha works from. Swiping past a piece with nothing marked saves it as
-   "renew as it is", so every piece looked at counts as reviewed. */
-function Review({ list, i, planById, usdRate, nowMs, onSave, onRenewNow, onMove, onClose, loadPhotos, deletePhoto, showToast }) {
-  const done = list.filter(j => reviewed(planById.get(j.row.id))).length;
-  const phone = mob();
-  const top = useRef(null);
-  useEffect(() => { if (!phone) top.current?.scrollIntoView({ block: "start" }); }, [i]); // eslint-disable-line react-hooks/exhaustive-deps
-  // A phone review covers the page, so the page behind it mustn't scroll.
-  useEffect(() => {
-    if (!phone) return;
-    const was = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = was; };
-  }, [phone]);
-  const counter = `${Math.min(i + 1, list.length)} of ${list.length} · ${done} reviewed`;
-  if (i >= list.length) {
-    const end = (
-      <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 30, textAlign: "center", margin: phone ? "auto 16px" : 0 }}>
-        <div style={{ fontFamily: serif, fontSize: 24, color: C.ink }}>That's all {list.length}</div>
-        <div style={{ fontSize: 13, color: C.inkMid, margin: "6px 0 16px" }}>{done} reviewed. What you gave to the team is on their list, with your comments.</div>
-        <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
-          {list.length > 0 && <button type="button" onClick={() => onMove(list.length - 1)} style={{ padding: "10px 16px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>‹ Last one</button>}
-          <button type="button" onClick={onClose} style={{ padding: "10px 18px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Back to the list</button>
-        </div>
-      </div>
-    );
-    return phone
-      ? <div style={{ position: "fixed", inset: 0, zIndex: 3000, background: "#111", display: "flex", flexDirection: "column", justifyContent: "center" }}>{end}</div>
-      : <div ref={top}>{end}</div>;
-  }
-  const j = list[i], nextJ = list[i + 1];
-  const card = <ReviewCard key={j.row.id} j={j} plan={planById.get(j.row.id)} usdRate={usdRate} nowMs={nowMs} phone={phone} counter={counter}
-    loadPhotos={loadPhotos} deletePhoto={deletePhoto} showToast={showToast} onClose={onClose} onSave={p => onSave(j.row, p)} onRenewNow={onRenewNow ? () => onRenewNow(j) : null} onPrev={i > 0 ? () => onMove(i - 1) : null} onNext={() => onMove(i + 1)} />;
-  // The next piece's photo, fetched ahead so a swipe doesn't wait on it.
-  const ahead = nextJ?.row.img ? <img src={bigImg(nextJ.row.img)} alt="" style={{ display: "none" }} /> : null;
-  if (phone) return <div style={{ position: "fixed", inset: 0, zIndex: 3000, background: "#111" }}>{card}{ahead}</div>;
-  return (
-    <div>
-      <div ref={top} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap", scrollMarginTop: 120 }}>
-        <button type="button" onClick={onClose} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>← Back to the list</button>
-        <div style={{ flex: 1 }} />
-        <span style={{ fontSize: 12.5, color: C.inkMid }}>{counter} · ← → photos · Enter for next</span>
-      </div>
-      {card}{ahead}
     </div>
   );
 }
@@ -2110,263 +2297,3 @@ function WhereListed({ row, erp, phone }) {
   );
 }
 
-/* What the piece has done on Etsy: sales, reviews, what it has cost in fees
-   and what's left, at a glance on the review card. Ad spend isn't per
-   listing in Etsy's ledger (the ads are bought for the shop), so it isn't here. */
-function Numbers({ row, st, e, reviews, nowMs, phone }) {
-  const sold = st && !st.error;
-  const cell = (big, label, color) => (
-    <div style={{ minWidth: 0 }}>
-      <div style={{ fontSize: 15, fontWeight: 800, color: color || (phone ? "#fff" : C.ink), whiteSpace: "nowrap" }}>{big}</div>
-      <div style={{ fontSize: 10.5, color: phone ? "rgba(255,255,255,.6)" : C.inkFaint, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
-    </div>
-  );
-  const dots = "…";
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "8px 10px", marginTop: 10, padding: "8px 10px", borderRadius: 10,
-      background: phone ? "rgba(255,255,255,.06)" : C.surfaceAlt || "rgba(0,0,0,.03)" }}>
-      {cell(sold ? st.units : dots, sold && st.units ? `sold · last ${when(st.last)}` : "sold")}
-      {cell(e ? inr(e.revenue) : dots, "sold for")}
-      {cell(reviews ? (reviews.count ? `${reviews.count} · ${reviews.avg.toFixed(1)}★` : "0") : dots, "reviews")}
-      {cell(`♥ ${row.favs || 0}`, "favourites")}
-      {cell(e ? `${e.renewals}×` : dots, "renewed")}
-      {cell(e ? inr(e.listing) : dots, "listing + renewal fees")}
-      {cell(e ? inr(e.spent) : dots, "all Etsy fees")}
-      {cell(e ? inr(e.net) : dots, "net after fees", e ? (e.net > 0 ? C.green : e.net < 0 ? C.red : undefined) : undefined)}
-    </div>
-  );
-}
-
-const MARKS = [
-  { key: "link", label: "📦 Stock card", sub: "link or make" },
-  { key: "reshoot", label: "☀️ Reshoot", sub: "in sunlight" },
-  { key: "dims", label: "📐 Dimensions", sub: "add them" },
-  { key: "reprice", label: "💰 Reprice", sub: "" },
-  { key: "skip", label: "✕ Skip", sub: "don't renew" },
-];
-
-function ReviewCard({ j, plan, usdRate, nowMs, phone, counter, loadPhotos, deletePhoto, showToast, onSave, onRenewNow, onPrev, onNext, onClose }) {
-  const { row, st, card, erp, e } = j;
-  // A new piece starts with what's missing ticked: no stock card, no dimensions.
-  const erpDims = (!!erp && (["width", "height", "depth"].some(k => parseFloat(erp[k]) > 0) || /\d/.test(String(erp.size || ""))))
-    || textHasDims(row.title, erp?.title, erp?.description);
-  const touched = useRef(false);
-  const [reviews, setReviews] = useState(null);
-  const [d, setD] = useState({
-    skip: plan?.verdict === "skip", link: plan ? !!plan.link : !card, dims: plan ? !!plan.dims : !erpDims, reshoot: !!plan?.reshoot,
-    shootPhoto: plan?.reshoot ? plan.shootPhoto !== false : true, shootVideo: plan?.reshoot ? plan.shootVideo !== false : true,
-    reprice: !!(plan?.reprice || plan?.price), price: plan?.price || "", note: plan?.note || "",
-  });
-  const [photos, setPhotos] = useState(row.img ? [{ src: bigImg(row.img) }] : []);
-  const [deleting, setDeleting] = useState(false);
-  const [pic, setPic] = useState(0);
-  const [saving, setSaving] = useState(false);
-  const set = patch => setD(x => ({ ...x, ...patch }));
-  useEffect(() => {
-    let live = true;
-    loadPhotos?.(row).then(list => { if (!live) return; if (list?.length) { setPhotos(list); setPic(0); } setReviews(list?.reviews || null);
-      // Etsy has its dimensions though the ERP doesn't: nothing to add.
-      if (!plan && list?.dims && !touched.current) setD(x => ({ ...x, dims: false })); }).catch(() => {});
-    return () => { live = false; };
-  }, [row.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const item = () => ({ verdict: d.skip ? "skip" : "renew", link: d.link, dims: d.dims, reshoot: d.reshoot, shootPhoto: d.shootPhoto, shootVideo: d.shootVideo, reprice: d.reprice, price: d.reprice ? d.price : "", note: d.note });
-  const same = plan && (plan.verdict === (d.skip ? "skip" : "renew")) && !!plan.link === d.link && !!plan.dims === d.dims && !!plan.reshoot === d.reshoot && (!d.reshoot || ((plan.shootPhoto !== false) === d.shootPhoto && (plan.shootVideo !== false) === d.shootVideo))
-    && !!(plan.reprice || plan.price) === d.reprice && Math.round(+(d.reprice ? d.price : 0) || 0) === (plan.price || 0) && d.note.trim() === (plan.note || "");
-  // Done: saved (unless it's already saved just so), then the next piece.
-  const done = async () => {
-    if (saving) return;
-    if (same) return onNext();
-    setSaving(true);
-    try { await onSave(item()); onNext(); } catch { /* the toast says why */ }
-    setSaving(false);
-  };
-  /* Good as it is: back on Etsy now, in one press, with nothing for the team
-     to do. The other button sends it to them with what is ticked. */
-  const canRenew = !!onRenewNow && !d.skip;
-  const [renewing, setRenewing] = useState(false);
-  const renewIt = async () => {
-    if (renewing || saving || !onRenewNow) return;
-    setRenewing(true);
-    const ok = await onRenewNow();
-    setRenewing(false);
-    if (ok) onNext();
-  };
-  // Later: out of the review for ten days, then back in it.
-  const later = async () => {
-    if (saving) return;
-    setSaving(true);
-    try { await onSave({ verdict: "later", note: d.note }); onNext(); } catch { /* the toast says why */ }
-    setSaving(false);
-  };
-  const step = n => setPic(p => photos.length ? (p + n + photos.length) % photos.length : 0);
-  const cur = photos[pic];
-  const imgCount = photos.filter(m => m.id).length;
-  // Off the Etsy listing for good; Etsy needs at least one photo left.
-  const dropPhoto = async e => {
-    e.stopPropagation();
-    if (!cur?.id || deleting || imgCount < 2) return;
-    const n = photos.filter(m => m.id).indexOf(cur) + 1;
-    if (!window.confirm(`Delete photo ${n} of ${imgCount} from this Etsy listing? It can't be undone.`)) return;
-    setDeleting(true);
-    try { const left = await deletePhoto(row, cur.id); setPhotos(left); setPic(p => Math.min(p, Math.max(left.length - 1, 0))); showToast?.("🗑 Photo deleted on Etsy"); }
-    catch (err) { showToast?.(`⚠ Couldn't delete the photo: ${err.message}`); }
-    setDeleting(false);
-  };
-
-  // Desktop keys: ← → for photos, Enter for done (not while typing).
-  useEffect(() => {
-    if (phone) return;
-    const onKey = e => {
-      if (/INPUT|TEXTAREA/.test(e.target?.tagName || "")) return;
-      if (e.key === "ArrowRight") step(1);
-      else if (e.key === "ArrowLeft") step(-1);
-      else if (e.key === "Enter") done();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
-  // Phone gestures: swipe up = done and next, swipe down = back, a tap on the photo's right or left = its next or last photo.
-  const touch = useRef(null);
-  const onTouchStart = e => {
-    if (/INPUT|TEXTAREA/.test(e.target?.tagName || "")) { touch.current = null; return; }
-    const t = e.touches[0];
-    touch.current = { x: t.clientX, y: t.clientY, at: Date.now() };
-  };
-  const onTouchEnd = e => {
-    const s = touch.current;
-    touch.current = null;
-    if (!s) return;
-    const t = e.changedTouches[0], dx = t.clientX - s.x, dy = t.clientY - s.y;
-    if (Math.abs(dy) > 60 && Math.abs(dy) > Math.abs(dx) * 1.2) { dy < 0 ? done() : onPrev?.(); return; }
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) { step(dx < 0 ? 1 : -1); return; }
-  };
-  const onPhotoTap = e => {
-    const r = e.currentTarget.getBoundingClientRect();
-    step(e.clientX - r.left > r.width / 2 ? 1 : -1);
-  };
-
-  const sold = st && !st.error;
-  const facts = [
-    `${inr(row.price)}${usdRate ? ` · ${usd(row.price, usdRate)}` : ""}`,
-    row.state === "expired" ? `ended ${ago(nowMs - row.ends * 1000)}` : `ends in ${span(row.ends * 1000 - nowMs)}`,
-    `listed ${when(row.first)}`,
-    `♥ ${row.favs}`,
-    sold ? (st.units ? `sold ${st.units}, last ${when(st.last)}` : "never sold") : "",
-  ].filter(Boolean).join(" · ");
-  const stockLine = card ? `📦 ${card.sku || card.material || "Stock card"} · ${card.qty || 0} ${card.unit || ""}${card.location ? ` · 📍 ${card.location}` : ""}`
-    : erp ? "📦 Not linked to a stock card" : "📦 No stock card yet";
-
-  const dots = photos.length > 1 && (
-    <div style={{ position: "absolute", top: 10, left: 0, right: 0, display: "flex", gap: 4, justifyContent: "center", pointerEvents: "none" }}>
-      {photos.map((m, k) => m.video
-        ? <span key={k} style={{ fontSize: 9, lineHeight: "6px", color: k === pic ? "#fff" : "rgba(255,255,255,.6)" }}>▶</span>
-        : <span key={k} style={{ width: k === pic ? 18 : 6, height: 6, borderRadius: 3, background: k === pic ? "#fff" : "rgba(255,255,255,.45)", transition: "width .15s" }} />)}
-    </div>
-  );
-  const photo = (
-    <div onClick={onPhotoTap} style={{ position: "relative", width: "100%", height: "100%", cursor: photos.length > 1 ? "pointer" : "default", userSelect: "none" }}>
-      {cur?.video ? <video key={cur.src} src={cur.src} poster={cur.poster} controls playsInline autoPlay muted loop onClick={e => e.stopPropagation()}
-          style={{ width: "100%", height: "100%", objectFit: "contain", display: "block", background: "#000" }} />
-        : cur ? <img key={cur.src} src={cur.src} alt="" draggable={false} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
-          onError={e => { if (cur.full && e.currentTarget.src !== cur.full) e.currentTarget.src = cur.full; }} />
-        : <div style={{ width: "100%", height: "100%", background: "#222" }} />}
-      {cur?.id && imgCount > 1 && deletePhoto && <button type="button" onClick={dropPhoto} disabled={deleting} title="Delete this photo from the Etsy listing"
-        style={{ position: "absolute", top: phone ? 22 : 10, right: 10, border: "none", borderRadius: 16, padding: "6px 10px", fontSize: 12, fontWeight: 700,
-          background: "rgba(0,0,0,.55)", color: "#fff", cursor: deleting ? "wait" : "pointer" }}>{deleting ? "Deleting…" : "🗑 Delete photo"}</button>}
-      {dots}
-      {photos.length > 1 && !phone && <>
-        <span style={{ position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", color: "#fff", fontSize: 30, textShadow: "0 1px 4px #000", pointerEvents: "none" }}>‹</span>
-        <span style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", color: "#fff", fontSize: 30, textShadow: "0 1px 4px #000", pointerEvents: "none" }}>›</span>
-      </>}
-    </div>
-  );
-  const mark = m => {
-    const on = !!d[m.key], warn = m.key === "skip";
-    return (
-      <button key={m.key} type="button" onClick={() => {
-          if (m.key === "dims") touched.current = true;
-          // Skip stands alone: it clears the rest, and picking anything else takes Skip off.
-          if (m.key === "skip") set(on ? { skip: false } : { skip: true, link: false, reshoot: false, dims: false, reprice: false });
-          else set({ [m.key]: !on, ...(!on ? { skip: false } : {}) });
-        }}
-        style={{ padding: phone ? "10px 6px" : "11px 8px", borderRadius: 10, cursor: "pointer", textAlign: "center", lineHeight: 1.2,
-          border: `1.5px solid ${on ? (warn ? "#E5484D" : "#4C8DF6") : phone ? "rgba(255,255,255,.25)" : C.border}`,
-          background: on ? (warn ? "rgba(229,72,77,.22)" : "rgba(76,141,246,.22)") : phone ? "rgba(255,255,255,.06)" : C.surface,
-          color: phone ? "#fff" : C.ink }}>
-        <div style={{ fontSize: 14, fontWeight: 800 }}>{on ? "✓ " : ""}{m.label}</div>
-        {m.sub && <div style={{ fontSize: 10.5, opacity: .7, marginTop: 2 }}>{m.sub}</div>}
-      </button>
-    );
-  };
-  const field = { width: "100%", fontSize: 15, padding: "10px 12px", borderRadius: 10, fontFamily: "inherit",
-    ...(phone ? { background: "rgba(255,255,255,.08)", color: "#fff", border: "1px solid rgba(255,255,255,.25)", outline: "none" } : FI()) };
-  const panel = (
-    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-      <div>
-        <a href={row.url} target="_blank" rel="noreferrer" style={{ fontSize: phone ? 15 : 16, fontWeight: 800, color: phone ? "#fff" : C.ink, lineHeight: 1.3, textDecoration: "none",
-          display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{unescape(row.title)}</a>
-        <div style={{ fontSize: 12.5, color: phone ? "rgba(255,255,255,.75)" : C.inkMid, marginTop: 4, lineHeight: 1.45 }}>{facts}</div>
-        <div style={{ fontSize: 12.5, marginTop: 2, color: card ? (phone ? "rgba(255,255,255,.75)" : C.inkMid) : (phone ? "#F5B94A" : C.amber) }}>{stockLine}</div>
-        <div style={{ marginTop: 6 }}><WhereListed row={row} erp={erp} phone={phone} /></div>
-        <Numbers row={row} st={st} e={e} reviews={reviews} nowMs={nowMs} phone={phone} />
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: `repeat(${phone ? 3 : 5}, minmax(0, 1fr))`, gap: 6 }}>{MARKS.map(mark)}</div>
-      {d.reshoot && (
-        <div style={{ display: "flex", alignItems: "center", gap: 16, fontSize: 14, color: phone ? "#fff" : C.ink }}>
-          <span style={{ fontSize: 12.5, color: phone ? "rgba(255,255,255,.7)" : C.inkMid }}>☀️ Reshoot</span>
-          {[["shootPhoto", "Photo"], ["shootVideo", "Video"]].map(([k, label]) => (
-            <label key={k} style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontWeight: 700 }}>
-              <input type="checkbox" checked={!!d[k]} onChange={ev => set({ [k]: ev.target.checked })} style={{ width: 18, height: 18 }} />{label}
-            </label>
-          ))}
-        </div>
-      )}
-      {d.reprice && <input type="number" inputMode="numeric" min="0" step="100" value={d.price} onChange={e => set({ price: e.target.value })}
-        placeholder={`New price ₹ (now ${Math.round(+row.price || 0).toLocaleString("en-IN")}) — or leave it to the team`} style={field} />}
-      <textarea value={d.note} onChange={e => set({ note: e.target.value })} rows={phone ? 1 : 2} placeholder="Comment for the team" style={{ ...field, resize: "none" }} />
-      {phone ? (
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          {canRenew ? <button type="button" onClick={renewIt} disabled={renewing || saving} style={{ padding: "10px 14px", borderRadius: 20, border: "none", background: "#fff", color: "#111", fontWeight: 800, fontSize: 13.5 }}>{renewing ? "Renewing…" : row.state === "expired" ? "Renew now" : "Keep it up"}</button>
-            : <span style={{ flex: 1, fontSize: 11.5, color: "rgba(255,255,255,.55)" }}>Swipe up for next · down to go back</span>}
-          {canRenew && <span style={{ flex: 1 }} />}
-          <button type="button" onClick={later} disabled={saving} style={{ padding: "10px 12px", borderRadius: 20, border: "1px solid rgba(255,255,255,.3)", background: "transparent", color: "#fff", fontWeight: 700, fontSize: 13 }}>⏰ Later</button>
-          <button type="button" onClick={done} disabled={saving} style={{ padding: "10px 16px", borderRadius: 20, border: canRenew ? "1px solid rgba(255,255,255,.3)" : "none", background: canRenew ? "transparent" : "#fff", color: canRenew ? "#fff" : "#111", fontWeight: 800, fontSize: 13.5 }}>{saving ? "Saving…" : d.skip ? "Done ↑" : "To team ↑"}</button>
-        </div>
-      ) : (
-        <div style={{ display: "flex", gap: 10 }}>
-          <button type="button" onClick={onPrev || undefined} disabled={!onPrev}
-            style={{ padding: "12px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: onPrev ? C.ink : C.inkFaint, fontWeight: 700, fontSize: 14, cursor: onPrev ? "pointer" : "default" }}>‹ Back</button>
-          <button type="button" onClick={later} disabled={saving} title={`Out of your review for ${LATER_DAYS} days, then back`}
-            style={{ padding: "12px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: saving ? "wait" : "pointer" }}>⏰ Later</button>
-          {canRenew && <button type="button" onClick={renewIt} disabled={renewing || saving} title="Back on Etsy as it is, now ($0.20), with nothing for the team to do"
-            style={{ flex: 1, padding: "12px 16px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 14, cursor: renewing ? "wait" : "pointer" }}>
-            {renewing ? "Renewing…" : row.state === "expired" ? "Renew now" : "Keep it up"}</button>}
-          <button type="button" onClick={done} disabled={saving}
-            style={{ flex: 1, padding: "12px 16px", borderRadius: 10, fontWeight: 800, fontSize: 14, cursor: saving ? "wait" : "pointer",
-              ...(canRenew ? { border: `1px solid ${C.border}`, background: C.surface, color: C.ink } : { border: "none", background: C.ink, color: "#FAF0DC" }) }}>
-            {saving ? "Saving…" : d.skip ? "Done, next ›" : "Give to team, next ›"}</button>
-        </div>
-      )}
-      {plan && <div style={{ fontSize: 11, color: phone ? "rgba(255,255,255,.5)" : C.inkFaint }}>{plan.verdict === "later" ? "Put off" : "Saved"} {new Date(plan.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{plan.by ? ` by ${plan.by}` : ""}</div>}
-    </div>
-  );
-
-  if (phone) return (
-    <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", color: "#fff", touchAction: "none" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "calc(env(safe-area-inset-top) + 8px) 12px 8px" }}>
-        <button type="button" onClick={onClose} aria-label="Close" style={{ border: "none", background: "rgba(255,255,255,.12)", color: "#fff", borderRadius: 20, width: 34, height: 34, fontSize: 16, fontWeight: 800 }}>✕</button>
-        <span style={{ flex: 1, fontSize: 12.5, color: "rgba(255,255,255,.75)", textAlign: "right" }}>{counter}</span>
-      </div>
-      <div style={{ flex: 1, minHeight: 0 }}>{photo}</div>
-      <div style={{ padding: "12px 12px calc(env(safe-area-inset-bottom) + 12px)", background: "linear-gradient(transparent, rgba(0,0,0,.35) 12px)" }}>{panel}</div>
-    </div>
-  );
-  return (
-    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 14, padding: 18, display: "flex", gap: 22, maxWidth: 1000, margin: "0 auto" }}>
-      <div style={{ flex: "0 0 50%", minWidth: 0, height: "68vh", background: "#111", borderRadius: 10, overflow: "hidden" }}>{photo}</div>
-      <div style={{ flex: 1, minWidth: 0 }}>{panel}</div>
-    </div>
-  );
-}

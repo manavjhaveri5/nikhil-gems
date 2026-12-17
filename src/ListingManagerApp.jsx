@@ -11243,6 +11243,19 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     if (!r.ok || !d.ok) throw new Error(d.error || `Etsy didn't answer (${r.status})`);
     return saveListingItem(tie(listingFromEtsy(d.listing, stock)), { prepend: true });
   };
+  /* A reshoot put on Etsy from the Renew tab: the new photos (and video) go
+     on the ERP's own copy too, in front, so every other place the piece sells
+     shows them the next time it is put up or updated. One the ERP doesn't
+     have is left: its copy is read from Etsy when it is first needed.
+     updated_at is left alone, as with linking a stock card. */
+  const mediaFromQueue = async (row, { images = [], video = "", replace = false } = {}) => {
+    const mine = l => String(l.platforms?.etsy?.listing_id || "") === String(row.id);
+    const base = listings.find(mine) || ((await loadKFresh(LIST_KEY).catch(() => null)) || []).find(mine);
+    if (!base || (!images.length && !video)) return;
+    await patchListingItem(base, cur => ({ ...cur,
+      ...(images.length ? { images: replace ? images : [...images, ...(cur.images || []).filter(u => !images.includes(u))] } : {}),
+      ...(video ? { video } : {}) }));
+  };
   // Renewed in one click from the queue: the ERP's copy, if it has one, says so too.
   const renewedFromQueue = async (row, { price = 0, qty = 0, auto = false } = {}) => {
     const mine = l => String(l.platforms?.etsy?.listing_id || "") === row.id;
@@ -12573,7 +12586,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         {/* ══ ORDERS ══ */}
         {tab === "queue" && <EtsyQueuePanel listings={listings} onPublishNow={(l, pkey = "etsy") => handlePublish(l, pkey, { goLiveNow: true })} showToast={showToast} onCount={setQueueCount} />}
         {tab === "renew" && <RenewalQueue listings={listings} stock={stock} getToken={getEtsyToken} onRenew={renewFromQueue} showToast={showToast} who={who} onCount={setRenewCount}
-          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onSaveStock={saveStockFromQueue} onRenewed={renewedFromQueue} onSold={soldFromQueue} onUnsold={unsoldFromQueue} onPublish={publishFromQueue} salePct={saleNow ?? etsySalePct} storeFrom={storeFromEtsy} />}
+          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onSaveStock={saveStockFromQueue} onRenewed={renewedFromQueue} onSold={soldFromQueue} onUnsold={unsoldFromQueue} onPublish={publishFromQueue} onMedia={mediaFromQueue} salePct={saleNow ?? etsySalePct} storeFrom={storeFromEtsy} />}
         {tab === "orders" && <OrdersView hideMoney={currentUser?.role !== "admin" && Array.isArray(currentUser?.hide) && currentUser.hide.includes("orderMoney")} orders={orders} listings={listings} stock={stock} showToast={showToast} onOpenInvoice={onOpenInvoice} onViewInvoicePdf={onViewInvoicePdf} onDelist={delistFromPlatform} />}
 
         {/* ══ PLATFORM TABS ══ */}
