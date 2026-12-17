@@ -2,7 +2,7 @@
    what the customer pays on each of those places and what that leaves us,
    then list it. Etsy's sale and sales tax are read from the shop's own recent
    orders, and each platform's fees are fixed, so there is nothing to set. */
-import { useEffect, useMemo, useState, Fragment } from "react";
+import { useEffect, useMemo, useRef, useState, Fragment } from "react";
 import { C } from "./lmTheme.js";
 import { CHANNELS, linkOf, tradeRefOnly, isEtsyKey, statusShort, statusLong } from "./listingChannels.js";
 import { storeSettings, storePriceFor } from "./StoreApp.jsx";
@@ -270,6 +270,16 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   const storeUsd = +p.price_store || storePriceFor({ price_etsy: etsyPrice }, fx, s?.price_rounding, sale) || 0;
   const storeInr = +p.price_store_inr || (etsyPrice ? Math.round(etsyPays / 10) * 10 : 0);
   const ebayUsd = +p.price_ebay || (etsyPays ? Math.round(etsyPays / fx) : 0);
+  /* A piece coming from Photos goes on eBay too when it sells for under $500
+     (Sir, 17 Dec 2026): ticked by itself, and unticked again if the price
+     goes to $500 or over. A tick changed by hand is left as it was set. */
+  const EBAY_AUTO_UNDER = 500;
+  const ebayAuto = useRef(false);
+  useEffect(() => {
+    if (!quick || merge || linkOf(form, "ebay").linked || !!pick.ebay !== ebayAuto.current) return;
+    const want = ebayUsd > 0 && ebayUsd < EBAY_AUTO_UNDER;
+    if (want !== ebayAuto.current) { ebayAuto.current = want; setPick(x => ({ ...x, ebay: want })); }
+  }, [ebayUsd, pick.ebay]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // What the piece cost us, from its stock card (an older listing may carry its own); 0 if unknown.
   /* No cost on a stock card (custom work, a piece with no card): it's worked
@@ -1085,7 +1095,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                 style={{ padding: "13px 30px", borderRadius: 10, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 15, cursor: "pointer" }}>{onNext ? "✓ Done · next piece →" : "✓ Done"}</button>
             : <>
                 <button type="button" disabled={!chosen.length} onClick={() => apply(false)} style={{ padding: "13px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Save as drafts</button>
-                <button type="button" disabled={!chosen.length || pieceMissing.length > 0} onClick={() => setPubSheet({})} style={{ padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer", opacity: chosen.length && !pieceMissing.length ? 1 : .4 }}>Publish…</button>
+                <button type="button" disabled={!chosen.length || pieceMissing.length > 0} onClick={() => setPubSheet(ebayAuto.current && pick.ebay ? { ebay: true } : {})} style={{ padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer", opacity: chosen.length && !pieceMissing.length ? 1 : .4 }}>Publish…</button>
               </>}
         </div>
       </div>

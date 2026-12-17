@@ -45,8 +45,12 @@ import { NameStep, StockStep, missingToList } from "./PiecePanel.jsx";
 import { aiNames } from "./shootAi.js";
 import { CHANNELS, linkOf } from "./listingChannels.js";
 import { captionFor, stampPhoto } from "./autoCaption.js";
+import StartSteps from "./StartSteps.jsx";
 // Listing Manager's own form and steps, opened over Photos (its "embed" mode). Loaded only when first needed.
 const ListingPopup = React.lazy(() => import("./ListingManagerApp.jsx"));
+const PhotoEditor = React.lazy(() => import("./PhotoEditor.jsx"));
+// A photo as it goes on the listing: its edited copy (the piece's edits) when it has one.
+const shownUrl = (f, d) => d?.edits?.[f.id] || f.url;
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
 const BOARD_KEY = "ng-team-board-v1";
@@ -392,7 +396,25 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      EarthEditions Etsy shop and wholesale. */
   const [listingFor, setListingFor] = useState(null);   // { id, pick, n, gid, merge? }: stays mounted, id "" while closed
   const listingForRef = useRef(null); listingForRef.current = listingFor;
+  /* Start listing opens on two steps of its own (src/StartSteps.jsx): is it
+     already listed, then its size and weight. Only then is a listing made. */
+  const [pre, setPre] = useState(null);   // { gid, busy }
   const startListing = async g => {
+    const d = detailsRef.current[g.id] || details[g.id] || {};
+    if (statusOf(g) === "approved" && d.listing_id) return openListing(g);
+    const need = missingToList(d);
+    if (need.length) { setDetail(g, { show_missing: true }); flash(`Piece ${g.n} still needs ${need.join(", ").replace(/, ([^,]*)$/, " and $1")}.`); return false; }
+    if ((d.type || "unique") === "unique" && !d.stock_id) { setDetail(g, { show_missing: true }); flash(`Exact piece ${g.n} needs its stock card first.`); return false; }
+    loadStock(); loadListings();
+    setPre({ gid: g.id, busy: false });
+    return true;
+  };
+  const startNew = async (g, patch) => {
+    if (Object.keys(patch || {}).length) setDetail(g, patch);
+    setPre(p => p && { ...p, busy: true });
+    try { await openListing(g); } finally { setPre(null); }
+  };
+  const openListing = async g => {
     let d = detailsRef.current[g.id] || details[g.id] || {};
     if (statusOf(g) !== "approved" || !d.listing_id) {
       d = await approve(g);
@@ -416,7 +438,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     setBusyGroup(g.id);
     try { d = (await ensureStamps(g, { ...d, type })) || d; } catch { /* they go on as shot */ } finally { setBusyGroup(""); }
     const text = captionFor(type), m = measuresOf(d);
-    const photos = orderedPhotos(g, d).map(f => { const st = d.stamps?.[f.id]; return st?.text === text && st.url ? { url: st.url, original: f.url } : { url: f.url }; });
+    const photos = orderedPhotos(g, d).map(f => (stampOk(f, d, text) ? { url: d.stamps[f.id].url, original: f.url } : shownUrl(f, d) !== f.url ? { url: shownUrl(f, d), original: f.url } : { url: f.url }));
     const videos = [...new Set([d.video_url, ...g.files.filter(f => f.kind === "video").map(f => f.url)].filter(Boolean))];
     setListingFor(x => ({ id: l.id, gid: g.id, n: (x?.n || 0) + 1, pick: null,
       merge: { n: g.n, photos, videos, size: m.size || "", weight: m.weight || "", width: m.width || "", height: m.height || "", depth: m.depth || "", dim_unit: m.unit,
@@ -448,15 +470,16 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      and started in the background with the written listing so Start listing
      doesn't wait on it. A photo that can't be stamped goes up as shot. */
   const stampJobs = useRef({});
-  const stampsDone = (g, d) => { const t = captionFor(d.type); return g.files.filter(f => f.kind === "photo").every(f => d.stamps?.[f.id]?.text === t); };
+  const stampOk = (f, d, t) => { const st = d.stamps?.[f.id]; return !!st?.url && st.text === t && (st.from || f.url) === shownUrl(f, d); };
+  const stampsDone = (g, d) => { const t = captionFor(d.type); return g.files.filter(f => f.kind === "photo").every(f => stampOk(f, d, t)); };
   const ensureStamps = (g, d0) => {
     if (DEMO_MODE && !window.__allowStampInDemo) return Promise.resolve(d0);
     const text = captionFor(d0.type);
     if (stampsDone(g, d0)) return Promise.resolve(d0);
     const key = `${g.id}|${text}`;
     if (stampJobs.current[key]) return stampJobs.current[key];
-    const todo = g.files.filter(f => f.kind === "photo" && d0.stamps?.[f.id]?.text !== text);
-    const job = Promise.all(todo.map(f => stampPhoto(f.url, text).then(r => [f.id, { url: r.url, text, dark: r.dark }]).catch(() => null))).then(done => {
+    const todo = g.files.filter(f => f.kind === "photo" && !stampOk(f, d0, text));
+    const job = Promise.all(todo.map(f => { const from = shownUrl(f, d0); return stampPhoto(from, text).then(r => [f.id, { url: r.url, text, dark: r.dark, from }]).catch(() => null); })).then(done => {
       const made = Object.fromEntries(done.filter(Boolean));
       const cur = detailsRef.current[g.id] || d0;
       const next = Object.keys(made).length ? setDetail(g, { stamps: { ...(cur.stamps || {}), ...made } }) : cur;
@@ -469,8 +492,29 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   // The listing's photos: the stamped copy of each where there is one, and which original each came from.
   const listingPhotos = (g, d) => {
     const text = captionFor(d.type), originals = {};
-    const images = orderedPhotos(g, d).map(f => { const st = d.stamps?.[f.id]; if (st?.text === text && st.url) { originals[st.url] = f.url; return st.url; } return f.url; });
+    const images = orderedPhotos(g, d).map(f => {
+      const u = shownUrl(f, d);
+      if (u !== f.url) originals[u] = f.url;
+      if (stampOk(f, d, text)) { originals[d.stamps[f.id].url] = f.url; return d.stamps[f.id].url; }
+      return u;
+    });
     return { images, originals };
+  };
+  /* A photo opened from its piece can be edited in Listing Manager's own
+     editor (src/PhotoEditor.jsx). The edited copy is kept on the piece
+     (edits { fileId: url }); the photo as shot stays, and Reset brings it back. */
+  const [editing, setEditing] = useState(null);   // { gid, fid }
+  const editOf = f => {
+    const g = groups.find(x => x.files.some(y => y.id === f.id));
+    const d = g ? (details[g.id] || {}) : {};
+    return g && f.kind === "photo" && (statusOf(g) === "suggested" || (statusOf(g) === "approved" && !(d.listed || []).length)) ? g : null;
+  };
+  const saveEdits = (g, pairs) => {
+    const d = detailsRef.current[g.id] || {};
+    const edits = { ...(d.edits || {}) };
+    for (const [fid, u] of pairs) { const f = g.files.find(x => x.id === fid); if (!f) continue; if (!u || u === f.url) delete edits[fid]; else edits[fid] = u; }
+    const next = setDetail(g, { edits });
+    if (statusOf(g) === "approved") ensureStamps(g, next).then(n => syncListing(g, n || next)).catch(() => syncListing(g, next));
   };
 
   /* A change made on an approved piece's card (its cover, the order of its
@@ -498,7 +542,9 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     const l = await getListingRow(d.listing_id).catch(() => null);
     if (!l) return;
     const listed = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked)
-      .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", url: k.live || "" }));
+      .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", url: k.live || "",
+        // Uploaded to Etsy and waiting its turn in the queue: as good as listed, it goes live by itself.
+        queued: k.status !== "active" && !!l.platforms?.[c.key]?.queued_at }));
     const was = JSON.stringify(d.listed || []), now = JSON.stringify(listed);
     if (was !== now) setDetail(g, { listed, listed_at: listed.length ? new Date().toISOString() : "" });
   };
@@ -514,7 +560,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     const from = listingFor?.gid;
     setListingFor(x => x ? { ...x, id: "" } : x);
     const done = groups.find(g => g.id === from);
-    if (done) [0, 15000, 45000, 120000].forEach(ms => setTimeout(() => checkListed(done), ms));
+    if (done) [0, 15000, 45000, 120000, 300000, 600000].forEach(ms => setTimeout(() => checkListed(done), ms));
     if (reason === "missing") { flash("That piece's listing isn't saved yet: try again in a moment."); return; }
     if (reason !== "next") return;
     const i = groups.findIndex(g => g.id === from);
@@ -533,7 +579,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   const loadStock = () => { if (!stock) loadK(KEYS.stock).then(s => setStock((Array.isArray(s) ? s : []).filter(x => x && !x.soldDate))).catch(() => setStock([])); };
 
   const approve = async g => {
-    const d = details[g.id] || {};
+    const d = detailsRef.current[g.id] || details[g.id] || {};
     const photos = g.files.filter(f => f.kind === "photo");
     const videos = g.files.filter(f => f.kind === "video");
     if (!photos.length) { flash("A listing needs at least one photo."); return; }
@@ -744,6 +790,25 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
         {shoot.live_skipped > 0 && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 10 }}>{shoot.live_skipped} Live Photo clip{shoot.live_skipped === 1 ? " was" : "s were"} left out and not uploaded.</div>}
       </div>
 
+      {editing && (() => {
+        const g = groups.find(x => x.id === editing.gid); if (!g) return null;
+        const d = details[g.id] || {};
+        const ph = orderedPhotos(g, d), i = Math.max(0, ph.findIndex(f => f.id === editing.fid)), f = ph[i];
+        if (!f) return null;
+        return (
+          <Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 2100, background: "rgba(20,15,8,.78)", display: "grid", placeItems: "center", color: "#FAF0DC" }}>Opening the photo editor…</div>}>
+            <PhotoEditor url={shownUrl(f, d)} original={shownUrl(f, d) !== f.url ? f.url : ""} photos={ph.map(x => shownUrl(x, d))} index={i} showToast={flash}
+              onSave={u => saveEdits(g, [[f.id, u]])} onSaveAll={next => saveEdits(g, ph.map((x, j) => [x.id, next[j]]))} onClose={() => setEditing(null)} />
+          </Suspense>
+        );
+      })()}
+      {pre && (() => {
+        const g = groups.find(x => x.id === pre.gid); if (!g) return null;
+        const d = details[g.id] || {};
+        return <StartSteps key={g.id} n={g.n} d={d} busy={pre.busy} cover={orderedPhotos(g, d)[0]?.thumb || orderedPhotos(g, d)[0]?.url || ""}
+          card={d.stock_id && stock ? stock.find(x => x.id === d.stock_id) || null : null} listings={allListings}
+          onSame={l => { setPre(null); mergeInto(g, l); }} onNew={patch => startNew(g, patch)} onClose={() => setPre(null)} />;
+      })()}
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
           <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div></div>}>
@@ -754,7 +819,9 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
         <div onClick={() => setPreview(null)} style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(20,15,8,.85)", display: "grid", placeItems: "center", padding: 20 }}>
           {preview.kind === "video"
             ? <video src={preview.url} controls autoPlay muted playsInline style={{ maxWidth: "92vw", maxHeight: "88vh", borderRadius: 8 }} onClick={e => e.stopPropagation()} />
-            : <img src={preview.url} alt="" style={{ maxWidth: "92vw", maxHeight: "88vh", borderRadius: 8 }} />}
+            : <img src={shownUrl(preview, details[editOf(preview)?.id] || {})} alt="" style={{ maxWidth: "92vw", maxHeight: "82vh", borderRadius: 8 }} />}
+          {editOf(preview) && <button onClick={e => { e.stopPropagation(); setEditing({ gid: editOf(preview).id, fid: preview.id }); setPreview(null); }}
+            style={{ position: "fixed", top: 16, right: 16, padding: "10px 18px", borderRadius: 10, border: "none", background: "#FAF0DC", color: "#1a1408", fontSize: 14, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>✎ Edit photo</button>}
           <div style={{ position: "fixed", bottom: 14, left: 0, right: 0, textAlign: "center", color: "#FAF0DC", fontSize: 12 }}>{preview.name}</div>
         </div>
       )}
@@ -850,10 +917,10 @@ export function PieceCard({ onSame, g, d, status, busy, stock, loadStock, cards,
         {listed.length
           /* Every place it is on, each one a link: on sale in green, uploaded but not yet on sale (an Etsy draft waiting in the queue) in amber. */
           ? <>
-              <span style={{ fontSize: 11, fontWeight: 800, color: liveOn.length ? C.green : C.amber }}>{liveOn.length ? "✓ Listed on" : "Uploaded to"}</span>
+              <span style={{ fontSize: 11, fontWeight: 800, color: liveOn.length || listed.some(x => x.queued) ? C.green : C.amber }}>{liveOn.length || listed.some(x => x.queued) ? "✓ Listed on" : "Uploaded to"}</span>
               {listed.map(x => {
-                const st = { fontSize: 11, fontWeight: 700, borderRadius: 20, padding: "2px 9px", textDecoration: "none", color: x.live ? "#fff" : C.amber, background: x.live ? C.green : C.amberBg, border: x.live ? "none" : `1px solid ${C.amber}60` };
-                const text = `${x.label}${x.live ? "" : " · draft"}${x.url ? " ↗" : ""}`;
+                const st = { fontSize: 11, fontWeight: 700, borderRadius: 20, padding: "2px 9px", textDecoration: "none", color: x.live ? "#fff" : x.queued ? C.green : C.amber, background: x.live ? C.green : x.queued ? C.greenBg : C.amberBg, border: x.live ? "none" : `1px solid ${x.queued ? C.green : C.amber}60` };
+                const text = `${x.label}${x.live ? "" : x.queued ? " · in queue" : " · draft"}${x.url ? " ↗" : ""}`;
                 return x.url ? <a key={x.key} href={x.url} target="_blank" rel="noreferrer" style={st} title={x.live ? `See it on ${x.label}` : `Not on sale on ${x.label} yet`}>{text}</a> : <span key={x.key} style={st}>{text}</span>;
               })}
             </>
@@ -867,7 +934,7 @@ export function PieceCard({ onSame, g, d, status, busy, stock, loadStock, cards,
             <React.Fragment key={f.id}>
               <div style={{ width: TH }}>
                 <div style={{ position: "relative" }}>
-                  <Thumb f={f} cover={f.id === coverId} onClick={() => onPreview(f)} />
+                  <Thumb f={d.edits?.[f.id] ? { ...f, thumb: d.edits[f.id] } : f} cover={f.id === coverId} onClick={() => onPreview(f)} />
                   {f.kind === "photo" && photos.length > 1 && <span style={{ position: "absolute", left: 5, top: 5, minWidth: 18, textAlign: "center", fontSize: 11, fontWeight: 800, borderRadius: 9, padding: "1px 5px",
                     background: i === 0 ? C.gold : "rgba(0,0,0,.6)", color: "#fff", pointerEvents: "none" }}>{i === 0 ? "Cover" : i + 1}</span>}
                 </div>
@@ -908,16 +975,18 @@ export function PieceCard({ onSame, g, d, status, busy, stock, loadStock, cards,
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
 
-          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} listings={listings} loadListings={loadListings} onSame={onSame} />
+          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} />
 
           {(() => {
             const exact = (d.type || "unique") === "unique";
             const flag = v => exact && d.show_missing && !(+v > 0);
             const box = v => ({ ...FI, padding: "6px 7px", textAlign: "center", ...(flag(v) ? { borderColor: C.red, background: C.redBg } : {}) });
+            // Asked for in the listing steps now (src/StartSteps.jsx): shown here once there is something to show.
+            if (![d.dim_l, d.dim_w, d.dim_h, d.weight_g].some(v => +v > 0)) return null;
             return (
               <div>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .6, marginBottom: 4 }}>
-                  Size and weight{exact ? <span style={{ color: C.red }}> · needed for exact</span> : " (optional)"}
+                  Size and weight
                 </div>
                 <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
                   {[["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => (
