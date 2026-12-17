@@ -54,6 +54,8 @@ const WORKERS = 2;
 const TH = mob ? 84 : 112;
 
 const fmtDay = d => d ? new Date(d).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) : "";
+// The same typeface as Listing Manager (Sir, 17 Dec 2026): Photos is one flow with it now.
+const FONT = "'Figtree',system-ui,sans-serif";
 const btn = (bg, color, extra = {}) => ({ background: bg, color, border: "none", borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", ...extra });
 const ghost = (extra = {}) => ({ background: "transparent", color: C.inkMid, border: `1px solid ${C.border}`, borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...extra });
 const STATUS = {
@@ -89,7 +91,7 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
   );
 
   return (
-    <div style={{ minHeight: "100vh", background: C.bg }}
+    <div style={{ minHeight: "100vh", background: C.bg, fontFamily: FONT }}
       onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
       onDrop={e => { e.preventDefault(); setDrag(false); droppedFiles(e).then(startNew); }}>
       <Header onHome={onHome} title="Photos" sub="Shoot → pieces → listing drafts" />
@@ -627,7 +629,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   const uploading = job && !job.finished;
 
   return (
-    <div style={{ minHeight: "100vh", background: C.bg }}
+    <div style={{ minHeight: "100vh", background: C.bg, fontFamily: FONT }}
       onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!uploading) droppedFiles(e).then(upload); }}>
       <Header onBack={async () => { await flushSave(); onBack(); }} title={shoot.title}
         sub={`${(shoot.files || []).length} files · ${groups.length} pieces · ${approvedN} approved${listedN ? ` · ${listedN} listed` : ""}${left ? ` · ${left} to approve` : ""}`}
