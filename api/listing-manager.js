@@ -2345,6 +2345,10 @@ async function listingHandler(req, res) {
       const parsed = parseListingCaption(note);
       if (body.type === "repeatable") parsed.qty = Math.max(2, +body.qty || +parsed.qty || 2);
       else if (body.type === "unique") parsed.qty = 1;
+      // Measured on the piece in Photos: these win over anything read off the note.
+      if (body.weight) parsed.weight = String(body.weight).slice(0, 30);
+      if (body.dimensions) parsed.dimensions = String(body.dimensions).slice(0, 40);
+      if (body.size) parsed.size = String(body.size).slice(0, 20);
       let ai = null, aiFailed = "";
       try {
         ai = await aiListingDraft({ caption: parsed.text || parsed.raw, imageUrls, hints: parsed, feature: "photo-shoot-listing" });

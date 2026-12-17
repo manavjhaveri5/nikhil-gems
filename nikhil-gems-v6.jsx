@@ -26538,6 +26538,7 @@ const ALL_STAFF_MODS=[
   {id:"jobwork",label:"Job Work"},
   {id:"etsy",label:"Listing Manager"},
   {id:"orders",label:"Orders"},
+  {id:"photos",label:"Photos"},
   {id:"ai",label:"Ask AI"},
   {id:"images",label:"Image Library"},
   {id:"bgremove",label:"Background Remover"},
@@ -27089,7 +27090,7 @@ export default function Root({onSignOut}){
   const isAdmin=userProfile===false;
   const todoKey=isAdmin?"ng-todos-v1":TODO_KEY_FOR(currentEmail);
   const currentUser=isAdmin?{name:"Admin",email:currentEmail,role:"admin"}:userProfile||null;
-  const allowedMods=isAdmin?[...MODS,{id:"users",icon:"👥",title:"Users",desc:"Manage staff and permissions",group:"admin",ready:true},{id:"datasets",icon:"🗂️",title:"Datasets",desc:"Manage shapes, categories, markets and more",group:"admin",ready:true}]:MODS.filter(m=>m.id==="team"||m.id==="photos"||(userProfile?.allowedModules||[]).includes(m.id)||(m.id==="orders"&&(userProfile?.allowedModules||[]).includes("etsy")));
+  const allowedMods=isAdmin?[...MODS,{id:"users",icon:"👥",title:"Users",desc:"Manage staff and permissions",group:"admin",ready:true},{id:"datasets",icon:"🗂️",title:"Datasets",desc:"Manage shapes, categories, markets and more",group:"admin",ready:true}]:MODS.filter(m=>m.id==="team"||(userProfile?.allowedModules||[]).includes(m.id)||(m.id==="orders"&&(userProfile?.allowedModules||[]).includes("etsy")));
 
   // Handle Shopify OAuth redirect — token arrives in URL hash
   useEffect(()=>{

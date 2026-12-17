@@ -22,7 +22,7 @@ import { mob, uid, loadK, upsertItemK } from "./utils.js";
 import { KEYS } from "./constants.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
-  findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, LISTINGS_KEY,
+  findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
@@ -288,6 +288,11 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
     const videos = g.files.filter(f => f.kind === "video");
     if (!photos.length) { flash("A listing needs at least one photo."); return; }
     if (videos.length > 1 && !d.video_id && !d.video_url) { flash("This piece has two videos: choose one, or join them."); return; }
+    // An exact piece is one stone: it needs its stock card, its three sides and its weight (Sir, 17 Dec).
+    if ((d.type || "unique") === "unique") {
+      const miss = missingForExact(d);
+      if (miss.length) { setDetail(g, { show_missing: true }); flash(`Exact piece ${g.n} needs its ${miss.join(", ").replace(/, ([^,]*)$/, " and $1")} before it can be approved.`); return; }
+    }
     setBusyGroup(g.id);
     try {
       clearTimeout(detailTimers.current[g.id]);
@@ -328,7 +333,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
       if (!prior) throw new Error("its listing draft isn't in Listing Manager any more");
       if (isPublished(prior)) { flash(`Piece ${g.n} is already on a marketplace: edit it in Listing Manager.`); return false; }
       const r = await fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "draft_from_note", note: d.note, images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1 }) });
+        body: JSON.stringify({ action: "draft_from_note", note: d.note, images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1,
+          weight: measuresOf(d).weight, dimensions: measuresOf(d).dimensions, size: measuresOf(d).size }) });
       const out = await r.json().catch(() => ({}));
       if (!r.ok || !out.ok) throw new Error(out.error || `the server answered ${r.status}`);
       const next = mergeWritten(prior, out.listing, d);
@@ -552,13 +558,41 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
 
+          {(() => {
+            const exact = (d.type || "unique") === "unique";
+            const flag = v => exact && d.show_missing && !(+v > 0);
+            const box = v => ({ ...FI, padding: "6px 7px", textAlign: "center", ...(flag(v) ? { borderColor: C.red, background: C.redBg } : {}) });
+            return (
+              <div>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .6, marginBottom: 4 }}>
+                  Size and weight{exact ? <span style={{ color: C.red }}> · needed for exact</span> : " (optional)"}
+                </div>
+                <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+                  {[["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => (
+                    <React.Fragment key={k}>
+                      {i > 0 && <span style={{ color: C.inkFaint, fontSize: 12 }}>×</span>}
+                      <input inputMode="decimal" disabled={!open} value={d[k] ?? ""} placeholder={ph} onChange={e => onDetail({ [k]: e.target.value.replace(/[^\d.]/g, "") }, { debounce: true })} style={{ ...box(d[k]), width: 52 }} />
+                    </React.Fragment>
+                  ))}
+                  <select disabled={!open} value={d.dim_unit === "cm" ? "cm" : "mm"} onChange={e => onDetail({ dim_unit: e.target.value })} style={{ ...FI, width: 58, padding: "6px 4px" }}>
+                    <option value="mm">mm</option><option value="cm">cm</option>
+                  </select>
+                  <input inputMode="decimal" disabled={!open} value={d.weight_g ?? ""} placeholder="g" onChange={e => onDetail({ weight_g: e.target.value.replace(/[^\d.]/g, "") }, { debounce: true })} style={{ ...box(d.weight_g), width: 62 }} title="Weight in grams" />
+                  <span style={{ fontSize: 12, color: C.inkFaint }}>g</span>
+                </div>
+              </div>
+            );
+          })()}
+
           {d.stock_id
             ? <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: C.ink, background: C.card, borderRadius: 8, padding: "6px 9px" }}>
                 <span style={{ flex: 1 }}>📦 {d.stock_label}{d.stock_location ? ` · ${d.stock_location}` : ""}</span>
                 {open && <button onClick={() => onDetail({ stock_id: "", stock_label: "", stock_location: "", stock_sku: "", stock_material: "", stock_size: "" })} style={mini}>×</button>}
               </div>
             : open && <div style={{ position: "relative" }}>
-                <input value={q} onFocus={loadStock} onChange={e => setQ(e.target.value)} placeholder="Stock card (optional): stone, SKU or box" style={FI} />
+                <input value={q} onFocus={loadStock} onChange={e => setQ(e.target.value)}
+                  placeholder={(d.type || "unique") === "unique" ? "Stock card (needed for exact): stone, SKU or box" : "Stock card (optional): stone, SKU or box"}
+                  style={{ ...FI, ...((d.type || "unique") === "unique" && d.show_missing ? { borderColor: C.red, background: C.redBg } : {}) }} />
                 {q && (
                   <div style={{ position: "absolute", left: 0, right: 0, top: "100%", zIndex: 10, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, boxShadow: "0 8px 24px rgba(0,0,0,.12)", maxHeight: 240, overflow: "auto" }}>
                     {!stock && <div style={{ padding: 8, fontSize: 12, color: C.inkFaint }}>Loading stock…</div>}
@@ -574,7 +608,16 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               </div>}
 
           {cards.length > 0 && (open || d.board_card_id) && (
-            <select value={d.board_card_id || ""} disabled={!open} onChange={e => onDetail({ board_card_id: e.target.value })} style={FI}>
+            <select value={d.board_card_id || ""} disabled={!open} onChange={e => {
+              const c = cards.find(x => x.id === e.target.value);
+              const fill = {};
+              if (c) {
+                const cm = (c.dimUnit || "cm") === "cm";
+                if (!d.dim_l && c.dimL) Object.assign(fill, { dim_l: String(c.dimL), dim_w: String(c.dimW || ""), dim_h: String(c.dimH || ""), dim_unit: cm ? "cm" : "mm" });
+                if (!d.weight_g && +c.weight > 0) fill.weight_g = String(c.weight);
+              }
+              onDetail({ board_card_id: e.target.value, ...fill });
+            }} style={FI}>
               <option value="">Team Board card (optional)</option>
               {cards.map(c => <option key={c.id} value={c.id}>{c.title || c.stockLabel || "Photography card"}</option>)}
             </select>

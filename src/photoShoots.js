@@ -268,6 +268,7 @@ export function listingFromGroup({ group, detail, shoot, stock, prior, who }) {
   const note = String(detail.note || "").trim();
   const day = shoot.created_at ? new Date(shoot.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "";
   const repeat = detail.type === "repeatable";
+  const m = measuresOf(detail);
   return {
     ...(prior || {}),
     id,
@@ -278,8 +279,8 @@ export function listingFromGroup({ group, detail, shoot, stock, prior, who }) {
     material: prior?.material || stock?.material || "",
     shape: prior?.shape || "",
     origin: prior?.origin || "",
-    size: prior?.size || stock?.size || "",
-    weight: prior?.weight || "",
+    size: m.size || prior?.size || stock?.size || "",
+    weight: m.weight || prior?.weight || "",
     sku: prior?.sku || stock?.sku || "",
     productType: prior?.productType || "",
     type: repeat ? "repeatable" : "unique",
@@ -295,7 +296,7 @@ export function listingFromGroup({ group, detail, shoot, stock, prior, who }) {
     price_shopify_earth: prior?.price_shopify_earth || "", price_shopify_aty: prior?.price_shopify_aty || "", price_ebay: prior?.price_ebay || "",
     etsy_section_name: prior?.etsy_section_name || "", etsy_shipping_profile_id: prior?.etsy_shipping_profile_id ?? null,
     platforms: prior?.platforms || { etsy: {}, shopify_earth: {}, shopify_aty: {}, ebay: {} },
-    width: prior?.width || "", height: prior?.height || "", depth: prior?.depth || "", dim_unit: prior?.dim_unit || "mm",
+    width: m.width || prior?.width || "", height: m.height || prior?.height || "", depth: m.depth || prior?.depth || "", dim_unit: m.width ? m.unit : (prior?.dim_unit || "mm"),
     variations: prior?.variations || [],
     etsy_section_id: prior?.etsy_section_id ?? null, etsy_taxonomy_id: prior?.etsy_taxonomy_id ?? null,
     etsy_return_policy_id: prior?.etsy_return_policy_id ?? null, etsy_made_to_order: false,
@@ -309,6 +310,28 @@ export function listingFromGroup({ group, detail, shoot, stock, prior, who }) {
     shoot_by: who || prior?.shoot_by || "",
     pricePending: prior ? !!prior.pricePending : true,
   };
+}
+
+/* The piece's own measurements (asked for on every exact piece, Sir 17 Dec):
+   three sides and a weight in grams, in the listing's fields: width / height /
+   depth + dim_unit, weight as "320 g", and the longest side as the size. */
+export function measuresOf(d = {}) {
+  const sides = [d.dim_l, d.dim_w, d.dim_h].map(v => String(v ?? "").trim());
+  const unit = d.dim_unit === "cm" ? "cm" : "mm";
+  const nums = sides.map(Number).filter(n => n > 0);
+  return {
+    width: sides[0], height: sides[1], depth: sides[2], unit,
+    size: nums.length ? `${Math.max(...nums)}${unit}` : "",
+    dimensions: sides.every(Boolean) ? `${sides.join(" x ")}${unit}` : "",
+    weight: +d.weight_g > 0 ? `${+d.weight_g} g` : "",
+  };
+}
+export function missingForExact(d = {}) {
+  const miss = [];
+  if (!d.stock_id) miss.push("stock card");
+  if (![d.dim_l, d.dim_w, d.dim_h].every(v => +v > 0)) miss.push("dimensions");
+  if (!(+d.weight_g > 0)) miss.push("weight");
+  return miss;
 }
 
 // The piece's photos, cover first, in shooting order otherwise.
@@ -340,6 +363,10 @@ export function mergeWritten(prior, written, detail) {
   const repeat = detail?.type === "repeatable";
   out.type = repeat ? "repeatable" : "unique";
   out.qty = repeat ? Math.max(1, +detail.qty || +written?.qty || 1) : 1;
+  const m = measuresOf(detail);
+  if (m.width) Object.assign(out, { width: m.width, height: m.height, depth: m.depth, dim_unit: m.unit });
+  if (m.size) out.size = m.size;
+  if (m.weight) out.weight = m.weight;
   out.source = "photo-shoot";
   out.shoot_note = String(detail?.note || prior.shoot_note || "").trim();
   out.shoot_title = out.title;   // a title edited by hand later differs from this, and a re-approve keeps it
