@@ -238,3 +238,28 @@ export function howSaid(how) {
   const by = [how.visual && "how different the shots look", how.video === "ends" && "the video that closes each piece", how.video === "starts" && "the video that opens each piece", how.timed && "the pauses between shots"].filter(Boolean);
   return by.length ? `Split by ${by.length > 1 ? `${by.slice(0, -1).join(", ")} and ${by[by.length - 1]}` : by[0]}.` : "The shots couldn't be read, so nothing was split.";
 }
+
+/* A piece that was shot in two goes (some shots now, the rest later against
+   another wall) is two runs in the strip. This lifts one run and sets it down
+   at the end of the piece it belongs to, so they are one piece. The files'
+   place in the order (seq) moves with them, so adding files later doesn't
+   send them back. */
+export function movePiece(shoot, ids, intoIds) {
+  const moving = new Set(ids), files = shoot.files || [];
+  const lastInto = intoIds[intoIds.length - 1], lastMoved = ids[ids.length - 1];
+  const anchor = files.find(f => f.id === lastInto);
+  if (!anchor || !ids.length || ids.some(id => intoIds.includes(id))) return shoot;
+  const moved = files.filter(f => moving.has(f.id)).map((f, i) => ({ ...f, seq0: f.seq0 ?? f.seq ?? null, seq: typeof anchor.seq === "number" ? anchor.seq + (i + 1) / 10000 : f.seq }));
+  const rest = files.filter(f => !moving.has(f.id));
+  const at = rest.findIndex(f => f.id === lastInto);
+  const breaks = new Set(shoot.breaks || []);
+  // The piece it joins ends where it ended before, only now after the shots that came over.
+  const closed = breaks.has(lastInto) || at < rest.length - 1;
+  breaks.delete(lastInto);
+  ids.forEach(id => breaks.delete(id));
+  if (closed) breaks.add(lastMoved);
+  // What stood before the run that left must still end there.
+  const was = files.findIndex(f => f.id === ids[0]);
+  if (was > 0 && !moving.has(files[was - 1].id) && files[was - 1].id !== lastInto) breaks.add(files[was - 1].id);
+  return { ...shoot, files: [...rest.slice(0, at + 1), ...moved, ...rest.slice(at + 1)], breaks: [...breaks] };
+}

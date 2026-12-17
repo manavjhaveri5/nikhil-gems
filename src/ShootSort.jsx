@@ -11,7 +11,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { C } from "./ui.jsx";
 import { mob } from "./utils.js";
-import { signFiles, proposeSplits, wantsSort, howSaid } from "./shootSort.js";
+import { signFiles, proposeSplits, wantsSort, howSaid, movePiece } from "./shootSort.js";
 
 const shown = s => { const out = new Set([...(s?.seps || []), ...(s?.unused || [])]); return (s?.files || []).filter(f => f.kind !== "live" && !out.has(f.id)); };
 
@@ -52,6 +52,7 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
   return {
     active: !busy && (phase === "sorting" || reviewing), phase, progress,
     again: () => run({ again: true }),
+    moveInto: (g, into) => mutate(s => movePiece(s, g.files.map(f => f.id), into.files.map(f => f.id))),
     approve: () => mutate(s => ({ ...s, sort_ok: true }), { now: true }),
     byHand: () => mutate(s => ({ ...s, breaks: [], sort_ok: true, sorted: { ...(s.sorted || {}), doubt: [] } }), { now: true }),
   };
@@ -77,15 +78,20 @@ function Steps() {
   );
 }
 
-// The gap between two shots of a piece: a click splits the piece there.
+// The gap between two shots of a piece: a click splits the piece there. It says so, so nobody has to guess.
 function Gap({ doubt, onClick, title }) {
   const [hover, setHover] = useState(false);
+  const on = doubt || hover;
   return (
     <button onClick={onClick} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} title={title}
-      style={{ width: mob ? 16 : 12, height: SZ, padding: 0, border: "none", background: "transparent", cursor: "col-resize", display: "grid", placeItems: "center", flex: "none", fontFamily: "inherit" }}>
-      {doubt
-        ? <span style={{ width: mob ? 14 : 11, height: SZ - 14, borderRadius: 4, background: C.amberBg, color: C.amber, fontSize: 10, fontWeight: 800, display: "grid", placeItems: "center", outline: hover ? `1px solid ${C.amber}` : "none" }}>?</span>
-        : <span style={{ width: 2, height: hover ? SZ - 6 : 14, borderRadius: 1, background: hover ? C.amber : C.border }} />}
+      style={{ width: doubt ? 44 : mob ? 26 : 22, height: SZ, padding: 0, border: "none", background: "transparent", cursor: "pointer", display: "grid", placeItems: "center", flex: "none", fontFamily: "inherit" }}>
+      <span style={{ display: "grid", placeItems: "center", gap: 1, width: doubt ? 40 : mob ? 22 : 18, height: doubt ? SZ - 6 : hover ? SZ - 10 : 30, borderRadius: 6,
+        background: doubt ? C.amberBg : hover ? C.card : "transparent", color: doubt ? C.amber : hover ? C.ink : C.inkFaint,
+        border: `1px ${on ? "solid" : "dashed"} ${doubt ? C.amber : C.border}`, fontSize: 12, fontWeight: 800, lineHeight: 1.1 }}>
+        {doubt && <span>?</span>}
+        <span>✂</span>
+        {doubt && <span style={{ fontSize: 9.5 }}>split</span>}
+      </span>
     </button>
   );
 }
@@ -117,7 +123,7 @@ export function SortReview({ shoot, groups, sort, onToggle, onJoin, onPreview })
         </div>
         <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 5, lineHeight: 1.5 }}>
           {howSaid(shoot.sorted?.how)} Each row below is one piece.
-          {" "}<b>Click between two shots</b> to split a piece there. <b>Join</b> puts two pieces back together.
+          {" "}Press the <b>✂</b> between two shots to split a piece there. A piece shot in two goes: use <b>Same as another piece…</b> on its row. <b>Join</b> puts two pieces back together.
           {unsure > 0 && <> The <span style={{ background: C.amberBg, color: C.amber, fontWeight: 800, borderRadius: 4, padding: "0 5px" }}>?</span> marks {unsure === 1 ? "the one place" : `the ${unsure} places`} it wasn't sure of: look at {unsure === 1 ? "that" : "those"} first.</>}
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
@@ -133,7 +139,17 @@ export function SortReview({ shoot, groups, sort, onToggle, onJoin, onPreview })
         return (
           <React.Fragment key={g.id}>
             <div style={{ ...card, padding: mob ? 10 : 12, marginBottom: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 800, color: C.ink, marginBottom: 7 }}>Piece {g.n} <span style={{ fontWeight: 500, color: C.inkFaint }}>· {count(g)}</span></div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 7 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 800, color: C.ink }}>Piece {g.n} <span style={{ fontWeight: 500, color: C.inkFaint }}>· {count(g)}</span></div>
+                {groups.length > 1 && (
+                  <select value="" onChange={e => { const into = groups.find(x => x.id === e.target.value); if (into) sort.moveInto(g, into); }}
+                    title="These shots are of a piece that is further up or down: put them with it"
+                    style={{ fontSize: mob ? 16 : 12, fontFamily: "inherit", color: C.inkMid, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 7, padding: mob ? "7px 8px" : "4px 6px", maxWidth: 170 }}>
+                    <option value="">Same as another piece…</option>
+                    {groups.filter(x => x.id !== g.id).map(x => <option key={x.id} value={x.id}>Put with piece {x.n}</option>)}
+                  </select>
+                )}
+              </div>
               <div style={{ display: "flex", flexWrap: "wrap", rowGap: 6, alignItems: "center" }}>
                 {g.files.map((f, i) => (
                   <React.Fragment key={f.id}>
