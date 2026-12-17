@@ -146,15 +146,52 @@ export async function reshootTargets() {
 }
 
 // Title, SKU, our own listing number or the Etsy number; the ones waiting for photos first.
+/* The search, forgiving: not every word typed has to be in the listing. Each
+   word is looked for whole, then by its stem (spheres → sphere), by a word it
+   is often swapped with (sphere / ball / orb), and by a near spelling
+   (fuschite → fuchsite). The listings that match the most come first; one that
+   matches fewer than half of what was typed is left out. Filler words
+   (specimen, natural, crystal…) count for little. An Etsy number or link still
+   finds exactly that listing. */
+const FILLER = new Set(["in", "on", "with", "and", "of", "the", "a", "an", "some", "specimen", "piece", "natural", "crystal", "mineral", "raw", "genuine", "polished", "stone", "gms", "gm", "g", "kg", "mm", "cm", "inch"]);
+const ALIKE = [["sphere", "ball", "orb"], ["tower", "point", "obelisk", "generator"], ["heart", "hearts"], ["cluster", "druzy", "druse", "geode"], ["egg", "eggs"], ["bowl", "dish"],
+  ["pyramid", "pyramids"], ["slab", "slice", "plate"], ["tumble", "tumbled", "tumbles"], ["palm", "palmstone", "worry"], ["rough", "raw", "chunk"], ["fuchsite", "fuschite", "zoisite"], ["apophyllite", "apophylite"]];
+const stem = w => w.length > 4 ? w.replace(/(ies)$/, "y").replace(/(es|s)$/, "") : w;
+const near = (a, b) => {   // edit distance, stopped once it passes what a word this long allows
+  const max = a.length >= 8 ? 2 : a.length >= 5 ? 1 : 0;
+  if (!max || Math.abs(a.length - b.length) > max) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i]; let low = i;
+    for (let j = 1; j <= b.length; j++) { row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); if (row[j] < low) low = row[j]; }
+    if (low > max) return false;
+    prev = row;
+  }
+  return prev[b.length] <= max;
+};
+const hayOf = t => { const l = t.listing || {};
+  return `${t.title} ${t.sku} ${t.ref} ${t.etsyId} ${l.material || ""} ${l.shape || ""} ${l.sku || ""} ${l.listing_order_id || ""} ${l.officeLocation || ""} ${Array.isArray(l.tags) ? l.tags.join(" ") : ""}`.toLowerCase(); };
+export function searchScore(hay, words) {
+  const hw = hay.split(/[^a-z0-9.]+/).filter(Boolean);
+  let got = 0, all = 0;
+  for (const w of words) {
+    const weight = FILLER.has(w) ? .25 : 1; all += weight;
+    const st = stem(w);
+    const hit = hay.includes(w) ? 1 : st.length > 2 && hay.includes(st) ? .95
+      : (ALIKE.find(g => g.includes(w) || g.includes(st)) || []).some(x => hay.includes(x)) ? .8
+      : hw.some(x => near(w, x)) ? .75
+      : w.length >= 5 && hw.some(x => x.length >= 5 && (x.startsWith(w.slice(0, 5)) || w.startsWith(x.slice(0, 5)))) ? .5 : 0;
+    got += hit * weight;
+  }
+  return all ? got / all : 0;
+}
 export function searchTargets(targets, q, limit = 8) {
   const id = etsyIdIn(q);
-  const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const words = String(q || "").toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
   if (!words.length) return [];
-  return (targets || []).filter(t => {
-    if (id) return t.etsyId === id;
-    const hay = `${t.title} ${t.sku} ${t.ref} ${t.etsyId} ${t.listing?.material || ""}`.toLowerCase();
-    return words.every(w => hay.includes(w));
-  }).sort((a, b) => (b.owed ? 1 : 0) - (a.owed ? 1 : 0)).slice(0, limit);
+  if (id) return (targets || []).filter(t => t.etsyId === id).slice(0, limit);
+  return (targets || []).map(t => ({ t, s: searchScore(hayOf(t), words) })).filter(x => x.s >= .5)
+    .sort((a, b) => (b.s - a.s) || ((b.t.owed ? 1 : 0) - (a.t.owed ? 1 : 0))).slice(0, limit).map(x => ({ ...x.t, match: x.s }));
 }
 
 /* The listing as Etsy has it now: whether it is on sale (then buyers see the
