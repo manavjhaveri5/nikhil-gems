@@ -16,6 +16,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { C, FI } from "./ui.jsx";
 import { mob } from "./utils.js";
+import { CHANNELS, linkOf } from "./listingChannels.js";
 
 // What still stands between a piece and its listing, in words; nothing when it is ready.
 export function missingToList(d = {}) {
@@ -52,13 +53,59 @@ export function NameStep({ d, open, naming, onDetail }) {
 }
 
 /* 2. Its stock card. */
-export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveStock }) {
+/* What is already listed from a stock card, or from its box (Sir, 17 Dec
+   2026): seen the moment the card is linked, so the same piece isn't listed
+   twice. From the ERP's own listings, which carry the Etsy ones. */
+function AlreadyListed({ card, listings, mine }) {
+  const [all, setAll] = useState(false);
+  const rows = useMemo(() => {
+    if (!card || !Array.isArray(listings)) return null;
+    const box = String(card.location || "").trim().toLowerCase();
+    return listings.filter(l => l && l.id !== mine && !l.deleted).map(l => {
+      const same = l.linked_stock_id === card.id;
+      const inBox = !same && !!box && [l.officeLocation, l.boxNumber].some(v => String(v || "").trim().toLowerCase() === box);
+      if (!same && !inBox) return null;
+      const on = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked);
+      const live = on.filter(x => x.k.status === "active");
+      return { l, same, on, live, url: (live[0] || on[0])?.k.live || "" };
+    }).filter(Boolean).sort((a, b) => (b.same - a.same) || (b.live.length - a.live.length));
+  }, [card, listings, mine]);
+  if (!card) return null;
+  if (!rows) return <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 6 }}>Checking what is already listed from this card…</div>;
+  if (!rows.length) return <div style={{ fontSize: 11.5, color: C.green, marginTop: 6 }}>✓ Nothing is listed from this card{card.location ? ` or from ${card.location}` : ""} yet.</div>;
+  const img = l => { const i = (l.images || [])[0]; return typeof i === "string" ? i : i?.url_170x135 || i?.url_570xN || i?.url_fullxfull || i?.url || ""; };
+  return (
+    <div style={{ marginTop: 8, border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>
+      <div style={{ padding: "7px 10px", fontSize: 11.5, fontWeight: 800, color: C.ink, background: C.card }}>Already listed from this card{card.location ? ` or ${card.location}` : ""} · {rows.length}
+        <span style={{ fontWeight: 500, color: C.inkMid }}> · is this piece one of them?</span></div>
+      {(all ? rows : rows.slice(0, 5)).map(({ l, same, on, live, url }) => (
+        <a key={l.id} href={url || undefined} target="_blank" rel="noreferrer"
+          style={{ display: "flex", gap: 9, alignItems: "center", padding: "6px 10px", borderTop: `1px solid ${C.border}`, textDecoration: "none", color: "inherit", cursor: url ? "pointer" : "default" }}>
+          <div style={{ width: 40, height: 40, borderRadius: 6, overflow: "hidden", background: C.card, flex: "none", display: "grid", placeItems: "center" }}>
+            {img(l) ? <img src={img(l)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "🏷️"}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 650, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{l.title || "Untitled"}</div>
+            <div style={{ fontSize: 11, color: C.inkFaint, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {[same ? "this card" : "same box", [l.size, l.weight].filter(Boolean).join(" · "), +l.price_etsy > 0 && `₹${Math.round(+l.price_etsy).toLocaleString("en-IN")}`].filter(Boolean).join(" · ")}</div>
+          </div>
+          <span style={{ fontSize: 11, fontWeight: 800, whiteSpace: "nowrap", borderRadius: 8, padding: "2px 7px", flex: "none",
+            color: live.length ? "#fff" : C.inkMid, background: live.length ? C.green : C.card }}>
+            {live.length ? `Live · ${live.map(x => x.c.short || x.c.label).join(", ")}` : on.length ? `Not on sale · ${on.map(x => x.c.short || x.c.label).join(", ")}` : "ERP draft"}</span>
+        </a>
+      ))}
+      {rows.length > 5 && <button onClick={() => setAll(v => !v)} style={{ width: "100%", padding: "6px 10px", border: "none", borderTop: `1px solid ${C.border}`, background: "transparent", fontSize: 12, color: C.inkMid, cursor: "pointer", fontFamily: "inherit" }}>{all ? "Show fewer" : `Show all ${rows.length}`}</button>}
+      <div style={{ padding: "6px 10px", borderTop: `1px solid ${C.border}`, fontSize: 11.5, color: C.inkMid }}>If it is one of these, don't list it again: use <b>Reshoot of…</b> to put these photos on that listing.</div>
+    </div>
+  );
+}
+
+export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveStock, listings = null, loadListings }) {
   const [q, setQ] = useState("");
   const [making, setMaking] = useState(null);   // the new card being typed
   const [fill, setFill] = useState({});          // values typed for a linked card's gaps
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  useEffect(() => { if (d.stock_id) loadStock(); }, [d.stock_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (d.stock_id) { loadStock(); loadListings?.(); } }, [d.stock_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const card = useMemo(() => d.stock_id && stock ? stock.find(s => s.id === d.stock_id) : null, [d.stock_id, stock]);
   // The same search as Listing Manager's stock box: every word typed must be on the card; cards out at a show come last.
   const hits = useMemo(() => {
@@ -124,6 +171,7 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
               style={{ padding: "6px 11px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.red, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Unlink</button>}
           </div>
         </div>
+        {card && open && <AlreadyListed card={card} listings={listings} mine={d.listing_id} />}
         {card && away(card) > 0 && <div style={{ marginTop: 6, border: `1.5px solid ${C.amber}`, background: C.amberBg, borderRadius: 10, padding: "7px 10px", fontSize: 12, color: C.ink }}>
           <b>🎪 This stock is at {card.showTag || "a show"}</b>: it isn't on the shelf. List it only once it's back.</div>}
         {open && !making && card && (other

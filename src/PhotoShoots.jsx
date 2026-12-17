@@ -449,6 +449,10 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   const guessed = () => groups.filter(g => statusOf(g) === "suggested" && details[g.id]?.note_ai && !details[g.id]?.note_ok && String(details[g.id]?.note || "").trim());
   const allNamesRight = () => { const todo = guessed(); for (const g of todo) setDetail(g, { note_ok: true }); flash(`${todo.length} name${todo.length === 1 ? "" : "s"} confirmed.`); };
 
+  // The ERP's listings, read once, for "already listed from this card" on the piece cards.
+  const [allListings, setAllListings] = useState(null);
+  const listingsAsked = useRef(false);
+  const loadListings = () => { if (listingsAsked.current) return; listingsAsked.current = true; loadK(LISTINGS_KEY).then(l => setAllListings(Array.isArray(l) ? l : [])).catch(() => setAllListings([])); };
   const loadStock = () => { if (!stock) loadK(KEYS.stock).then(s => setStock((Array.isArray(s) ? s : []).filter(x => x && !x.soldDate))).catch(() => setStock([])); };
 
   const approve = async g => {
@@ -626,7 +630,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
               writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)}
-              naming={naming} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
+              naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
@@ -720,7 +724,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost }) {
+export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -812,7 +816,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
 
-          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} />
+          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} listings={listings} loadListings={loadListings} />
 
           {(() => {
             const exact = (d.type || "unique") === "unique";
