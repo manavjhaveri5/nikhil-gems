@@ -1,0 +1,155 @@
+/* "This piece is already listed": the steps that put a fresh shoot onto the
+   listing we have, in place of a second one (Sir, 17 Dec 2026).
+
+   Two pages in the listing steps (src/ListSteps.jsx), opened from Photos:
+   Photos, where the listing's own pictures and the new ones sit in one grid
+   and each is kept or left out, and Update, which says what will change. The
+   price, title and description are not touched; the size, weight, stock card
+   and shelf place are filled in only where the listing has none. */
+import { C } from "./lmTheme.js";
+
+const serif = "'Cormorant Garamond',Georgia,serif";
+export const ETSY_MAX = 10;   // Etsy holds ten photos and one video
+
+// A listing photo is a link, or (pulled from Etsy) a record of links.
+export const srcOf = i => (typeof i === "string" ? i : i?.url_570xN || i?.url_fullxfull || i?.url_170x135 || i?.url || "");
+
+/* What is ticked when the page opens: everything on the listing, then the new
+   photos as far as Etsy's ten go. Its own video stays unless it has none. */
+export function mergeStart(form, merge) {
+  const old = (form.images || []).filter(i => srcOf(i));
+  const have = new Set(old.map(srcOf));
+  const fresh = (merge.photos || []).filter(p => p.url && !have.has(p.url));
+  const room = Math.max(0, ETSY_MAX - old.length);
+  return {
+    keep: [...old.map(srcOf), ...fresh.slice(0, room).map(p => p.url)],
+    video: form.video || (merge.videos || [])[0] || "",
+    size: form.size ? "" : (merge.size || ""),
+    weight: form.weight ? "" : (merge.weight || ""),
+  };
+}
+
+// The fields the listing takes from the merge: its photos and video, and what it was missing.
+export function mergePatch(form, merge, mg) {
+  const old = (form.images || []).filter(i => srcOf(i));
+  const raw = new Map(old.map(i => [srcOf(i), i]));
+  const madeFrom = new Map((merge.photos || []).filter(p => p.original && p.original !== p.url).map(p => [p.url, p.original]));
+  const images = mg.keep.map(u => raw.get(u) || u);
+  const originals = { ...(form.original_images || {}) };
+  for (const u of mg.keep) if (madeFrom.has(u)) originals[u] = madeFrom.get(u);
+  const sizeNew = !form.size && String(mg.size || "").trim();
+  return {
+    images, original_images: originals,
+    ...(mg.video !== (form.video || "") ? { video: mg.video, videoEdit: null } : {}),
+    ...(sizeNew ? { size: sizeNew } : {}),
+    ...(sizeNew && sizeNew === merge.size && !form.width && merge.width ? { width: merge.width, height: merge.height || "", depth: merge.depth || "", dim_unit: merge.dim_unit || "mm" } : {}),
+    ...(!form.weight && String(mg.weight || "").trim() ? { weight: String(mg.weight).trim() } : {}),
+    ...(!form.linked_stock_id && merge.linked_stock_id ? { linked_stock_id: merge.linked_stock_id } : {}),
+    ...(!form.officeLocation && merge.officeLocation ? { officeLocation: merge.officeLocation } : {}),
+  };
+}
+
+const chip = on => ({ padding: "6px 11px", borderRadius: 20, border: `1px solid ${on ? C.ink : C.border}`, background: on ? C.ink : C.surface, color: on ? "#FAF0DC" : C.ink, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" });
+
+function Tile({ src, n, video, onTap, onCover, label }) {
+  const on = n > 0;
+  return (
+    <div style={{ position: "relative" }}>
+      <button type="button" onClick={onTap} title={on ? "Tap to leave it out" : "Tap to keep it"}
+        style={{ display: "block", width: "100%", aspectRatio: "1", padding: 0, borderRadius: 10, overflow: "hidden", cursor: "pointer", background: C.card,
+          border: `2.5px solid ${on ? C.green : C.border}`, opacity: on ? 1 : .42 }}>
+        {video
+          ? <video src={src} muted playsInline preload="metadata" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+          : <img src={src} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}
+      </button>
+      <span style={{ position: "absolute", top: 6, left: 6, minWidth: 22, height: 22, padding: "0 6px", borderRadius: 11, display: "grid", placeItems: "center", fontSize: 11.5, fontWeight: 800, pointerEvents: "none",
+        background: on ? C.green : "rgba(0,0,0,.55)", color: "#fff" }}>{on ? (label || n) : "×"}</span>
+      {video && <span style={{ position: "absolute", bottom: 6, left: 6, fontSize: 11, fontWeight: 800, color: "#fff", background: "rgba(0,0,0,.6)", borderRadius: 6, padding: "1px 6px", pointerEvents: "none" }}>▶ video</span>}
+      {on && !video && n > 1 && onCover && <button type="button" onClick={onCover} title="Make this the cover photo"
+        style={{ position: "absolute", top: 4, right: 4, width: 26, height: 26, borderRadius: 13, border: "none", background: "rgba(255,255,255,.92)", color: C.gold, fontSize: 14, cursor: "pointer", lineHeight: 1 }}>★</button>}
+    </div>
+  );
+}
+
+const grid = { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(96px, 1fr))", gap: 8 };
+const head = { fontSize: 12, fontWeight: 800, color: C.ink, display: "flex", alignItems: "baseline", gap: 6 };
+
+/* Page 1: every photo and video, old and new, in one grid. A tap keeps one or
+   leaves it out; the number is its place on the listing and ★ makes it the cover. */
+export function MergePhotos({ form, merge, mg, setMg }) {
+  const old = (form.images || []).map(srcOf).filter(Boolean);
+  const have = new Set(old);
+  const fresh = (merge.photos || []).map(p => p.url).filter(u => u && !have.has(u));
+  const place = u => mg.keep.indexOf(u) + 1;
+  const tap = u => setMg(x => ({ ...x, keep: x.keep.includes(u) ? x.keep.filter(k => k !== u) : [...x.keep, u] }));
+  const cover = u => setMg(x => ({ ...x, keep: [u, ...x.keep.filter(k => k !== u)] }));
+  const set = keep => setMg(x => ({ ...x, keep }));
+  const vids = [...new Set([form.video, ...(merge.videos || [])].filter(Boolean))];
+  const gone = old.filter(u => !mg.keep.includes(u)).length, added = fresh.filter(u => mg.keep.includes(u)).length;
+  return <>
+    <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Which photos stay?</div>
+    <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6, lineHeight: 1.45 }}>
+      Piece {merge.n} goes onto <b style={{ color: C.ink }}>{form.title || "this listing"}</b>, not a new listing. Tap a photo to keep it or leave it out. The number is its place; ★ makes it the cover.
+    </div>
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      <button type="button" onClick={() => set([...fresh, ...old].slice(0, ETSY_MAX))} style={chip(false)}>New first, then the old</button>
+      <button type="button" onClick={() => set(fresh)} style={chip(false)}>Only the new</button>
+      <button type="button" onClick={() => set(old)} style={chip(false)}>Only what it has</button>
+    </div>
+    <div style={head}>On the listing now <span style={{ fontWeight: 500, color: C.inkMid }}>· {old.length}{gone ? ` · ${gone} coming off` : ""}</span></div>
+    {old.length ? <div style={grid}>{old.map(u => <Tile key={u} src={u} n={place(u)} label={place(u) === 1 ? "Cover" : ""} onTap={() => tap(u)} onCover={() => cover(u)} />)}</div>
+      : <div style={{ fontSize: 12.5, color: C.inkFaint }}>It has no photos yet.</div>}
+    <div style={head}>From this shoot <span style={{ fontWeight: 500, color: C.inkMid }}>· {fresh.length}{added ? ` · ${added} going on` : ""}</span></div>
+    {fresh.length ? <div style={grid}>{fresh.map(u => <Tile key={u} src={u} n={place(u)} label={place(u) === 1 ? "Cover" : ""} onTap={() => tap(u)} onCover={() => cover(u)} />)}</div>
+      : <div style={{ fontSize: 12.5, color: C.inkFaint }}>These photos are already on it.</div>}
+    {mg.keep.length > ETSY_MAX && <div style={{ fontSize: 12.5, color: C.amber, fontWeight: 700 }}>{mg.keep.length} photos chosen: Etsy shows only the first {ETSY_MAX}.</div>}
+    {mg.keep.length === 0 && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 700 }}>Keep at least one photo.</div>}
+    {vids.length > 0 && <>
+      <div style={head}>Video <span style={{ fontWeight: 500, color: C.inkMid }}>· a listing holds one</span></div>
+      <div style={grid}>
+        {vids.map(u => <Tile key={u} video src={u} n={mg.video === u ? 1 : 0} label={u === form.video ? "Its own" : "New"} onTap={() => setMg(x => ({ ...x, video: x.video === u ? "" : u }))} />)}
+      </div>
+      {!mg.video && <div style={{ fontSize: 12, color: C.inkFaint }}>No video ticked: the listing will have none.</div>}
+    </>}
+  </>;
+}
+
+const line = { display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", fontSize: 13, padding: "8px 0", borderTop: `1px solid ${C.border}` };
+const field = { border: `1px solid ${C.border}`, borderRadius: 8, padding: "7px 10px", fontSize: 13, background: C.surface, color: C.ink, width: 170, textAlign: "right", fontFamily: "inherit" };
+
+/* Page 2: what changes and what doesn't, before anything is saved. */
+export function MergeConfirm({ form, merge, mg, setMg, places = [] }) {
+  const old = (form.images || []).map(srcOf).filter(Boolean);
+  const gone = old.filter(u => !mg.keep.includes(u)).length, added = mg.keep.filter(u => !old.includes(u)).length;
+  const videoSaid = mg.video === (form.video || "") ? (mg.video ? "its own, as before" : "none") : mg.video ? "the new one" : "taken off";
+  const fill = (key, label, has, hint) => (
+    <div style={line}>
+      <span style={{ color: C.inkMid }}>{label}</span>
+      {has ? <span style={{ color: C.ink, fontWeight: 600 }}>{has} <span style={{ color: C.inkFaint, fontWeight: 500 }}>· stays</span></span>
+        : <input value={mg[key] || ""} onChange={e => setMg(x => ({ ...x, [key]: e.target.value }))} placeholder={hint} style={{ ...field, borderColor: mg[key] ? C.green : C.border }} />}
+    </div>
+  );
+  return <>
+    <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Update the listing</div>
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: "12px 14px" }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", paddingBottom: 10 }}>
+        {mg.keep[0] && <img src={mg.keep[0]} alt="" style={{ width: 60, height: 60, borderRadius: 9, objectFit: "cover", flex: "none" }} />}
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: C.ink }}>{form.title || "Untitled"}</div>
+          <div style={{ fontSize: 12, color: C.green, fontWeight: 700, marginTop: 3 }}>Price, title and description stay exactly as they are.</div>
+        </div>
+      </div>
+      <div style={line}><span style={{ color: C.inkMid }}>Photos</span>
+        <span style={{ color: C.ink, fontWeight: 600 }}>{mg.keep.length}{added || gone ? <span style={{ color: C.inkFaint, fontWeight: 500 }}> · {[added && `${added} new`, gone && `${gone} taken off`].filter(Boolean).join(", ")}</span> : <span style={{ color: C.inkFaint, fontWeight: 500 }}> · no change</span>}</span></div>
+      <div style={line}><span style={{ color: C.inkMid }}>Video</span><span style={{ color: C.ink, fontWeight: 600 }}>{videoSaid}</span></div>
+      {fill("size", "Size", form.size, "e.g. 120 x 80 x 60 mm")}
+      {fill("weight", "Weight", form.weight, "e.g. 500 g")}
+      {(!form.linked_stock_id && merge.linked_stock_id || !form.officeLocation && merge.officeLocation) &&
+        <div style={line}><span style={{ color: C.inkMid }}>Stock card and place</span><span style={{ color: C.ink, fontWeight: 600 }}>{merge.stock_label || "this piece's card"}{merge.officeLocation ? ` · 📍 ${merge.officeLocation}` : ""} <span style={{ color: C.inkFaint, fontWeight: 500 }}>· added</span></span></div>}
+    </div>
+    <div style={{ fontSize: 12.5, color: C.inkMid, lineHeight: 1.5 }}>
+      {places.length ? <>It is updated where it already is: <b style={{ color: C.ink }}>{places.join(", ")}</b>. Nothing is listed anew and nothing is renewed.</> : "It is an ERP draft, so only the draft changes."}
+      {" "}Piece {merge.n} is then set aside as part of this listing{merge.draft ? ", and the separate draft made for it is taken away" : ""}.
+    </div>
+  </>;
+}

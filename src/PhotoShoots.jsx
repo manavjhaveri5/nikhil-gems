@@ -32,7 +32,7 @@
    media: src/photoShoots.js. */
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from "react";
 import { C, FI } from "./ui.jsx";
-import { mob, uid, loadK, upsertItemK, DEMO_MODE } from "./utils.js";
+import { mob, uid, loadK, upsertItemK, deleteItemK, DEMO_MODE } from "./utils.js";
 import { KEYS } from "./constants.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
@@ -390,7 +390,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      with the usual places ticked: an exact piece goes on Earth Editions and
      the Atyahara Etsy shop; a repeatable one on Earth Editions, the
      EarthEditions Etsy shop and wholesale. */
-  const [listingFor, setListingFor] = useState(null);   // { id, pick, n, gid }: stays mounted, id "" while closed
+  const [listingFor, setListingFor] = useState(null);   // { id, pick, n, gid, merge? }: stays mounted, id "" while closed
+  const listingForRef = useRef(null); listingForRef.current = listingFor;
   const startListing = async g => {
     let d = detailsRef.current[g.id] || details[g.id] || {};
     if (statusOf(g) !== "approved" || !d.listing_id) {
@@ -403,6 +404,44 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     setListingFor(x => ({ id: d.listing_id, gid: g.id, n: (x?.n || 0) + 1, pick: d.type === "repeatable" ? ["store", "etsy_ee", "trade"] : ["store", "etsy"] }));
     return true;
   };
+  /* The piece is one we list already ("It's this one" on its stock card's
+     list): the listing steps open here on that listing, on two pages of their
+     own (src/MergeSteps.jsx): which photos and video stay, then Update. Its
+     price and words are kept, and what it lacks (size, weight, stock card,
+     place) comes from the piece. New photos take that listing's own line
+     ("EXACT…" or "SIMILAR PIECE SHOWN"). */
+  const mergeInto = async (g, l) => {
+    let d = detailsRef.current[g.id] || details[g.id] || {};
+    const type = l.type === "repeatable" ? "repeatable" : "unique";
+    setBusyGroup(g.id);
+    try { d = (await ensureStamps(g, { ...d, type })) || d; } catch { /* they go on as shot */ } finally { setBusyGroup(""); }
+    const text = captionFor(type), m = measuresOf(d);
+    const photos = orderedPhotos(g, d).map(f => { const st = d.stamps?.[f.id]; return st?.text === text && st.url ? { url: st.url, original: f.url } : { url: f.url }; });
+    const videos = [...new Set([d.video_url, ...g.files.filter(f => f.kind === "video").map(f => f.url)].filter(Boolean))];
+    setListingFor(x => ({ id: l.id, gid: g.id, n: (x?.n || 0) + 1, pick: null,
+      merge: { n: g.n, photos, videos, size: m.size || "", weight: m.weight || "", width: m.width || "", height: m.height || "", depth: m.depth || "", dim_unit: m.unit,
+        linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "", stock_label: d.stock_label || "", draft: !!d.listing_id && d.listing_id !== l.id && !(d.listed || []).length } }));
+  };
+  /* The listing took it. The piece is set aside the way a reshoot is, saying
+     where it went, and the draft made for it alone (if it had been approved,
+     and went nowhere) is taken away so there aren't two. */
+  const mergedInto = async l => {
+    const g = groups.find(x => x.id === listingForRef.current?.gid);
+    if (!g) return;
+    const d = detailsRef.current[g.id] || {};
+    const etsyId = String(l.platforms?.etsy?.listing_id || l.platforms?.etsy_ee?.listing_id || "");
+    let dropped = false;
+    if (d.listing_id && d.listing_id !== l.id) {
+      const own = await getListingRow(d.listing_id).catch(() => null);
+      if (own && !isPublished(own)) { await deleteItemK(LISTINGS_KEY, d.listing_id).catch(() => {}); dropped = true; }
+    }
+    setDetail(g, { status: "skipped", reshoot_of: etsyId || l.id, reshoot_listing_id: l.id, reshoot_title: l.title || "", reshoot_by: who, reshoot_at: new Date().toISOString(),
+      merged: true, file_ids: g.files.map(f => f.id), ...(dropped ? { listing_id: "", written_at: "" } : {}) });
+    mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: "skipped" } }), { now: true });
+    setAllListings(a => Array.isArray(a) ? a.filter(x => !(dropped && x.id === d.listing_id)).map(x => (x.id === l.id ? l : x)) : a);
+    flash(`Piece ${g.n} is now part of “${String(l.title || "that listing").slice(0, 60)}”${dropped ? ": its own draft is taken away" : ""}.`);
+  };
+
   /* "EXACT PIECE SHOWN" (or SIMILAR, for a repeatable) written into every
      photo of a piece as it is listed: src/autoCaption.js. Kept on the piece
      as stamps { fileId: { url, text } }, made once a photo and once a wording,
@@ -672,7 +711,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)}
+              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)}
               naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
@@ -708,7 +747,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
           <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div></div>}>
-          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed }} />
+          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed, onSaved: mergedInto }} />
         </React.Suspense>
       )}
       {preview && (
@@ -767,7 +806,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ onSame, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -869,7 +908,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
 
-          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} listings={listings} loadListings={loadListings} />
+          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} listings={listings} loadListings={loadListings} onSame={onSame} />
 
           {(() => {
             const exact = (d.type || "unique") === "unique";

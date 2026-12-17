@@ -2140,7 +2140,7 @@ export function EeSectionPicker({ value, onChange, form }) {
   </div>;
 }
 
-function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null, startPick = null, quick = false, onWantNext = null }) {
+function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null, startPick = null, quick = false, onWantNext = null, merge = null }) {
   const editing = !!initial?.id;
   const [dlProg, setDlProg] = useState("");   // "3/11" while media is being saved
 
@@ -3928,7 +3928,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
             // Our two sites hide it (a draft); the marketplaces end it.
             setForm(f => ({ ...f, platforms: { ...f.platforms, [pkey]: pkey === "store" || pkey === "trade" ? { ...f.platforms?.[pkey], status: "draft" } : { status: "deleted" } } }));
           } : null}
-          quick={quick} onNext={onWantNext}
+          quick={quick} onNext={onWantNext} merge={merge}
           onClose={() => { setSteps(null); if (quick) onClose(); }}
           onDone={() => { setSteps(null); onClose(); }}
           onApply={(patch, to, opts) => { setForm(f => ({ ...f, ...patch })); setPublishTo(p => ({ ...p, ...to })); if (!quick) setSteps(null); handleSave(patch, { ...publishTo, ...to }, opts); }} />
@@ -10822,7 +10822,7 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
       if (!l) { embed.onClose?.("missing"); return; }
       setListings(prev => prev.some(x => x.id === l.id) ? prev.map(x => x.id === l.id ? l : x) : [l, ...prev]);
       wantNext.current = false; embedOpen.current = true;
-      setEditing(l); setFormSteps("where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
+      setEditing(l); setFormSteps(embed.merge ? "photos" : "where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
     })();
   }, [loaded, embed?.n, embed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -11480,6 +11480,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
       showToast(`⚠️ ${e.message}`, 8000);
       return;
     }
+    // Photos put a piece onto this listing (embed.merge): it is told the listing took it.
+    if (embed?.merge) embed.onSaved?.(savedListing);
     setShowForm(false); setEditing(null); setFormSteps(null); setFormPick(null);
     showToast(exists ? "✓ Listing updated" : "✓ Listing created");
 
@@ -12699,7 +12701,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           admin={currentUser?.role === "admin"}
           startSteps={formSteps}
           startPick={formPick}
-          quick={!!embed} onWantNext={embed ? () => { wantNext.current = true; } : null}
+          quick={!!embed} onWantNext={embed ? () => { wantNext.current = true; } : null} merge={embed?.merge || null}
           onSave={handleSave}
           onUnpublish={handleUnpublish}
           onPublishOne={async (listing, pkey, opts = {}) => {

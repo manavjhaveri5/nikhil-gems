@@ -8,6 +8,7 @@ import { CHANNELS, linkOf, tradeRefOnly, isEtsyKey, statusShort, statusLong } fr
 import { storeSettings, storePriceFor } from "./StoreApp.jsx";
 import { chooseEtsyPublish } from "./etsyQueue.jsx";
 import { recommendCarriers, carrierLabel } from "./shipping.js";
+import { MergePhotos, MergeConfirm, mergeStart, mergePatch } from "./MergeSteps.jsx";
 
 const serif = "'Cormorant Garamond',Georgia,serif";
 const DAY = 86400000;
@@ -189,7 +190,7 @@ function PriceByWeight({ form, weightKg: givenKg, onWeight, costPerKg, costPerPi
   );
 }
 
-export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", pickFirst = null, renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false, quick = false, onNext = null }) {
+export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", pickFirst = null, renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false, quick = false, onNext = null, merge = null }) {
   const [removing, setRemoving] = useState("");
   const [linking, setLinking] = useState("");
   /* The short way through, for a piece coming from Photos (quick): its stock
@@ -197,7 +198,13 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
      price and goes straight to Publish. "All steps" brings the rest back, and
      anything missing puts them back by itself. */
   const [allSteps, setAllSteps] = useState(false);
-  const [step, setStep] = useState(quick ? (form._loc && form.linked_stock_id ? "price" : "piece") : start);
+  const [step, setStep] = useState(merge ? "photos" : quick ? (form._loc && form.linked_stock_id ? "price" : "piece") : start);
+  /* The piece is already listed (merge, from Photos): two pages put the fresh
+     shoot on this listing in place of a second one. See src/MergeSteps.jsx. */
+  const [mg, setMg] = useState(() => (merge ? mergeStart(form, merge) : null));
+  const [merging, setMerging] = useState(false);
+  const mergeOn = !!merge && !allSteps;
+  const mergeFields = () => (merge ? mergePatch(form, merge, mg) : {});
   // The piece's weight, as corrected on the Price by weight card: the cost,
   // shipping and rates below follow it before it's saved.
   const [weightKg, setWeightKg] = useState(weightKgIn);
@@ -385,7 +392,8 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   // Where → the piece → prices → a page for each platform picked → publish.
   const pieceReady = !(chosen.some(c => c.key !== "trade") && !noStock && (!form._loc || !form.linked_stock_id));
   const short = quick && !allSteps && chosen.length > 0 && pieceReady;
-  const STEPS = short ? [["price", "Price"], ["list", "Publish"]]
+  const STEPS = mergeOn ? [["photos", "Photos"], ["merge", "Update"]]
+    : short ? [["price", "Price"], ["list", "Publish"]]
     : [["where", "Where"], ["piece", "The piece"], ...(research ? [["research", "Research"]] : []), ["price", "Price"],
     ...(renderPlatform ? chosen.map(c => [c.key, c.key === "store" ? "Retail" : c.label]) : []), ["list", "Publish"]];
   const at = Math.max(0, STEPS.findIndex(x => x[0] === step));
@@ -395,7 +403,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   // The exception covers pieces that aren't on a shelf at all (custom, made to
   // order, consignment) — so it waives the location along with the card.
   const pieceMissing = retail && !noStock ? [!form._loc && "where it's stored", !form.linked_stock_id && "its stock card"].filter(Boolean) : [];
-  const canNext = step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : true;
+  const canNext = step === "photos" ? mg?.keep.length > 0 : step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : true;
 
   // One platform at a time from the last step: publish it, then link to it live.
   const [one, setOne] = useState({});   // key → { busy, url, error }
@@ -430,6 +438,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
       price_ebay: p.price_ebay || (pick.ebay && ebayUsd ? String(ebayUsd) : form.price_ebay || ""),
       price_store: p.price_store, price_store_inr: p.price_store_inr,
       price_trade: p.price_trade,
+      ...mergeFields(),
       ...(p.weight ? { weight: p.weight } : {}),
       stock_exception: stockException(),
       ...variantsPatch(), ...costPatch(), ...(rs ? { price_research: rs } : {}),
@@ -440,6 +449,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     const ek = ["etsy", "etsy_ee"].find(k => pick[k] && liveKeys.includes(k)) || null;
     if (live && ek && !(go = await etsyGo(ek))) return;
     const patch = {
+      ...mergeFields(),
       stock_exception: stockException(),
       price_etsy: p.price_etsy,
       price_ebay: p.price_ebay || (pick.ebay && ebayUsd ? String(ebayUsd) : form.price_ebay || ""),
@@ -453,6 +463,18 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
        a save updates everywhere the piece is linked. */
     const skipKeys = CHANNELS.filter(c => !pick[c.key] && linkOf(form, c.key).linked).map(c => c.key);
     onApply(patch, Object.fromEntries(chosen.map(c => [c.key, true])), { live: live && liveKeys.length > 0, liveKeys: live ? liveKeys : [], skipKeys, etsyNow: !!go?.now });
+  };
+
+  /* The merge's own save: the photos, the video and what the listing lacked,
+     and nothing else. Everywhere it already is takes the change; nowhere new
+     is ticked, so nothing is listed or renewed. */
+  const mergeNeeds = merge && form.type !== "repeatable" && !form._loc && !mergeFields().officeLocation && !mergeFields().linked_stock_id && !form.stock_exception;
+  const applyMerge = next => {
+    if (merging || !mg.keep.length || mergeNeeds) return;
+    setMerging(true);
+    setTimeout(() => setMerging(false), 12000);   // a save that was turned back leaves the button usable again
+    if (next) onNext?.();
+    onApply(mergeFields(), {}, { live: false, liveKeys: [], skipKeys: [] });
   };
 
   const money = (field, cur, placeholder) => (
@@ -560,6 +582,14 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
         </div>
 
         <div style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12, flex: 1 }}>
+          {mergeOn && step === "photos" && <MergePhotos form={form} merge={merge} mg={mg} setMg={setMg} />}
+          {mergeOn && step === "merge" && <>
+            <MergeConfirm form={form} merge={merge} mg={mg} setMg={setMg}
+              places={CHANNELS.filter(c => linkOf(form, c.key).linked && !(c.key === "trade" && tradeRefOnly(form))).map(c => `${c.label}${linkOf(form, c.key).status === "active" ? "" : " (draft)"}`)} />
+            {mergeNeeds && <div style={{ fontSize: 13, color: C.red }}>This listing has no shelf place or stock card, and the piece brings none. <button type="button" onClick={() => { setAllSteps(true); setStep("piece"); }} style={{ border: "none", background: "none", color: C.blue, fontWeight: 700, cursor: "pointer", padding: 0, fontSize: 13 }}>Set it on The piece</button></div>}
+            <button type="button" onClick={() => { setAllSteps(true); setStep("price"); }} style={{ alignSelf: "flex-start", border: "none", background: "none", color: C.inkMid, fontSize: 12, textDecoration: "underline", cursor: "pointer", padding: 0 }}>Change its price or text too: all steps</button>
+          </>}
+
           {step === "piece" && <>
             <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>The piece</div>
             {renderWhere && renderWhere()}
@@ -1037,7 +1067,12 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
         <div style={{ display: "flex", gap: 10, padding: "12px 18px calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, position: "sticky", bottom: 0 }}>
           {at > 0 && <button type="button" onClick={() => setStep(STEPS[at - 1][0])} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
           <div style={{ flex: 1 }} />
-          {step !== "list"
+          {mergeOn && step === "merge"
+            ? <>
+                {onNext && <button type="button" disabled={merging || !!mergeNeeds} onClick={() => applyMerge(true)} style={{ padding: "13px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer", opacity: merging || mergeNeeds ? .5 : 1 }}>Update & next piece →</button>}
+                <button type="button" disabled={merging || !!mergeNeeds} onClick={() => applyMerge(false)} style={{ padding: "13px 24px", borderRadius: 10, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 15, cursor: merging ? "wait" : "pointer", opacity: mergeNeeds ? .5 : 1 }}>{merging ? "Updating…" : "✓ Update the listing"}</button>
+              </>
+            : step !== "list"
             ? <button type="button" disabled={!canNext} onClick={() => { setStep(STEPS[at + 1][0]); const box = document.getElementById("ls-box"); if (box) box.scrollTop = 0; }}
                 style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: canNext ? "pointer" : "not-allowed", opacity: canNext ? 1 : .4 }}>Next</button>
             : Object.values(one).some(x => x?.busy)

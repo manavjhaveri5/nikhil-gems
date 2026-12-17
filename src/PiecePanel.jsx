@@ -56,7 +56,7 @@ export function NameStep({ d, open, naming, onDetail }) {
 /* What is already listed from a stock card, or from its box (Sir, 17 Dec
    2026): seen the moment the card is linked, so the same piece isn't listed
    twice. From the ERP's own listings, which carry the Etsy ones. */
-function AlreadyListed({ card, listings, mine }) {
+function AlreadyListed({ card, listings, mine, onSame }) {
   const [all, setAll] = useState(false);
   const rows = useMemo(() => {
     if (!card || !Array.isArray(listings)) return null;
@@ -91,15 +91,18 @@ function AlreadyListed({ card, listings, mine }) {
           <span style={{ fontSize: 11, fontWeight: 800, whiteSpace: "nowrap", borderRadius: 8, padding: "2px 7px", flex: "none",
             color: live.length ? "#fff" : C.inkMid, background: live.length ? C.green : C.card }}>
             {live.length ? `Live · ${live.map(x => x.c.short || x.c.label).join(", ")}` : on.length ? `Not on sale · ${on.map(x => x.c.short || x.c.label).join(", ")}` : "ERP draft"}</span>
+          {onSame && <button type="button" onClick={e => { e.preventDefault(); e.stopPropagation(); onSame(l); }} title="This piece is that listing: put these photos on it, no second listing"
+            style={{ flex: "none", padding: "5px 9px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 11.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>It's this one →</button>}
         </a>
       ))}
       {rows.length > 5 && <button onClick={() => setAll(v => !v)} style={{ width: "100%", padding: "6px 10px", border: "none", borderTop: `1px solid ${C.border}`, background: "transparent", fontSize: 12, color: C.inkMid, cursor: "pointer", fontFamily: "inherit" }}>{all ? "Show fewer" : `Show all ${rows.length}`}</button>}
-      <div style={{ padding: "6px 10px", borderTop: `1px solid ${C.border}`, fontSize: 11.5, color: C.inkMid }}>If it is one of these, don't list it again: use <b>Reshoot of…</b> to put these photos on that listing.</div>
+      <div style={{ padding: "6px 10px", borderTop: `1px solid ${C.border}`, fontSize: 11.5, color: C.inkMid }}>{onSame ? <>If it is one of these, press <b>It's this one</b>: you choose which photos stay, the price and description are kept, and no second listing is made.</>
+        : <>If it is one of these, don't list it again: use <b>Reshoot of…</b> to put these photos on that listing.</>}</div>
     </div>
   );
 }
 
-export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveStock, listings = null, loadListings }) {
+export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveStock, listings = null, loadListings, onSame = null }) {
   const [q, setQ] = useState("");
   const [making, setMaking] = useState(null);   // the new card being typed
   const [fill, setFill] = useState({});          // values typed for a linked card's gaps
@@ -171,7 +174,7 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
               style={{ padding: "6px 11px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.red, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Unlink</button>}
           </div>
         </div>
-        {card && open && <AlreadyListed card={card} listings={listings} mine={d.listing_id} />}
+        {card && open && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} />}
         {card && away(card) > 0 && <div style={{ marginTop: 6, border: `1.5px solid ${C.amber}`, background: C.amberBg, borderRadius: 10, padding: "7px 10px", fontSize: 12, color: C.ink }}>
           <b>🎪 This stock is at {card.showTag || "a show"}</b>: it isn't on the shelf. List it only once it's back.</div>}
         {open && !making && card && (other
