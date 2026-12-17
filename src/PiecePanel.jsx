@@ -7,34 +7,21 @@
    2. Its stock card: link one, or make one here. A linked card shows what it
       is still missing (cost price, vendor, where it is kept) to fill in.
    3. Size and weight (in src/PhotoShoots.jsx, as before).
-   4. Price and where to list. Shipping is reckoned at ₹1,000 a kg.
-   Then Approve makes and writes the listing, and Post it carries on in
-   Listing Manager with those places ticked.
+   Then Approve makes and writes the listing, and "List it" carries on in
+   Listing Manager's own steps (src/ListSteps.jsx): where it goes, the piece,
+   the price, publish. Price and places are not asked for here: that flow
+   already does it, with the fees and the shipping worked out.
 
    Nothing here publishes anything. */
 import React, { useState, useMemo, useEffect } from "react";
 import { C, FI } from "./ui.jsx";
 import { mob } from "./utils.js";
-import { CHANNELS } from "./listingChannels.js";
-
-export const SHIP_PER_KG = 1000;   // rupees, roughly, to send a kilo
-// Where a piece can be listed: the places Listing Manager's own steps offer (CHANNELS in src/listingChannels.js).
-export const PLACES = CHANNELS.map(c => [c.key, c.key === "etsy_ee" ? "Etsy · EE" : c.label]);
-const LAST_PLACES = "ng-photos-places-v1";
-const lastPlaces = () => { try { const v = JSON.parse(localStorage.getItem(LAST_PLACES) || "null"); const ok = Array.isArray(v) ? v.filter(k => CHANNELS.some(c => c.key === k)) : []; return ok.length ? ok : ["etsy"]; } catch { return ["etsy"]; } };
-// The places ticked on a piece: its own once touched, else what the last piece used.
-export const placesOf = d => Array.isArray(d?.places) ? d.places : lastPlaces();
-export const priceOf = d => ({ amount: +String(d?.price ?? "").replace(/,/g, "") || 0, cur: d?.price_cur === "INR" ? "INR" : "USD" });
-// The note the listing writer reads: the line, with the price the way the Telegram line carries it.
-export const noteWithPrice = d => { const p = priceOf(d); return `${String(d?.note || "").trim()}${p.amount ? ` ${p.cur === "INR" ? "₹" : "$"}${p.amount}` : ""}`; };
 
 // What still stands between a piece and its listing, in words; nothing when it is ready.
 export function missingToList(d = {}) {
   const out = [];
   if (!String(d.note || "").trim()) out.push("what it is");
   else if (d.note_ai && !d.note_ok) out.push("your OK on what it is");
-  if (!(priceOf(d).amount > 0)) out.push("a price");
-  if (!placesOf(d).length) out.push("where to list it");
   return out;
 }
 
@@ -175,45 +162,6 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
         </div>
       )}
       {err && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>{err}</div>}
-    </div>
-  );
-}
-
-/* 4. Price and where to list. */
-export function PriceStep({ d, open, stock, onDetail }) {
-  const p = priceOf(d), places = placesOf(d);
-  const card = d.stock_id && stock ? stock.find(s => s.id === d.stock_id) : null;
-  const kg = (+d.weight_g || 0) / 1000, ship = kg * SHIP_PER_KG, cost = +card?.costPrice || 0;
-  const toggle = k => { const next = places.includes(k) ? places.filter(x => x !== k) : [...places, k]; try { localStorage.setItem(LAST_PLACES, JSON.stringify(next)); } catch { /* not kept */ } onDetail({ places: next }); };
-  const miss = d.show_missing;
-  return (
-    <div>
-      <div style={label}>Price and where to list</div>
-      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-        <div style={{ display: "flex", flex: "none" }}>
-          {[["USD", "$"], ["INR", "₹"]].map(([c, s], i) => (
-            <button key={c} disabled={!open} onClick={() => onDetail({ price_cur: c })}
-              style={{ ...small({ padding: mob ? "8px 12px" : "6px 11px", borderRadius: i ? "0 8px 8px 0" : "8px 0 0 8px", ...(i ? { borderLeft: "none" } : {}) }), ...(p.cur === c ? { background: C.ink, color: "#fff", borderColor: C.ink } : {}) }}>{s}</button>
-          ))}
-        </div>
-        <input inputMode="decimal" disabled={!open} value={d.price ?? ""} placeholder={p.cur === "INR" ? "Price in ₹" : "Price in $"}
-          onChange={e => onDetail({ price: e.target.value.replace(/[^\d.]/g, "") }, { debounce: true })}
-          style={{ ...FI, flex: 1, minWidth: 0, fontWeight: 700, ...(miss && !(p.amount > 0) ? { borderColor: C.red, background: C.redBg } : {}) }} />
-      </div>
-      {(ship > 0 || cost > 0) && (
-        <div style={{ fontSize: 11.5, color: C.inkMid, marginTop: 4 }}>
-          {[cost > 0 && `Cost ${inr(cost)}`, ship > 0 && `shipping about ${inr(ship)} (${kg >= 1 ? `${Math.round(kg * 100) / 100} kg` : `${Math.round(kg * 1000)} g`} at ₹${SHIP_PER_KG.toLocaleString("en-IN")}/kg)`].filter(Boolean).join(" + ")}
-          {cost > 0 && ship > 0 ? ` = ${inr(cost + ship)} before fees` : ""}
-          {p.cur === "INR" && p.amount > 0 && cost + ship > 0 ? ` · leaves ${inr(p.amount - cost - ship)}` : ""}
-        </div>
-      )}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 7, ...(miss && !places.length ? { outline: `1px solid ${C.red}`, borderRadius: 8, padding: 3 } : {}) }}>
-        {PLACES.map(([k, name]) => {
-          const on = places.includes(k);
-          return <button key={k} disabled={!open} onClick={() => toggle(k)} aria-pressed={on}
-            style={{ ...small({ padding: mob ? "8px 11px" : "4px 10px", borderRadius: 20 }), ...(on ? { background: C.green, color: "#fff", borderColor: C.green } : {}) }}>{on ? "✓ " : ""}{name}</button>;
-        })}
-      </div>
     </div>
   );
 }

@@ -18,8 +18,9 @@
    The piece card now follows Listing Manager's order (Sir, 17 Dec 2026; the
    steps are in src/PiecePanel.jsx): AI says what the piece is and the person
    confirms it, its stock card is linked or made (and its gaps filled), size
-   and weight, then price and where to list. Approve makes and writes the
-   listing; "Post it" carries on in Listing Manager with those places ticked.
+   and weight. Approve makes and writes the listing; "List it" then opens it
+   in Listing Manager's own steps (where, the piece, price, publish), so the
+   price and the places are set there and nowhere else.
    The Team Board card is no longer asked for.
 
    Each piece gets a note (what used to go in the folder name; it can be the
@@ -39,7 +40,7 @@ import {
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
 import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
-import { NameStep, StockStep, PriceStep, missingToList, placesOf, priceOf, noteWithPrice } from "./PiecePanel.jsx";
+import { NameStep, StockStep, missingToList } from "./PiecePanel.jsx";
 import { aiNames } from "./shootAi.js";
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
@@ -374,11 +375,11 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
     nameThem();
   }, [shoot, sort.active, groups]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // On to posting: Listing Manager opens this piece's listing on its "where" step, the chosen places ticked.
+  // On to posting: Listing Manager opens this piece's listing on the first of its own steps.
   const postIt = g => {
     const d = details[g.id] || {};
     if (!d.listing_id) return;
-    try { sessionStorage.setItem("ng-lm-post", JSON.stringify({ id: d.listing_id, pick: placesOf(d), at: Date.now() })); } catch { /* opens Listing Manager all the same */ }
+    try { sessionStorage.setItem("ng-lm-post", JSON.stringify({ id: d.listing_id, at: Date.now() })); } catch { /* opens Listing Manager all the same */ }
     onOpenModule?.("etsy");
   };
 
@@ -437,12 +438,11 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
       if (!prior) throw new Error("its listing draft isn't in Listing Manager any more");
       if (isPublished(prior)) { flash(`Piece ${g.n} is already on a marketplace: edit it in Listing Manager.`); return false; }
       const r = await fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "draft_from_note", note: noteWithPrice(d), images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1,
+        body: JSON.stringify({ action: "draft_from_note", note: d.note, images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1,
           weight: measuresOf(d).weight, dimensions: measuresOf(d).dimensions, size: measuresOf(d).size }) });
       const out = await r.json().catch(() => ({}));
       if (!r.ok || !out.ok) throw new Error(out.error || `the server answered ${r.status}`);
-      // Where it is to be listed goes with it, for Listing Manager's steps to start ticked.
-      const next = { ...mergeWritten(prior, out.listing, d), publish_to: placesOf(d) };
+      const next = mergeWritten(prior, out.listing, d);
       await upsertItemK(LISTINGS_KEY, next);
       const price = [out.priceUsd != null ? `$${out.priceUsd}` : "", out.priceInr != null ? `₹${Math.round(out.priceInr).toLocaleString("en-IN")}` : ""].filter(Boolean).join(" · ");
       setDetail(g, { written_at: next.written_at, written_title: next.title, written_price: price, written_rate: out.converted && price ? out.rate : null,
@@ -724,8 +724,6 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             </div>
           )}
 
-          <PriceStep d={d} open={open} stock={stock} onDetail={onDetail} />
-
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {open ? <>
               <button disabled={busy} onClick={onApprove} style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1 })}>{busy ? "Approving…" : "Approve → make the listing"}</button>
@@ -735,8 +733,8 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             </> : <>
               {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>
                 {writing ? "Writing…" : d.written_at ? "✍️ Write again" : "✍️ Write listing"}</button>}
-              {status === "approved" && <button disabled={writing || !d.written_at} onClick={onPost} title="Carry on in Listing Manager: its listing opens with the places you chose ticked"
-                style={btn(C.green, "#fff", { flex: 1, opacity: writing || !d.written_at ? .5 : 1 })}>Post it →</button>}
+              {status === "approved" && <button disabled={writing || !d.written_at} onClick={onPost} title="Carry on in Listing Manager's steps: where it goes, the piece, the price, publish"
+                style={btn(C.green, "#fff", { flex: 1, opacity: writing || !d.written_at ? .5 : 1 })}>List it →</button>}
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
@@ -758,7 +756,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               {d.written_price && <div style={{ color: C.inkMid }}>{d.written_price}{d.written_rate ? ` · converted at ₹${d.written_rate}/$ (live)` : ""}</div>}
               {d.write_note && <div style={{ color: C.inkMid }}>AI: {d.write_note}</div>}
               {d.write_ebay && <div style={{ color: C.inkMid }}>The note says eBay: publish it there from Listing Manager.</div>}
-              <div style={{ color: C.inkFaint }}>A draft so far. “Post it” opens it in Listing Manager to go live on {placesOf(d).length ? placesOf(d).length === 1 ? "the place" : `the ${placesOf(d).length} places` : "the places"} you chose.</div>
+              <div style={{ color: C.inkFaint }}>A draft so far. “List it” opens Listing Manager's steps: where it goes, the price, publish.</div>
             </div>
           )}
           {status === "approved" && d.write_error && !writing && <div style={{ fontSize: 12, color: C.red }}>{d.write_error}</div>}
