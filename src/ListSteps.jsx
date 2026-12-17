@@ -8,7 +8,7 @@ import { CHANNELS, linkOf, tradeRefOnly, isEtsyKey, statusShort, statusLong } fr
 import { storeSettings, storePriceFor } from "./StoreApp.jsx";
 import { chooseEtsyPublish } from "./etsyQueue.jsx";
 import { recommendCarriers, carrierLabel } from "./shipping.js";
-import { MergePhotos, MergeConfirm, mergeStart, mergePatch, onStoreNow } from "./MergeSteps.jsx";
+import { MergePhotos, MergeConfirm, mergeStart, mergePatch, onStoreNow, etsyExpired } from "./MergeSteps.jsx";
 
 const serif = "'Cormorant Garamond',Georgia,serif";
 const DAY = 86400000;
@@ -493,7 +493,9 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     if (next) onNext?.();
     // Earth Editions too, when ticked and it isn't on sale there: the one place a merge may add.
     const store = !!mg.store && !onStoreNow(form);
-    onApply(mergeFields(), store ? { store: true } : {}, { live: store, liveKeys: store ? ["store"] : [], skipKeys: [] });
+    // Renewed on Etsy only when ticked on the Update page (off by default): it costs Etsy's $0.20.
+    const renewEtsy = !!mg.renew && etsyExpired(form);
+    onApply(mergeFields(), store ? { store: true } : {}, { live: store, liveKeys: store ? ["store"] : [], skipKeys: [], renewEtsy });
   };
 
   /* Save & close: stop here and carry on later. A merge keeps its ticks on the

@@ -11,6 +11,8 @@ import { C } from "./lmTheme.js";
 import { linkOf } from "./listingChannels.js";
 
 // Is the listing on sale on eartheditions.co now? When it isn't, the merge offers to put it there.
+// Expired on Etsy (the Atyahara shop, the one the Renew tab renews): the merge can renew it, for Etsy's $0.20.
+export const etsyExpired = form => { const k = linkOf(form, "etsy"); return k.linked && k.status === "expired"; };
 export const onStoreNow = form => { const k = linkOf(form, "store"); return k.linked && k.status === "active"; };
 
 const serif = "'Cormorant Garamond',Georgia,serif";
@@ -218,8 +220,17 @@ export function MergeConfirm({ form, merge, mg, setMg, places = [] }) {
         </span>
       </label>
     )}
+    {etsyExpired(form) && (
+      <label style={{ display: "flex", gap: 10, alignItems: "flex-start", background: C.surface, border: `1.5px solid ${mg.renew ? C.amber : C.border}`, borderRadius: 10, padding: "10px 12px", cursor: "pointer" }}>
+        <input type="checkbox" checked={!!mg.renew} onChange={e => setMg(x => ({ ...x, renew: e.target.checked }))} style={{ width: 16, height: 16, margin: "2px 0 0", accentColor: C.amber }} />
+        <span style={{ flex: 1 }}>
+          <span style={{ display: "block", fontSize: 13.5, fontWeight: 800, color: C.ink }}>Renew it on Etsy · $0.20</span>
+          <span style={{ display: "block", fontSize: 11.5, color: C.inkMid, marginTop: 2 }}>It has expired on Etsy, so it isn't on sale there. Ticked, it goes back on sale for four months once the new photos are on it, and Etsy charges its $0.20 listing fee. Left unticked, it stays expired and nothing is charged.</span>
+        </span>
+      </label>
+    )}
     <div style={{ fontSize: 12.5, color: C.inkMid, lineHeight: 1.5 }}>
-      {places.length ? <>It is updated where it already is: <b style={{ color: C.ink }}>{places.join(", ")}</b>. Nothing is listed anew and nothing is renewed.</> : "It is an ERP draft, so only the draft changes."}
+      {places.length ? <>It is updated where it already is: <b style={{ color: C.ink }}>{places.join(", ")}</b>. Nothing is listed anew{mg.renew && etsyExpired(form) ? ", and it is renewed on Etsy as ticked above" : " and nothing is renewed"}.</> : "It is an ERP draft, so only the draft changes."}
       {" "}Piece {merge.n} is then set aside as part of this listing{merge.dupOn?.length ? <>, and <b style={{ color: C.red }}>the separate listing made for it is taken down from {merge.dupOn.join(", ")} and deleted</b></> : merge.draft ? ", and the separate draft made for it is taken away" : ""}.
     </div>
   </>;

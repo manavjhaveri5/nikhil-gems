@@ -59,7 +59,7 @@ import ListSteps, { etsyNow } from "./ListSteps.jsx";
 import { AtyStockStep, linkOrderToCategory } from "./AtyStock.jsx";
 import { requestAtyStockRebuild } from "./atyStockSync.js";
 import { makeCategorizer } from "./atyStock.js";
-import RenewalQueue from "./RenewalQueue.jsx";
+import RenewalQueue, { RENEWALS_KEY } from "./RenewalQueue.jsx";
 import EtsyQueuePanel, { enqueueEtsy, markQueueLive, chooseEtsyPublish, loadQueueSettings, queuesOnEtsy, whenLabel, QUEUE_KEY as ETSY_QUEUE_KEY } from "./etsyQueue.jsx";
 import { eeBestSection } from "../lib/eeSections.js";
 import { createEeInvoiceFromOrder } from "./EarthEditionsInvoices.jsx";
@@ -11471,7 +11471,34 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
      the Etsy queue picked put Rosetta Jasper on sale on eartheditions.co at
      once: the queue question only ever governed Etsy. */
   // skipKeys: platforms the piece is linked to but unticked in the listing steps — not touched by this save.
-  const handleSave = async (listing, publishTo = {}, { live = false, etsyNow = false, liveKeys = [], skipKeys = [] } = {}) => {
+  /* An expired Etsy listing put back on sale, the way the Renew tab does it
+     (state → active): Etsy charges its $0.20 fee. Only ever called for a tick
+     the person set on the merge's Update page. Etsy can answer with an error
+     and still renew it, so what the listing is afterwards settles it. */
+  const renewOnEtsy = async listing => {
+    const id = listing.platforms?.etsy?.listing_id;
+    if (!id) throw new Error("it has no Etsy listing");
+    const tok = await getEtsyToken();
+    const headers = { "Content-Type": "application/json", ...(tok ? { "X-Etsy-Token": tok } : {}) };
+    let err = "";
+    try {
+      const r = await fetch(`/api/etsy?action=update_listing&listing_id=${id}`, { method: "POST", cache: "no-store", headers, body: JSON.stringify({ state: "active" }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.error) err = d.error || `Etsy didn't answer (${r.status})`;
+    } catch (e) { err = e.message || "no answer from Etsy"; }
+    if (err) {
+      const r = await fetch(`/api/etsy?action=renewal_listing&listing_id=${id}&_=${Date.now()}`, { headers: tok ? { "X-Etsy-Token": tok } : {}, cache: "no-store" }).catch(() => null);
+      const now = r ? await r.json().catch(() => ({})) : {};
+      if (String(now.listing?.state || "").toLowerCase() !== "active") throw new Error(err);
+    }
+    await patchListingItem(listing, current => ({ ...current, platforms: { ...current.platforms, etsy: { ...current.platforms?.etsy, status: "active", renewed_at: new Date().toISOString() } }, updated_at: new Date().toISOString() }));
+    /* The Renew tab's own record of a renewal (RenewalQueue's `record`), so the
+       piece shows there under Renewed with today's date and who did it. */
+    await upsertItemK(RENEWALS_KEY, { id: String(id), decision: "renewed", at: new Date().toISOString(), by: who, title: listing.title || "", from: "photos-merge",
+      ...(+listing.price_etsy > 0 ? { price: Math.round(+listing.price_etsy) } : {}) }, { prepend: true })
+      .catch(e => showToast(`⚠ It is renewed on Etsy, but the Renew tab couldn't note it: ${e.message}`, 9000));
+  };
+  const handleSave = async (listing, publishTo = {}, { live = false, etsyNow = false, liveKeys = [], skipKeys = [], renewEtsy = false } = {}) => {
     let savedListing = ensureListingOrderId(listing);
     if ((listing.images || []).some(isLocalMediaUrl) || isLocalMediaUrl(listing.video)) {
       showToast("Uploading listing media...");
@@ -11548,6 +11575,15 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         : handlePublish(savedListing, pkey, { syncOnly: true, allowCreate: newTargets.includes(pkey) })
     ));
     const failed = results.filter(r => r.status === "rejected");
+    if (renewEtsy) {
+      const i = targets.indexOf("etsy");
+      if (i >= 0 && results[i].status === "rejected") showToast(`⚠ Not renewed on Etsy, and no fee spent: the new photos didn't reach it (${results[i].reason?.message || "unknown error"}).`, 12000);
+      else {
+        try { await renewOnEtsy(savedListing); showToast("✓ Renewed on Etsy: back on sale for four months ($0.20)", 7000); }
+        catch (e) { showToast(`⚠ Etsy didn't renew it: ${e.message}. Renew it from the Renew tab.`, 12000); }
+      }
+      embed?.onRenewed?.(savedListing);
+    }
     // Published from the listing steps: show where it went, with a link to each.
     if (liveNow.length) {
       const fresh = (await loadKFresh(LIST_KEY).catch(() => null) || []).find(x => x.id === savedListing.id) || savedListing;

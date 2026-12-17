@@ -874,7 +874,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
           <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div></div>}>
-          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed, onSaved: mergedInto, onDupRemoved: dupRemoved }} />
+          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed, onSaved: mergedInto, onDupRemoved: dupRemoved, onRenewed: l => { const g = groups.find(x => detailsRef.current[x.id]?.reshoot_listing_id === l.id); if (g) checkListed(g); } }} />
         </React.Suspense>
       )}
       {preview && (
