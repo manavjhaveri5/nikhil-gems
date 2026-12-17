@@ -823,7 +823,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
       </div>
 
       <div style={{ display: "flex", flexDirection: mob ? "column" : "row", gap: 16 }}>
-        <div style={{ flex: 1, display: "flex", flexWrap: "wrap", alignItems: "flex-start", rowGap: 8 }}>
+        <div style={{ flex: 1, minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "flex-start", rowGap: 8 }}>
           {shown.map((f, i) => (
             <React.Fragment key={f.id}>
               <div style={{ width: TH }}>
@@ -859,7 +859,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
           ))}
         </div>
 
-        <div style={{ width: mob ? "100%" : 330, flexShrink: 0, display: "grid", gap: 9, alignContent: "start" }}>
+        <div style={{ width: mob ? "100%" : 360, maxWidth: "100%", minWidth: 0, flexShrink: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 9, alignContent: "start" }}>
           <NameStep d={d} open={open} naming={naming} onDetail={onDetail} />
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             {[["unique", "Exact"], ["repeatable", "Repeatable"]].map(([v, l]) => (
