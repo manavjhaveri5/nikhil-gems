@@ -425,13 +425,12 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
 
         {sort.active && <SortReview shoot={shoot} groups={groups} sort={sort} onToggle={toggleBreak} onJoin={joinNext} onPreview={setPreview} />}
 
-        {!sort.active && <div style={{ fontSize: 12.5, color: C.inkMid, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: "9px 12px", marginBottom: 14, lineHeight: 1.5 }}>
-          <b>✋</b> on a photo marks the hand (or empty) shot: the strip splits there and it stays out of the listing.
-          Click the <b>gap</b> between two photos to split a piece; <b>Join</b> puts two back together.
-          <b> ★</b> sets the cover, <b>×</b> leaves a shot out.
-          {left === groups.length && groups.length > 0 && shoot.status !== "done" && <> <button onClick={() => mutate(s => ({ ...s, sort_ok: false, sorted: s.sorted?.at ? s.sorted : { again: true } }), { now: true })}
-            style={{ background: "none", border: "none", padding: 0, color: C.blue, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Back to the numbered grid</button></>}
-        </div>}
+        {!sort.active && left === groups.length && groups.length > 0 && shoot.status !== "done" && (
+          <div style={{ marginBottom: 12 }}>
+            <button onClick={() => mutate(s => ({ ...s, sort_ok: false, sorted: s.sorted?.at ? s.sorted : { again: true } }), { now: true })}
+              style={{ background: "none", border: "none", padding: 0, color: C.blue, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>← Back to the numbered grid</button>
+          </div>
+        )}
 
         {!groups.length && !uploading && <div style={{ color: C.inkFaint, fontSize: 13, padding: 20, textAlign: "center" }}>No files in this shoot yet. Drop them here or use + Add files.</div>}
 
