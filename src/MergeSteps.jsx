@@ -19,6 +19,24 @@ export const ETSY_MAX = 10;   // Etsy holds ten photos and one video
 // A listing photo is a link, or (pulled from Etsy) a record of links.
 export const srcOf = i => (typeof i === "string" ? i : i?.url_570xN || i?.url_fullxfull || i?.url_170x135 || i?.url || "");
 
+/* A listing often says its size and weight only in words ("417gms Honey
+   Calcite…", "Size: 120 x 80 x 60 mm" in the description) with the two boxes
+   left empty (Sir, 17 Dec 2026). Those are read before the piece's own are
+   offered: the title first, then the description. */
+const NUM = "(\\d+(?:\\.\\d+)?)";
+export function saidInText(form) {
+  const texts = [form.title, String(form.description || "").replace(/<[^>]+>/g, " ")].map(t => String(t || ""));
+  const first = re => { for (const t of texts) { const m = t.match(re); if (m) return m; } return null; };
+  const w = first(new RegExp(`${NUM}\\s*(kgs?|kilos?|gms?|grams?|g)\\b`, "i"));
+  const d3 = first(new RegExp(`${NUM}\\s*(?:mm|cm|in|inch|inches|")?\\s*[x×*]\\s*${NUM}\\s*(?:mm|cm|in|inch|inches|")?(?:\\s*[x×*]\\s*${NUM})?\\s*(mm|cm|inch|inches|in\\b|")`, "i"));
+  const d1 = d3 ? null : first(new RegExp(`${NUM}\\s*(mm|cm|inch|inches)\\b`, "i"));
+  const unit = u => (/^(in|inch|inches|")$/i.test(u) ? "inch" : u.toLowerCase());
+  return {
+    weight: w ? `${w[1]} ${/^k/i.test(w[2]) ? "kg" : "g"}` : "",
+    size: d3 ? `${[d3[1], d3[2], d3[3]].filter(Boolean).join(" x ")} ${unit(d3[4])}` : d1 ? `${d1[1]} ${unit(d1[2])}` : "",
+  };
+}
+
 /* What is ticked when the page opens: everything on the listing, then the new
    photos as far as Etsy's ten go. Its own video stays unless it has none. */
 export function mergeStart(form, merge) {
@@ -26,11 +44,12 @@ export function mergeStart(form, merge) {
   const have = new Set(old.map(srcOf));
   const fresh = (merge.photos || []).filter(p => p.url && !have.has(p.url));
   const room = Math.max(0, ETSY_MAX - old.length);
+  const said = saidInText(form);
   return {
     keep: [...old.map(srcOf), ...fresh.slice(0, room).map(p => p.url)],
     video: form.video || (merge.videos || [])[0] || "",
-    size: form.size ? "" : (merge.size || ""),
-    weight: form.weight ? "" : (merge.weight || ""),
+    size: form.size ? "" : (said.size || merge.size || ""),
+    weight: form.weight ? "" : (said.weight || merge.weight || ""),
     store: !onStoreNow(form),
   };
 }
@@ -164,9 +183,10 @@ export function MergeConfirm({ form, merge, mg, setMg, places = [] }) {
   const old = (form.images || []).map(srcOf).filter(Boolean);
   const gone = old.filter(u => !mg.keep.includes(u)).length, added = mg.keep.filter(u => !old.includes(u)).length;
   const videoSaid = mg.video === (form.video || "") ? (mg.video ? "its own, as before" : "none") : mg.video ? "the new one" : "taken off";
+  const said = saidInText(form);
   const fill = (key, label, has, hint) => (
     <div style={line}>
-      <span style={{ color: C.inkMid }}>{label}</span>
+      <span style={{ color: C.inkMid }}>{label}{!has && mg[key] && mg[key] === said[key] ? <span style={{ color: C.green, fontSize: 11.5 }}> · read from its title or description</span> : !has && mg[key] && mg[key] === merge[key] ? <span style={{ color: C.inkFaint, fontSize: 11.5 }}> · from this piece</span> : ""}</span>
       {has ? <span style={{ color: C.ink, fontWeight: 600 }}>{has} <span style={{ color: C.inkFaint, fontWeight: 500 }}>· stays</span></span>
         : <input value={mg[key] || ""} onChange={e => setMg(x => ({ ...x, [key]: e.target.value }))} placeholder={hint} style={{ ...field, borderColor: mg[key] ? C.green : C.border }} />}
     </div>
