@@ -11246,6 +11246,52 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
       updated_at: now(),
     })).catch(() => {});
   };
+  /* Step 3 of the Renew tab, for places other than Etsy. readyForFromQueue says
+     whether the ERP's copy can go up there as it stands (a price, a photo, a
+     title that fits, a shelf place for a one-off), so the tab can offer one
+     press; publishFromQueue puts it up, as the listing steps' own button does. */
+  const readyForFromQueue = (row, pkey) => {
+    const l = listings.find(x => String(x.platforms?.etsy?.listing_id || "") === row.id);
+    if (!l) return { ok: false, why: "not in the ERP yet, so it has no price there" };
+    const miss = readiness(l, pkey, l.tags || []).filter(c => !c.ok && c.blocking).map(c => c.text === "Price set" ? "no price yet" : c.text.charAt(0).toLowerCase() + c.text.slice(1));
+    if (needsLocation(l) && !locationOf(l, stock) && !l.stock_exception) miss.push("no shelf place");
+    const c = channel(pkey), v = +l[c?.priceField] || 0;
+    return { ok: !miss.length, why: miss.join(", "), price: v ? `${c.cur}${Math.round(v).toLocaleString(c.cur === "₹" ? "en-IN" : "en-US")}` : pkey === "store" && +l.price_etsy > 0 ? "the Etsy price converted" : "" };
+  };
+  const publishFromQueue = async (row, pkey) => {
+    const base = listings.find(x => String(x.platforms?.etsy?.listing_id || "") === row.id);
+    if (!base) throw new Error("it isn't in the ERP yet");
+    const flight = `${base.id}:${pkey}`;
+    if (publishingNow.current.has(flight)) throw new Error("already publishing");
+    publishingNow.current.add(flight);
+    try {
+      const res = await handlePublish(ensureListingOrderId(await latestListing(base)), pkey, { syncOnly: false, allowCreate: true });
+      return { queued: !!res?.queued, warning: res?.variationsWarning || res?.fieldsWarning || res?.warning || "" };
+    } finally { publishingNow.current.delete(flight); }
+  };
+  /* "Don't renew, it's sold", from the Renew tab: the piece is shown as Sold on
+     eartheditions.co. One the site already has is marked there. One it doesn't
+     is put up hidden from the ERP's copy (or, with none, from what Etsy holds)
+     and marked Sold straight after, so it is never on sale there. updated_at
+     is left alone, for the same reason as linking a stock card. */
+  const soldFromQueue = async row => {
+    let base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
+    if (!base) {
+      const tok = await getEtsyToken();
+      const r = await fetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`, { headers: tok ? { "X-Etsy-Token": tok } : {}, cache: "no-store" });
+      const d = await r.json().catch(() => ({}));
+      if (d.gone) throw new Error("Etsy has deleted this listing and the ERP has no copy of it");
+      if (!r.ok || !d.ok) throw new Error(d.error || `Etsy didn't answer (${r.status})`);
+      const made = listingFromEtsy(d.listing, stock);
+      base = ensureListingOrderId({ ...made, platforms: { ...(made.platforms || {}), etsy: { ...(made.platforms?.etsy || {}), listing_id: made.platforms?.etsy?.listing_id || +row.id, url: made.platforms?.etsy?.url || row.url || "", status: "expired" } } });
+      await saveListingItem(base, { prepend: true });
+    }
+    let { product_id: pid, url = "" } = base.platforms?.store || {};
+    if (!pid) ({ product_id: pid, url } = await publishListingToStore(base, { syncOnly: true }));
+    await markStoreSold(pid);
+    await patchListingItem(base, cur => ({ ...cur, platforms: { ...(cur.platforms || {}), store: { ...(cur.platforms?.store || {}), product_id: pid, url: url || cur.platforms?.store?.url || "", status: "sold", sold_by: "Renew tab", sold_by_at: new Date().toISOString() } } }));
+    return { url };
+  };
   /* The stock card made or changed in the Renew tab's stock step. A new one
      takes what the team typed (stone, shape, how many, the box) and the
      listing's photo, in the stock screen's own SKU pattern, and is tied to
@@ -12485,7 +12531,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         {/* ══ ORDERS ══ */}
         {tab === "queue" && <EtsyQueuePanel listings={listings} onPublishNow={(l, pkey = "etsy") => handlePublish(l, pkey, { goLiveNow: true })} showToast={showToast} onCount={setQueueCount} />}
         {tab === "renew" && <RenewalQueue listings={listings} stock={stock} getToken={getEtsyToken} onRenew={renewFromQueue} showToast={showToast} who={who} onCount={setRenewCount}
-          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onSaveStock={saveStockFromQueue} onRenewed={renewedFromQueue} />}
+          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onSaveStock={saveStockFromQueue} onRenewed={renewedFromQueue} onSold={soldFromQueue} onPublish={publishFromQueue} channelReady={readyForFromQueue} />}
         {tab === "orders" && <OrdersView hideMoney={currentUser?.role !== "admin" && Array.isArray(currentUser?.hide) && currentUser.hide.includes("orderMoney")} orders={orders} listings={listings} stock={stock} showToast={showToast} onOpenInvoice={onOpenInvoice} onViewInvoicePdf={onViewInvoicePdf} onDelist={delistFromPlatform} />}
 
         {/* ══ PLATFORM TABS ══ */}

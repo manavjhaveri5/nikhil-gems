@@ -347,7 +347,7 @@ const TONE = {
   "":    { label: "…",     fg: "var(--c-inkFaint)", bg: "var(--c-card)" },
 };
 
-export default function RenewalQueue({ listings = [], stock = [], getToken, onRenew, showToast, who = "", onCount, admin = false, onLinkStock, onSaveStock, onRenewed }) {
+export default function RenewalQueue({ listings = [], stock = [], getToken, onRenew, showToast, who = "", onCount, admin = false, onLinkStock, onSaveStock, onRenewed, onSold, onPublish, channelReady }) {
   const [ready, setReady] = useState(false);   // the caches are read back from IndexedDB
   const [queue, setQueue] = useState(null);     // { at, data }
   const [loading, setLoading] = useState(false);
@@ -374,6 +374,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const [only, setOnly] = useState("all");          // decide: all | renew | maybe | skip
   const [renewing, setRenewing] = useState("");     // the listing a one-click renew is running on
   const [job, setJob] = useState("all");            // todo: all | shoot | dims | link (cards still needing that step)
+  const [selling, setSelling] = useState("");       // the listing being marked sold on the store
+  const [going, setGoing] = useState("");           // the listing going live on several places at once
   const [shown, setShown] = useState(PAGE);
   const [q, setQ] = useState("");                   // search: title, SKU, stock card or listing id
   const [opening, setOpening] = useState("");
@@ -840,7 +842,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
         if (!(expired ? now.listing?.state === "active" : now.listing?.should_auto_renew)) throw e;
       }
       onRenewed?.(row, { price, qty, auto: !expired });
-      showToast?.(expired ? `✓ Back on Etsy for four months${price ? ` at ${inr(price)}` : ""}${qty ? `, ${qty} to sell` : ""}` : "✓ Auto-renew is on. Etsy renews it when it ends.");
+      // quiet: the caller says it all in one message (an earlier toast's timer would cut a second one short).
+      if (!opts.quiet) showToast?.(expired ? `✓ Back on Etsy for four months${price ? ` at ${inr(price)}` : ""}${qty ? `, ${qty} to sell` : ""}` : "✓ Auto-renew is on. Etsy renews it when it ends.");
       try { await record({ id: row.id, decision: "renewed", at: new Date().toISOString(), by: who, title: row.title, ...(price ? { price } : {}) }); }
       catch (e) { showToast?.(`⚠ It is renewed on Etsy, but that couldn't be saved here: ${e.message}`, 9000); }
       if (alive.current) setRenewing("");
@@ -848,6 +851,49 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     } catch (e) { showToast?.(`⚠ Etsy didn't renew it: ${e.message}`, 9000); }
     if (alive.current) setRenewing("");
     return false;
+  };
+  /* Step 3 in one press, for a piece that goes to more places than Etsy and
+     already has what each needs (its price above all). The other places go
+     first: if one refuses, nothing is renewed (no fee spent) and the card
+     stays, saying which. Etsy is renewed last. With Etsy unticked the piece
+     is live elsewhere instead, and leaves the queue as not renewed. */
+  const makeLive = async (j, opts = {}) => {
+    if (going || renewing) return;
+    const chans = channelsOf(j.plan), others = chans.filter(k => k !== "etsy"), up = [];
+    setGoing(j.row.id);
+    try {
+      for (const k of others) {
+        try {
+          if (!onPublish) throw new Error("publishing isn't available here");
+          const out = await onPublish(j.row, k);
+          up.push(`${channelName(k)}${out?.queued ? " (as a draft, live from the queue)" : ""}`);
+        } catch (e) {
+          showToast?.(`⚠ ${channelName(k)} didn't take it: ${e.message}. Nothing was renewed on Etsy${up.length ? `; it is up on ${up.join(" and ")}` : ""}.`, 12000);
+          return;
+        }
+      }
+      if (chans.includes("etsy")) { if (!(await renewNow(j, { ...opts, quiet: true }))) return; }   // not renewed: its own message says why
+      else await record({ id: j.row.id, decision: "skip", at: new Date().toISOString(), by: who, title: j.row.title, ends: j.row.ends, note: `On ${up.join(" and ")} instead` });
+      showToast?.(`✓ Live on ${[chans.includes("etsy") && "Etsy", ...up].filter(Boolean).join(" and ")}`, 7000);
+    } catch (e) { showToast?.(`⚠ ${e.message}`, 9000); }
+    finally { if (alive.current) setGoing(""); }
+  };
+  /* "Don't renew, it's sold": the skip, and the piece shown as Sold on
+     eartheditions.co (put there first, never on sale, if the site didn't have
+     it). The store goes first: if it can't be done the row stays, with why. */
+  const soldOnStore = async row => {
+    if (selling) return;
+    setSelling(row.id);
+    try {
+      if (!onSold) throw new Error("the store can't be reached from here");
+      const out = await onSold(row);
+      const was = decided.get(row.id);
+      const at = new Date().toISOString();
+      try { await record({ ...(was?.decision === "skip" ? was : { id: row.id, decision: "skip", at, by: who, title: row.title, ends: row.ends }), sold: true, soldAt: at, soldBy: who, soldUrl: out?.url || "" }); }
+      catch (e) { showToast?.(`⚠ It is Sold on eartheditions.co, but that couldn't be saved here: ${e.message}`, 9000); if (alive.current) setSelling(""); return; }
+      showToast?.("✓ Not renewed. Showing as Sold on eartheditions.co", 6000);
+    } catch (e) { showToast?.(`⚠ Couldn't mark it sold on Earth Editions: ${e.message}`, 9000); }
+    if (alive.current) setSelling("");
   };
   const sendToTeam = async (j, p) => { const item = await savePlan(j.row, p); showToast?.(item?.ready ? "✓ In step 3, for you to make live" : "✓ Sent to the team"); };
   const linkStock = async (j, card) => {
@@ -889,10 +935,11 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     : (photoLine.current = photoLine.current.catch(() => {}).then(() => loadPhotos(row)));
   const stepCard = (j, stage) => (
     <StepCard key={j.row.id} j={j} admin={admin} stage={stage} focus={stage === "team" && job !== "all" ? job : ""} stock={stock} vocab={vocab}
-      busy={renewing === j.row.id} opening={opening === j.row.id}
-      onRenewNow={opts => renewNow(j, opts)} onOpenSteps={() => renew(j, "where")} onFull={() => renew(j, "edit")}
+      busy={renewing === j.row.id || going === j.row.id} opening={opening === j.row.id}
+      onRenewNow={opts => renewNow(j, opts)} onMakeLive={opts => makeLive(j, opts)} readyFor={k => channelReady?.(j.row, k) || { ok: false, why: "" }}
+      onOpenSteps={() => renew(j, "where")} onFull={() => renew(j, "edit")}
       onLink={card => linkStock(j, card)} onSaveStock={(f, id) => saveStock(j, f, id)} onConfirmStock={card => confirmStock(j, card)}
-      onProblem={text => reportProblem(j.plan, text)} onHandBack={() => handBack(j)} onSendBack={text => sendBack(j, text)} onSkip={() => skip(j.row)} loadPhotos={loadPhotosInLine}
+      onProblem={text => reportProblem(j.plan, text)} onHandBack={() => handBack(j)} onSendBack={text => sendBack(j, text)} onSkip={() => skip(j.row)} onSold={() => soldOnStore(j.row)} selling={selling === j.row.id} loadPhotos={loadPhotosInLine}
       who={who} showToast={showToast} onUpload={(o, step) => uploadMedia(j.row, o, step)} onDims={d => setDims(j.row, d)} onPatch={p => patchPlan(j.plan, p)} />
   );
 
@@ -1015,7 +1062,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {visible.slice(0, shown).map(j => <DecideRow key={j.row.id} j={j} nowMs={nowMs} fee={idx.fee} usdRate={usdRate} briefs={briefs} simReady={simReady}
               busy={renewing === j.row.id} opening={opening === j.row.id} loadPhotos={loadPhotos}
-              onRenewNow={() => renewNow(j)} onSend={p => sendToTeam(j, p)} onSkip={() => skip(j.row)} onFull={() => renew(j, "edit")} />)}
+              onRenewNow={() => renewNow(j)} onSend={p => sendToTeam(j, p)} onSkip={() => skip(j.row)} onSold={() => soldOnStore(j.row)} selling={selling === j.row.id} onFull={() => renew(j, "edit")} />)}
           </div>
           {more(true)}
         </>}
@@ -1068,7 +1115,13 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
                     <a href={row?.url || `https://www.etsy.com/listing/${d.id}`} target="_blank" rel="noreferrer" style={{ fontSize: 13.5, fontWeight: 700, color: C.ink, textDecoration: "none", display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{unescape(d.title || row?.title || `Listing ${d.id}`)}</a>
                     <div style={small}>{doneView === "skipped" ? "Not renewed" : "Renewed"} {new Date(d.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}{d.by ? ` by ${byName(d.by)}` : ""}{row ? ` · ${row.state === "expired" ? `ended ${when(row.ends)}` : `ends ${when(row.ends)}`}` : ""}</div>
                     {d.note && <div style={{ fontSize: 12, color: C.ink, marginTop: 2 }}>“{d.note}”</div>}
+                    {doneView === "skipped" && d.sold && <div style={{ fontSize: 12, color: C.green, marginTop: 2 }}>✓ Sold: {d.soldUrl
+                      ? <a href={d.soldUrl} target="_blank" rel="noreferrer" style={{ color: C.green }}>showing as Sold on eartheditions.co</a> : "showing as Sold on eartheditions.co"}</div>}
                   </div>
+                  {doneView === "skipped" && admin && !d.sold && <button type="button" disabled={!!selling} title="Shows the piece as Sold on eartheditions.co"
+                    onClick={() => soldOnStore(row || { id: String(d.id), title: d.title || "", state: "expired", url: `https://www.etsy.com/listing/${d.id}` })}
+                    style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: selling ? "wait" : "pointer", whiteSpace: "nowrap" }}>
+                    {selling === String(d.id) ? "Marking…" : "Sold on EE"}</button>}
                   {doneView === "skipped" && <button type="button" onClick={() => unskip(d.id)} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}>Back to the queue</button>}
                 </div>
               );
@@ -1447,7 +1500,7 @@ function StockStep({ row, card, stock, vocab, okId, onLink, onSave, onConfirm })
    listing's photos as they are now on Etsy, where it goes live and how many,
    and one button that renews it (or opens the listing steps when it goes to
    more places than Etsy). Not right: back to the team with a line saying why. */
-function StepCard({ j, admin, stage = "team", focus = "", stock, vocab, busy, opening, onRenewNow, onOpenSteps, onFull, onLink, onSaveStock, onConfirmStock, onProblem, onHandBack, onSendBack, onSkip, loadPhotos, who, showToast, onUpload, onDims, onPatch }) {
+function StepCard({ j, admin, stage = "team", focus = "", stock, vocab, busy, opening, onRenewNow, onMakeLive, readyFor, onOpenSteps, onFull, onLink, onSaveStock, onConfirmStock, onProblem, onHandBack, onSendBack, onSkip, onSold, selling, loadPhotos, who, showToast, onUpload, onDims, onPatch }) {
   const { row, card, plan, erp } = j;
   const phone = mob();
   const expired = row.state === "expired";
@@ -1471,6 +1524,10 @@ function StepCard({ j, admin, stage = "team", focus = "", stock, vocab, busy, op
   // Manav's check: where it goes, how many, and the photos as they stand on Etsy.
   const chans = channelsOf(plan);
   const onlyEtsy = chans.length === 1 && chans[0] === "etsy";
+  // The other places: each either has what it needs (one press) or says what is missing.
+  const others = chans.filter(k => k !== "etsy").map(k => ({ k, name: channelName(k), ...(readyFor ? readyFor(k) : { ok: false, why: "" }) }));
+  const missing = others.filter(x => !x.ok);
+  const onePress = others.length > 0 && !missing.length;
   const pcs = cardPcs(card);
   const [qty, setQty] = useState(() => String(+plan.qty > 0 ? plan.qty : row.qty || 1));
   useEffect(() => { if (+plan.qty > 0) setQty(String(plan.qty)); }, [plan.qty]);
@@ -1581,10 +1638,12 @@ function StepCard({ j, admin, stage = "team", focus = "", stock, vocab, busy, op
           <div style={{ marginTop: 14 }}>
             {onlyEtsy
               ? <button type="button" disabled={busy || opening || !(+qty > 0 || row.variations)} onClick={() => onRenewNow({ qty: +qty })} style={big}>{busy ? "Renewing…" : opening ? "Opening…" : expired ? "Renew on Etsy" : "Keep it on Etsy"}</button>
-              : <button type="button" disabled={busy || opening} onClick={onOpenSteps} style={big}>{opening ? "Opening…" : `Make it live on ${places}`}</button>}
-            <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 6 }}>
+              : onePress ? <button type="button" disabled={busy || opening || !(+qty > 0 || row.variations)} onClick={() => onMakeLive({ qty: +qty })} style={big}>{busy ? "Going live…" : `Make it live on ${places}`}</button>
+              : <button type="button" disabled={busy || opening} onClick={onOpenSteps} style={big}>{opening ? "Opening…" : `Finish it for ${missing.map(x => x.name).join(" + ")}`}</button>}
+            <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 6, lineHeight: 1.5 }}>
               {onlyEtsy ? (expired ? "One press: back on Etsy for four months ($0.20)." : "Turns on auto-renew, so Etsy renews it when it ends.")
-                : "Opens the listing steps with these places ticked: each one needs its own price before it goes up."}</div>
+                : onePress ? `One press: ${others.map(x => `${x.name}${x.price ? ` at ${x.price}` : ""}`).join(", ")}${chans.includes("etsy") ? (expired ? ", then renewed on Etsy ($0.20)." : ", and auto-renew on Etsy.") : "."}`
+                : `${missing.map(x => `${x.name}: ${x.why || "not ready"}`).join(". ")}. Opens the listing steps with these places ticked.`}</div>
           </div>
         </div>}
       </div>}
@@ -1593,6 +1652,7 @@ function StepCard({ j, admin, stage = "team", focus = "", stock, vocab, busy, op
         {!check && !plan.problem && prob == null && <button type="button" onClick={() => setProb("")} style={link}>Problem? Tell Manav</button>}
         {check && back == null && <button type="button" onClick={() => setBack("")} style={link}>↩ Not right: send back to the team</button>}
         {check && <button type="button" onClick={onSkip} style={link}>Don't renew</button>}
+        {check && <button type="button" onClick={onSold} disabled={selling} style={link}>{selling ? "Marking it sold…" : "Sold: show as Sold on EE"}</button>}
         <button type="button" onClick={onFull} disabled={opening} style={link}>Open the full listing</button>
       </div>
       {prob != null && <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
@@ -1621,7 +1681,7 @@ const knownDims = (row, erp) => (!!erp && (["width", "height", "depth"].some(k =
    three ways out: renew it as it is (one click), give it to the team with
    what to fix first, or don't renew. The numbers behind the suggestion are a
    tap away, not on the row. */
-function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, onRenewNow, onSend, onSkip, onFull, loadPhotos }) {
+function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, selling, onRenewNow, onSend, onSkip, onSold, onFull, loadPhotos }) {
   const { row, card, erp, v, why, hard } = j;
   const phone = mob();
   const tone = TONE[v] || TONE[""];
@@ -1683,12 +1743,14 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, on
             </div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8, flex: "none" }}>
+        <div style={phone ? { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 } : { display: "flex", gap: 8, flex: "none" }}>
           <button type="button" onClick={onRenewNow} disabled={busy || opening} title={expired ? "Puts it back on Etsy as it is, for four months ($0.20)" : "Turns on auto-renew, so Etsy renews it when it ends"} style={btn(!no)}>
             {busy ? "Renewing…" : opening ? "Opening…" : expired ? "Renew now" : "Keep it up"}</button>
           <button type="button" onClick={() => setPanel(p => p === "send" ? "" : "send")} title="Choose what the team fixes first, and leave them a comment"
             style={{ ...btn(false), ...(panel === "send" ? { borderColor: C.blue, background: C.blueBg } : {}) }}>Give to team</button>
           <button type="button" onClick={onSkip} title="Leaves the queue. It can be brought back from Done." style={{ ...btn(no), ...(no ? {} : { color: C.inkMid, fontWeight: 700 }) }}>Don't renew</button>
+          <button type="button" onClick={onSold} disabled={selling || busy || opening} title="It sold: doesn't renew it, and shows it as Sold on eartheditions.co"
+            style={{ ...btn(false), color: C.inkMid, fontWeight: 700, cursor: selling ? "wait" : "pointer" }}>{selling ? "Marking…" : "Sold"}</button>
         </div>
       </div>
       {panel === "send" && <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
