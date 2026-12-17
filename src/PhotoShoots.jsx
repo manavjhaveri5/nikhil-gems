@@ -43,6 +43,7 @@ import { useShootSort, SortReview } from "./ShootSort.jsx";
 import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
 import { NameStep, StockStep, missingToList } from "./PiecePanel.jsx";
 import { aiNames } from "./shootAi.js";
+import { CHANNELS, linkOf } from "./listingChannels.js";
 // Listing Manager's own form and steps, opened over Photos (its "embed" mode). Loaded only when first needed.
 const ListingPopup = React.lazy(() => import("./ListingManagerApp.jsx"));
 
@@ -393,10 +394,33 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     setListingFor(x => ({ id: d.listing_id, gid: g.id, n: (x?.n || 0) + 1, pick: d.type === "repeatable" ? ["store", "etsy_ee", "trade"] : ["store", "etsy"] }));
     return true;
   };
+  /* Where a piece's listing stands on each place, read from the listing
+     itself (Sir, 17 Dec 2026: once it is posted the card must say so). Read
+     when the steps box closes, a little later too since a publish carries on
+     after the box has gone, and when the shoot is opened. */
+  const checkListed = async g => {
+    const d = detailsRef.current[g.id] || {};
+    if (!d.listing_id) return;
+    const l = await getListingRow(d.listing_id).catch(() => null);
+    if (!l) return;
+    const listed = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked)
+      .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", url: k.live || "" }));
+    const was = JSON.stringify(d.listed || []), now = JSON.stringify(listed);
+    if (was !== now) setDetail(g, { listed, listed_at: listed.length ? new Date().toISOString() : "" });
+  };
+  const checkedOnce = useRef(false);
+  useEffect(() => {
+    if (!shoot || checkedOnce.current || !groups.length) return;
+    checkedOnce.current = true;
+    groups.filter(g => statusOf(g) === "approved").slice(0, 60).forEach(g => checkListed(g));
+  }, [shoot, groups]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The steps box closed: back to the shoot, or straight on to the next piece still to list.
   const listingClosed = reason => {
     const from = listingFor?.gid;
     setListingFor(x => x ? { ...x, id: "" } : x);
+    const done = groups.find(g => g.id === from);
+    if (done) [0, 15000, 45000, 120000].forEach(ms => setTimeout(() => checkListed(done), ms));
     if (reason === "missing") { flash("That piece's listing isn't saved yet: try again in a moment."); return; }
     if (reason !== "next") return;
     const i = groups.findIndex(g => g.id === from);
@@ -536,6 +560,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
 
   const left = groups.filter(g => statusOf(g) === "suggested").length;
   const approvedN = groups.filter(g => statusOf(g) === "approved").length;
+  const listedN = groups.filter(g => statusOf(g) === "approved" && (details[g.id]?.listed || []).some(x => x.live)).length;
   const tray = (shoot.files || []).filter(f => (shoot.seps || []).includes(f.id) || (shoot.unused || []).includes(f.id));
   const uploading = job && !job.finished;
 
@@ -543,7 +568,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     <div style={{ minHeight: "100vh", background: C.bg }}
       onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!uploading) droppedFiles(e).then(upload); }}>
       <Header onBack={async () => { await flushSave(); onBack(); }} title={shoot.title}
-        sub={`${(shoot.files || []).length} files · ${groups.length} pieces · ${approvedN} approved${left ? ` · ${left} to approve` : ""}`}
+        sub={`${(shoot.files || []).length} files · ${groups.length} pieces · ${approvedN} approved${listedN ? ` · ${listedN} listed` : ""}${left ? ` · ${left} to approve` : ""}`}
         right={<div style={{ display: "flex", gap: 8 }}>
           {(() => { const n = groups.filter(g => statusOf(g) === "approved" && !details[g.id]?.written_at && String(details[g.id]?.note || "").trim()).length;
             return (n > 0 || writeAll) && <button disabled={!!writeAll || !!writing} onClick={writeAllApproved} style={ghost({ opacity: writeAll ? .6 : 1 })}>
@@ -683,7 +708,13 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
   const [reshootOpen, setReshootOpen] = useState(false);
-  const [label, col, bg] = reshot ? ["Reshoot · photos sent", C.blue, C.blueBg] : (STATUS[status] || STATUS.suggested);
+  // On sale somewhere, or sitting there as a draft: said on the card, with where.
+  const listed = status === "approved" && Array.isArray(d.listed) ? d.listed : [];
+  const liveOn = listed.filter(x => x.live), draftOn = listed.filter(x => !x.live);
+  const [label, col, bg] = reshot ? ["Reshoot · photos sent", C.blue, C.blueBg]
+    : liveOn.length ? [`✓ Listed · ${liveOn.map(x => x.label).join(", ")}`, "#fff", C.green]
+    : draftOn.length ? [`Draft on ${draftOn.map(x => x.label).join(", ")}`, C.amber, C.amberBg]
+    : (STATUS[status] || STATUS.suggested);
   const photos = g.files.filter(f => f.kind === "photo");
   const videos = g.files.filter(f => f.kind === "video");
   const coverId = d.cover_id && photos.some(f => f.id === d.cover_id) ? d.cover_id : photos[0]?.id;
@@ -796,7 +827,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>
                 {writing ? "Writing…" : d.written_at ? "✍️ Write again" : "✍️ Write listing"}</button>}
               {status === "approved" && <button disabled={writing} onClick={onPost} title="Opens the listing steps here: where it goes, the piece, the price, publish"
-                style={btn(C.green, "#fff", { flex: 1, opacity: writing ? .5 : 1 })}>Continue listing →</button>}
+                style={listed.length ? ghost({ flex: 1 }) : btn(C.green, "#fff", { flex: 1, opacity: writing ? .5 : 1 })}>{listed.length ? "Open its listing" : "Continue listing →"}</button>}
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
@@ -812,7 +843,16 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               <div style={{ color: C.inkFaint }}>No new listing was made from this piece.</div>
             </div>
           )}
-          {status === "approved" && d.written_at && !writing && (
+          {listed.length > 0 && (
+            <div style={{ fontSize: 12.5, color: C.ink, background: liveOn.length ? C.greenBg : C.amberBg, borderRadius: 8, padding: "7px 10px", lineHeight: 1.5 }}>
+              <div style={{ fontWeight: 800 }}>{liveOn.length ? "✓ Listed" : "Uploaded, not on sale yet"}{d.written_title ? ` · ${d.written_title}` : ""}</div>
+              {listed.map(x => (
+                <div key={x.key}>{x.live ? "On sale on" : "Draft on"} <b>{x.label}</b>
+                  {x.url && <> · <a href={x.url} target="_blank" rel="noreferrer" style={{ color: C.blue }}>{x.live ? "see it" : "open"}</a></>}</div>
+              ))}
+            </div>
+          )}
+          {status === "approved" && d.written_at && !writing && !listed.length && (
             <div style={{ fontSize: 12, color: C.ink, background: C.greenBg, borderRadius: 8, padding: "6px 9px", lineHeight: 1.45 }}>
               <div style={{ fontWeight: 700 }}>✓ {d.written_title}</div>
               {d.written_price && <div style={{ color: C.inkMid }}>{d.written_price}{d.written_rate ? ` · converted at ₹${d.written_rate}/$ (live)` : ""}</div>}
