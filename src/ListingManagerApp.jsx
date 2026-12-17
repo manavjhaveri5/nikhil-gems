@@ -11216,6 +11216,34 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     if (planSays) showToast(`📋 Plan: ${planSays}`, 9000);
   };
 
+  /* The Renew tab's own steps, which don't open the listing form. A stock card
+     picked there is tied to the ERP's listing for that Etsy one; when the ERP
+     has none yet, one is made from what Etsy holds, carrying the Etsy id.
+     updated_at is left alone: the queue reads a fresh one on a listing marked
+     active as "renewed since", and many expired pieces still say active here. */
+  const linkStockFromQueue = async (row, card) => {
+    const tie = l => withLocationLog({ ...l, linked_stock_id: card.id, officeLocation: card.location ? String(card.location) : l.officeLocation || "" }, l.officeLocation, who);
+    const base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
+    if (base) return patchListingItem(base, tie);
+    const tok = await getEtsyToken();
+    const r = await fetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`, { headers: tok ? { "X-Etsy-Token": tok } : {}, cache: "no-store" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || `Etsy didn't answer (${r.status})`);
+    return saveListingItem(tie(listingFromEtsy(d.listing, stock)), { prepend: true });
+  };
+  // Renewed in one click from the queue: the ERP's copy, if it has one, says so too.
+  const renewedFromQueue = (row, { price = 0, auto = false } = {}) => {
+    const base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
+    if (!base) return;
+    patchListingItem(base, l => ({
+      ...l,
+      platforms: { ...(l.platforms || {}), etsy: { ...(l.platforms?.etsy || {}), status: "active" } },
+      ...(price ? { price_etsy: String(price) } : {}),
+      ...(auto ? { etsy_auto_renew: true } : {}),
+      updated_at: now(),
+    })).catch(() => {});
+  };
+
   const removeListingItem = async id => {
     const next = await deleteItemK(LIST_KEY, id);
     if (Array.isArray(next)) setListings(next);
@@ -12421,7 +12449,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
 
         {/* ══ ORDERS ══ */}
         {tab === "queue" && <EtsyQueuePanel listings={listings} onPublishNow={(l, pkey = "etsy") => handlePublish(l, pkey, { goLiveNow: true })} showToast={showToast} onCount={setQueueCount} />}
-        {tab === "renew" && <RenewalQueue listings={listings} stock={stock} getToken={getEtsyToken} onRenew={renewFromQueue} showToast={showToast} who={who} onCount={setRenewCount} />}
+        {tab === "renew" && <RenewalQueue listings={listings} stock={stock} getToken={getEtsyToken} onRenew={renewFromQueue} showToast={showToast} who={who} onCount={setRenewCount}
+          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onRenewed={renewedFromQueue} />}
         {tab === "orders" && <OrdersView hideMoney={currentUser?.role !== "admin" && Array.isArray(currentUser?.hide) && currentUser.hide.includes("orderMoney")} orders={orders} listings={listings} stock={stock} showToast={showToast} onOpenInvoice={onOpenInvoice} onViewInvoicePdf={onViewInvoicePdf} onDelist={delistFromPlatform} />}
 
         {/* ══ PLATFORM TABS ══ */}
