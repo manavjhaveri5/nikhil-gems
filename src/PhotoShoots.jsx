@@ -44,6 +44,7 @@ import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
 import { NameStep, StockStep, missingToList } from "./PiecePanel.jsx";
 import { aiNames } from "./shootAi.js";
 import { CHANNELS, linkOf } from "./listingChannels.js";
+import { captionFor, stampPhoto } from "./autoCaption.js";
 // Listing Manager's own form and steps, opened over Photos (its "embed" mode). Loaded only when first needed.
 const ListingPopup = React.lazy(() => import("./ListingManagerApp.jsx"));
 
@@ -393,10 +394,44 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     if (statusOf(g) !== "approved" || !d.listing_id) {
       d = await approve(g);
       if (!d?.listing_id) return false;
+    } else if (!(d.listed || []).length && !stampsDone(g, d)) {
+      setBusyGroup(g.id);
+      try { d = await ensureStamps(g, d); await syncListing(g, d); } catch { /* goes up as shot */ } finally { setBusyGroup(""); }
     }
     setListingFor(x => ({ id: d.listing_id, gid: g.id, n: (x?.n || 0) + 1, pick: d.type === "repeatable" ? ["store", "etsy_ee", "trade"] : ["store", "etsy"] }));
     return true;
   };
+  /* "EXACT PIECE SHOWN" (or SIMILAR, for a repeatable) written into every
+     photo of a piece as it is listed: src/autoCaption.js. Kept on the piece
+     as stamps { fileId: { url, text } }, made once a photo and once a wording,
+     and started in the background with the written listing so Start listing
+     doesn't wait on it. A photo that can't be stamped goes up as shot. */
+  const stampJobs = useRef({});
+  const stampsDone = (g, d) => { const t = captionFor(d.type); return g.files.filter(f => f.kind === "photo").every(f => d.stamps?.[f.id]?.text === t); };
+  const ensureStamps = (g, d0) => {
+    if (DEMO_MODE && !window.__allowStampInDemo) return Promise.resolve(d0);
+    const text = captionFor(d0.type);
+    if (stampsDone(g, d0)) return Promise.resolve(d0);
+    const key = `${g.id}|${text}`;
+    if (stampJobs.current[key]) return stampJobs.current[key];
+    const todo = g.files.filter(f => f.kind === "photo" && d0.stamps?.[f.id]?.text !== text);
+    const job = Promise.all(todo.map(f => stampPhoto(f.url, text).then(r => [f.id, { url: r.url, text, dark: r.dark }]).catch(() => null))).then(done => {
+      const made = Object.fromEntries(done.filter(Boolean));
+      const cur = detailsRef.current[g.id] || d0;
+      const next = Object.keys(made).length ? setDetail(g, { stamps: { ...(cur.stamps || {}), ...made } }) : cur;
+      if (done.some(x => !x)) flash(`Piece ${g.n}: ${done.filter(x => !x).length} photo${done.filter(x => !x).length === 1 ? "" : "s"} couldn't take the "${text}" line and will go up as shot.`);
+      return next;
+    }).finally(() => { delete stampJobs.current[key]; });
+    stampJobs.current[key] = job;
+    return job;
+  };
+  // The listing's photos: the stamped copy of each where there is one, and which original each came from.
+  const listingPhotos = (g, d) => {
+    const text = captionFor(d.type), originals = {};
+    const images = orderedPhotos(g, d).map(f => { const st = d.stamps?.[f.id]; if (st?.text === text && st.url) { originals[st.url] = f.url; return st.url; } return f.url; });
+    return { images, originals };
+  };
+
   /* A change made on an approved piece's card (its cover, the order of its
      photos, its stock card) goes into its listing draft too. Once the listing
      is on a marketplace it is left alone: that is changed in the listing. */
@@ -406,7 +441,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       const prior = await getListingRow(d.listing_id);
       if (!prior) return;
       if (isPublished(prior)) { flash("It is already on a marketplace: change this in its listing."); return; }
-      await upsertItemK(LISTINGS_KEY, { ...prior, images: orderedPhotos(g, d).map(f => f.url), linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "",
+      const ph = listingPhotos(g, d);
+      await upsertItemK(LISTINGS_KEY, { ...prior, images: ph.images, original_images: { ...(prior.original_images || {}), ...ph.originals }, linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "",
         sku: d.stock_sku || prior.sku || "", updated_at: new Date().toISOString() });
     } catch (e) { setErr(`Not saved to its listing: ${e.message}`); }
   };
@@ -471,6 +507,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     setBusyGroup(g.id);
     try {
       clearTimeout(detailTimers.current[g.id]);
+      const stamped = await ensureStamps(g, d).catch(() => d);
       const prior = d.listing_id ? await getListingRow(d.listing_id).catch(() => null) : null;
       let listingId = d.listing_id || "";
       if (prior && isPublished(prior)) {
@@ -478,6 +515,9 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       } else {
         const st = d.stock_id ? { id: d.stock_id, material: d.stock_material, size: d.stock_size, sku: d.stock_sku, location: d.stock_location } : null;
         const listing = listingFromGroup({ group: g, detail: { ...d, video_id: d.video_id || videos[0]?.id }, shoot, stock: st, prior, who });
+        const ph = listingPhotos(g, { ...d, stamps: stamped?.stamps || d.stamps });
+        listing.images = ph.images;
+        listing.original_images = { ...(prior?.original_images || {}), ...ph.originals };
         await upsertItemK(LISTINGS_KEY, listing);
         listingId = listing.id;
         // A Team Board photography card tied to this piece moves on by itself (Photographed, then Listed when live).
@@ -525,6 +565,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
         const d = details[g.id];
         // Only a line that has been confirmed: one still being typed would be written at every pause.
         if (statusOf(g) === "suggested" && d?.note_ok && readyToWrite(d) && drafts.current[g.id]?.key !== draftKey(g, d)) askDraft(g, d).catch(() => {});
+        if (statusOf(g) === "suggested" && d?.note_ok && readyToWrite(d) && !stampsDone(g, d)) ensureStamps(g, d).catch(() => {});
       }
     }, 2500);   // after the typing stops
     return () => clearTimeout(t);
