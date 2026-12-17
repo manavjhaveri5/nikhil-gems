@@ -18,7 +18,7 @@ const ETSY_STATE = { active: "On sale on Etsy", expired: "Expired on Etsy", draf
 const serif = "'Cormorant Garamond',Georgia,serif";
 const sidesIn = d => [d.dim_l, d.dim_w, d.dim_h].every(v => +v > 0);
 
-export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onEtsyOnly, onNew, onClose, only = false }) {
+export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onEtsyOnly, onNew, onSave, onClose, only = false }) {
   const exact = (d.type || "unique") === "unique";
   const [step, setStep] = useState("exists");
   const [q, setQ] = useState("");
@@ -119,6 +119,7 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
         </div>
 
         <div style={{ display: "flex", gap: 10, padding: "12px 18px calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, position: "sticky", bottom: 0 }}>
+          {step === "size" && onSave && <button type="button" disabled={busy} onClick={() => onSave(m)} title="Keep what is typed and carry on later" style={{ padding: "13px 14px", borderRadius: 10, border: "none", background: "none", color: C.inkMid, fontWeight: 700, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Save & close</button>}
           {step === "size" && near > 0 && <button type="button" disabled={busy} onClick={() => setStep("exists")} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
           <div style={{ flex: 1 }} />
           {only

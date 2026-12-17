@@ -461,7 +461,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   };
   // The listing a piece was merged into, opened in the steps: to put it on Earth Editions, change its price, publish.
   const openMerged = g => { const id = (detailsRef.current[g.id] || {}).reshoot_listing_id; if (id) setListingFor(x => ({ id, gid: g.id, n: (x?.n || 0) + 1, pick: ["store"] })); };
-  const mergeInto = async (g, l) => {
+  const mergeInto = async (g, l, saved = null) => {
     let d = detailsRef.current[g.id] || details[g.id] || {};
     const type = l.type === "repeatable" ? "repeatable" : "unique";
     setBusyGroup(g.id);
@@ -472,11 +472,21 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     setListingFor(x => ({ id: l.id, gid: g.id, n: (x?.n || 0) + 1, pick: null,
       merge: { n: g.n, photos, videos, size: m.size || "", weight: m.weight || "", width: m.width || "", height: m.height || "", depth: m.depth || "", dim_unit: m.unit,
         linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "", stock_label: d.stock_label || "", draft: !!d.listing_id && d.listing_id !== l.id && !(d.listed || []).length,
-        dupOn: d.listing_id && d.listing_id !== l.id ? (d.listed || []).map(x => x.label) : [] } }));
+        dupOn: d.listing_id && d.listing_id !== l.id ? (d.listed || []).map(x => x.label) : [],
+        // Save & close: the ticks are kept on the piece, and the card offers to carry on.
+        saved, onPark: mg => { setDetail(g, { merge_draft: { listing_id: l.id, title: l.title || "", mg, at: new Date().toISOString() } }); flash(`Piece ${g.n}: saved. "Continue" on its card picks it up where you stopped.`); } } }));
   };
   /* The listing took it. The piece is set aside the way a reshoot is, saying
      where it went, and the draft made for it alone (if it had been approved,
      and went nowhere) is taken away so there aren't two. */
+  // A merge saved half done: opened again on the same listing with the same ticks.
+  const continueMerge = async g => {
+    const md = (detailsRef.current[g.id] || {}).merge_draft;
+    if (!md?.listing_id) return;
+    const l = await getListingRow(md.listing_id).catch(() => null);
+    if (!l) { setDetail(g, { merge_draft: null }); flash("That listing is no longer there: start the piece again."); return; }
+    mergeInto(g, l, md.mg || null);
+  };
   const mergedInto = async l => {
     const g = groups.find(x => x.id === listingForRef.current?.gid);
     if (!g) return;
@@ -489,7 +499,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       else if (own) takeDown(d.listing_id);
     }
     setDetail(g, { status: "skipped", reshoot_of: etsyId || l.id, reshoot_listing_id: l.id, reshoot_title: l.title || "", reshoot_by: who, reshoot_at: new Date().toISOString(),
-      merged: true, file_ids: g.files.map(f => f.id), ...(dropped ? { listing_id: "", written_at: "" } : {}) });
+      merged: true, merge_draft: null, file_ids: g.files.map(f => f.id), ...(dropped ? { listing_id: "", written_at: "" } : {}) });
     mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: "skipped" } }), { now: true });
     setAllListings(a => Array.isArray(a) ? a.filter(x => !(dropped && x.id === d.listing_id)).map(x => (x.id === l.id ? l : x)) : a);
     flash(`Piece ${g.n} is now part of “${String(l.title || "that listing").slice(0, 60)}”${dropped ? ": its own draft is taken away" : ""}.`);
@@ -796,7 +806,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)} onOpenMerged={() => openMerged(g)}
+              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)} onOpenMerged={() => openMerged(g)} onContinueMerge={() => continueMerge(g)}
               naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
@@ -859,7 +869,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
         const d = details[g.id] || {};
         return <StartSteps key={g.id} n={g.n} d={d} busy={pre.busy} only={!!pre.only} cover={orderedPhotos(g, d)[0]?.thumb || orderedPhotos(g, d)[0]?.url || ""}
           card={d.stock_id && stock ? stock.find(x => x.id === d.stock_id) || null : null} listings={allListings}
-          onSame={l => { setPre(null); mergeInto(g, l); }} onEtsyOnly={t => { setPre(null); setReshootFor({ gid: g.id, target: t }); }} onNew={patch => startNew(g, patch)} onClose={() => setPre(null)} />;
+          onSame={l => { setPre(null); mergeInto(g, l); }} onEtsyOnly={t => { setPre(null); setReshootFor({ gid: g.id, target: t }); }} onNew={patch => startNew(g, patch)} onSave={m => { setDetail(g, m); setPre(null); flash(`Piece ${g.n}: saved. Start listing carries on from here.`); }} onClose={() => setPre(null)} />;
       })()}
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
@@ -925,7 +935,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -1074,8 +1084,15 @@ export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, g, d,
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {open ? <>
-              <button disabled={busy || writing} onClick={onPost} title="Writes the listing, then opens the listing steps here: where it goes, the piece, the price, publish"
-                style={btn(C.green, "#fff", { flex: 1, opacity: busy || writing ? .6 : 1 })}>{busy || writing ? "Writing the listing…" : "Start listing →"}</button>
+              {d.merge_draft?.listing_id && onContinueMerge
+                /* Saved half done (Save & close on the photo grid): carry on with the same listing and the same ticks. */
+                ? <>
+                    <button disabled={busy} onClick={onContinueMerge} title={`Carry on putting this piece onto “${d.merge_draft.title || "that listing"}”`}
+                      style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" })}>Continue: onto “{String(d.merge_draft.title || "that listing").slice(0, 26)}…” →</button>
+                    <button disabled={busy} onClick={() => { onDetail({ merge_draft: null }); onPost(); }} style={ghost()}>Start over</button>
+                  </>
+                : <button disabled={busy || writing} onClick={onPost} title="Writes the listing, then opens the listing steps here: where it goes, the piece, the price, publish"
+                    style={btn(C.green, "#fff", { flex: 1, opacity: busy || writing ? .6 : 1 })}>{busy || writing ? "Writing the listing…" : "Start listing →"}</button>}
               <button disabled={busy} onClick={onSkip} style={ghost()}>Skip</button>
             </> : <>
               {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>

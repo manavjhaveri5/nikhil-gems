@@ -201,7 +201,14 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   const [step, setStep] = useState(merge ? "photos" : quick ? (form._loc && form.linked_stock_id ? "price" : "piece") : start);
   /* The piece is already listed (merge, from Photos): two pages put the fresh
      shoot on this listing in place of a second one. See src/MergeSteps.jsx. */
-  const [mg, setMg] = useState(() => (merge ? mergeStart(form, merge) : null));
+  const [mg, setMg] = useState(() => {
+    if (!merge) return null;
+    const start = mergeStart(form, merge), was = merge.saved;
+    if (!was) return start;
+    // Left half done and saved (Save & close): the same ticks, less any photo that has since gone.
+    const have = new Set([...(form.images || []).map(i => (typeof i === "string" ? i : i?.url_570xN || i?.url_fullxfull || i?.url_170x135 || i?.url || "")), ...(merge.photos || []).map(x => x.url)]);
+    return { ...start, ...was, keep: (was.keep || []).filter(u => have.has(u)) };
+  });
   const [merging, setMerging] = useState(false);
   const mergeOn = !!merge && !allSteps;
   const mergeFields = () => (merge ? mergePatch(form, merge, mg) : {});
@@ -487,6 +494,14 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     // Earth Editions too, when ticked and it isn't on sale there: the one place a merge may add.
     const store = !!mg.store && !onStoreNow(form);
     onApply(mergeFields(), store ? { store: true } : {}, { live: store, liveKeys: store ? ["store"] : [], skipKeys: [] });
+  };
+
+  /* Save & close: stop here and carry on later. A merge keeps its ticks on the
+     piece (nothing reaches the listing yet); a new listing saves what is typed
+     to its ERP draft and lists it nowhere new. */
+  const saveClose = () => {
+    if (mergeOn) { merge.onPark?.(mg); onClose(); return; }
+    onApply({ ...pricesPatch() }, {}, { live: false, liveKeys: [], skipKeys: [] });
   };
 
   const money = (field, cur, placeholder) => (
@@ -1077,6 +1092,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
         </div>
 
         <div style={{ display: "flex", gap: 10, padding: "12px 18px calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, position: "sticky", bottom: 0 }}>
+          {quick && <button type="button" onClick={saveClose} title="Keep what is done so far and carry on later" style={{ padding: "13px 14px", borderRadius: 10, border: "none", background: "none", color: C.inkMid, fontWeight: 700, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Save & close</button>}
           {at > 0 && <button type="button" onClick={() => setStep(STEPS[at - 1][0])} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
           <div style={{ flex: 1 }} />
           {mergeOn && step === "merge"
