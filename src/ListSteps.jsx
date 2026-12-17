@@ -61,6 +61,7 @@ const Box = ({ children, style }) => <div style={{ background: C.surface, border
 
 /* The cheapest carrier that has actually gone to that country, then to its
    region; null when there's only guesswork from other lanes. */
+const SHIP_PER_KG = 1000;   // rupees to send a kilo to the US, roughly
 const laneBest = rec => !rec?.options?.length ? null
   : rec.options.find(o => o.exact && o.key !== "other") || rec.options.find(o => o.exact)
   || rec.options.find(o => /^\d+ to /.test(o.basis || "")) || null;
@@ -290,7 +291,13 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     if (!weightKg) return null;
     const rec = recommendCarriers(orders, stock, { id: "_price", ship_country: "US", parcel_weight_kg: weightKg + 0.3 });
     const pick = laneBest(rec) || rec?.options?.[rec.options.length - 1];
-    return pick ? { cost: pick.expected, carrier: pick.label || carrierLabel(pick.key), basis: pick.basis } : null;
+    /* Never under the going rate (Sir, 17 Dec 2026): about ₹1,000 a kilo to
+       the US, billed by the half kilo, so 1.3 kg packed is ₹1,500. The past
+       parcels are mostly light ones, and their middle cost put a 1.3 kg
+       piece at ₹618. They still count when they come out higher. */
+    const rule = Math.ceil((weightKg + 0.3) * 2) / 2 * SHIP_PER_KG;
+    if (pick && pick.expected >= rule) return { cost: pick.expected, carrier: pick.label || carrierLabel(pick.key), basis: pick.basis };
+    return { cost: rule, carrier: "", basis: `₹${SHIP_PER_KG.toLocaleString("en-IN")} a kg, billed by the half kilo` };
   }, [orders, stock, weightKg]);
   const [shipTyped, setShipTyped] = useState("");
   const ship = shipTyped !== "" ? +shipTyped || 0 : shipEst?.cost || 0;
@@ -759,7 +766,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                 <div style={{ flex: 1 }}>
                   <div style={{ fontSize: 12, fontWeight: 800, color: C.ink }}>Shipping — what we pay</div>
                   <div style={{ fontSize: 11.5, color: C.inkMid, marginTop: 2 }}>
-                    {shipEst ? <>≈ {inr(shipEst.cost)} to the US by {shipEst.carrier} · {weightKg + .3 < 1 ? `${Math.round((weightKg + .3) * 1000)} g` : `${(weightKg + .3).toFixed(1)} kg`} packed · {shipEst.basis}</>
+                    {shipEst ? <>≈ {inr(shipEst.cost)} to the US{shipEst.carrier ? ` by ${shipEst.carrier}` : ""} · {weightKg + .3 < 1 ? `${Math.round((weightKg + .3) * 1000)} g` : `${(weightKg + .3).toFixed(1)} kg`} packed · {shipEst.basis}</>
                       : weightKg ? "No past parcels to go on yet — type what it'll cost" : "Add the piece's weight (or its stock card's kilos) for an estimate, or type it"}
                   </div>
                 </div>
