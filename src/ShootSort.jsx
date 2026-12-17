@@ -124,6 +124,7 @@ function Viewer({ files, at, pieceOf, onMove, onClose }) {
 
 export function SortReview({ shoot, groups, sort }) {
   const [sel, setSel] = useState(null);      // the piece being filled: its place in the list, or pieces.length for a new one
+  const [newAt, setNewAt] = useState(null);  // where a new piece goes in the list (its number minus one); null = at the end
   const [view, setView] = useState(null);    // the shot open full screen: its place in file-name order
   const files = useMemo(() => byName((shoot.files || []).filter(f => f.kind !== "live")), [shoot.files]);
   const pieces = useMemo(() => groups.map(g => g.files.map(f => f.id)), [groups]);
@@ -150,8 +151,10 @@ export function SortReview({ shoot, groups, sort }) {
   const toggle = id => {
     const cur = pieceOf.get(id);
     const next = pieces.map(p => p.filter(x => x !== id));
-    if (cur !== sel) { if (isNew) next.push([id]); else next[sel] = [...next[sel], id]; }
-    let at = isNew ? next.length - 1 : sel;
+    const spot = isNew ? Math.min(newAt ?? next.length, next.length) : sel;
+    if (cur !== sel) { if (isNew) next.splice(spot, 0, [id]); else next[sel] = [...next[sel], id]; }
+    let at = spot;
+    setNewAt(null);
     // A piece left with nothing in it is gone, and the ones after it move up.
     const empty = next.findIndex(p => !p.length);
     if (empty >= 0) { if (empty === at) at = null; else if (empty < at) at -= 1; }
@@ -176,13 +179,23 @@ export function SortReview({ shoot, groups, sort }) {
     <div style={mob ? { ...card, padding: 10, position: "sticky", top: 0, zIndex: 20, marginBottom: 10 } : { ...card, position: "sticky", top: 12, width: 270, flex: "none", maxHeight: "calc(100vh - 24px)", overflowY: "auto", marginBottom: 0 }}>
       <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 2 }}>Pieces · {pieces.length}</div>
       <div style={{ fontSize: 11.5, color: picked ? C.amber : C.inkFaint, fontWeight: picked ? 700 : 500, marginBottom: 8, lineHeight: 1.4 }}>
-        {picked ? `Now click shots to put them in ${isNew ? "the new piece" : `piece ${sel + 1}`}, or take them out. Click the piece again when done.` : "Select a piece, then click shots to add or remove them."}
+        {picked ? `Now click shots to put them in ${isNew ? `the new piece (it will be number ${Math.min(newAt ?? pieces.length, pieces.length) + 1})` : `piece ${sel + 1}`}, or take them out. Click the piece again when done.` : "Select a piece, then click shots to add or remove them."}
       </div>
-      <div style={mob ? { display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4 } : { display: "grid", gap: 5 }}>
+      <div style={mob ? { display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, alignItems: "center" } : { display: "grid", gap: 2 }}>
         {groups.map((g, i) => {
           const on = sel === i, cover = g.files.find(f => f.kind === "photo") || g.files[0];
+          const here = isNew && newAt === i;
           return (
-            <div key={g.id} onClick={() => setSel(on ? null : i)} role="button" aria-pressed={on}
+            <React.Fragment key={g.id}>
+            {i > 0 && <button onClick={() => { if (here) { setSel(null); setNewAt(null); } else { setNewAt(i); setSel(pieces.length); } }} aria-pressed={here}
+              title={`New piece here, between ${i} and ${i + 1}: it becomes number ${i + 1}`}
+              style={{ flex: "none", display: "flex", alignItems: "center", gap: 6, padding: mob ? "0 6px" : 0, height: mob ? "auto" : here ? 22 : 12, border: "none", background: "transparent", cursor: "pointer", fontFamily: "inherit", color: here ? tone(i) : C.inkFaint, fontSize: 11, fontWeight: 800 }}>
+              {!mob && <span style={{ flex: 1, height: here ? 2 : 1, background: here ? tone(i) : C.border }} />}
+              <span style={{ width: 18, height: 18, borderRadius: 9, border: `1px solid ${here ? tone(i) : C.border}`, background: here ? tone(i) : C.surface, color: here ? "#fff" : C.inkMid, display: "grid", placeItems: "center", lineHeight: 1 }}>+</span>
+              {here && !mob && <span>new piece {i + 1} goes here</span>}
+              {!mob && <span style={{ flex: 1, height: here ? 2 : 1, background: here ? tone(i) : C.border }} />}
+            </button>}
+            <div onClick={() => { setNewAt(null); setSel(on ? null : i); }} role="button" aria-pressed={on}
               style={{ display: "flex", alignItems: "center", gap: 7, flex: "none", padding: "5px 6px", borderRadius: 9, cursor: "pointer", border: `2px solid ${on ? tone(i) : "transparent"}`, background: on ? C.card : "transparent" }}>
               <span style={{ width: 24, height: 24, borderRadius: 6, background: tone(i), color: "#fff", fontSize: 12.5, fontWeight: 800, display: "grid", placeItems: "center", flex: "none" }}>{i + 1}</span>
               {cover?.thumb && <img src={cover.thumb} alt="" style={{ width: 30, height: 30, borderRadius: 5, objectFit: "cover", flex: "none" }} />}
@@ -193,11 +206,12 @@ export function SortReview({ shoot, groups, sort }) {
                 <button onClick={() => drop(i)} title="Not a piece: take the number off its shots" style={ghost({ padding: "2px 6px" })}>×</button>
               </span>}
             </div>
+            </React.Fragment>
           );
         })}
-        <div onClick={() => setSel(isNew ? null : pieces.length)} role="button" aria-pressed={isNew}
-          style={{ display: "flex", alignItems: "center", gap: 7, flex: "none", padding: "5px 6px", borderRadius: 9, cursor: "pointer", border: `2px ${isNew ? "solid" : "dashed"} ${isNew ? tone(pieces.length) : C.border}`, fontSize: 12, fontWeight: 700, color: C.inkMid }}>
-          <span style={{ width: 24, height: 24, borderRadius: 6, background: C.card, display: "grid", placeItems: "center", flex: "none" }}>+</span>New piece
+        <div onClick={() => { const on = isNew && newAt == null; setNewAt(null); setSel(on ? null : pieces.length); }} role="button" aria-pressed={isNew && newAt == null}
+          style={{ display: "flex", alignItems: "center", gap: 7, flex: "none", padding: "5px 6px", borderRadius: 9, cursor: "pointer", border: `2px ${isNew && newAt == null ? "solid" : "dashed"} ${isNew && newAt == null ? tone(pieces.length) : C.border}`, fontSize: 12, fontWeight: 700, color: C.inkMid }}>
+          <span style={{ width: 24, height: 24, borderRadius: 6, background: C.card, display: "grid", placeItems: "center", flex: "none" }}>+</span>New piece at the end
         </div>
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
