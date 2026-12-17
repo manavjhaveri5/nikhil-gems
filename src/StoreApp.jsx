@@ -258,6 +258,13 @@ export async function markStoreSold(productId) {
   await q(supabase.from("store_products").update({ status: "sold", sold_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("id", productId));
   handleOf(productId).then(h => refreshSitePages(h)).catch(() => {});
 }
+/* A Sold put on by mistake, taken back: the piece returns to what it was (on
+   sale, or hidden). Only a piece that is Sold now is touched. */
+export async function unsellStoreProduct(productId, to = "hidden") {
+  if (!productId) throw new Error("Not on the store");
+  await q(supabase.from("store_products").update({ status: to === "active" ? "active" : "hidden", sold_at: null, updated_at: new Date().toISOString() }).eq("id", productId).eq("status", "sold"));
+  handleOf(productId).then(h => refreshSitePages(h)).catch(() => {});
+}
 /* "Bring to top of New": the store product takes the listing's refreshed_at
    without a full sync (only its source changes). */
 export async function markStoreRefreshed(productId, at) {

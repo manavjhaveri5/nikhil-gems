@@ -53,7 +53,7 @@ const isVideoUrl = u => typeof u === "string" && /\.(mp4|mov|avi|webm|mkv)(\?|$)
 /* ─── theme ──────────────────────────────────────────────────────────────── */
 import { C, mob, FI } from "./lmTheme.js";
 import { TradeProductsPanel, publishListingToTrade, hideTradeProduct, refreshTradePhotos, findTradeLinks, loadTradeFacts } from "./TradeSiteApp.jsx";
-import { StoreProductsPanel, publishListingToStore, hideStoreProduct, showStoreProduct, markStoreSold, markStoreRefreshed, loadStoreFacts, storeSettings, loadStoreProduct, storePriceFor, listStoreProducts, linkStoreProduct } from "./StoreApp.jsx";
+import { StoreProductsPanel, publishListingToStore, hideStoreProduct, showStoreProduct, markStoreSold, unsellStoreProduct, markStoreRefreshed, loadStoreFacts, storeSettings, loadStoreProduct, storePriceFor, listStoreProducts, linkStoreProduct } from "./StoreApp.jsx";
 import ListingGrid from "./ListingGrid.jsx";
 import ListSteps, { etsyNow } from "./ListSteps.jsx";
 import { AtyStockStep, linkOrderToCategory } from "./AtyStock.jsx";
@@ -10842,7 +10842,9 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
 
   useEffect(() => { setTab(startTab); }, [startTab]);
 
-  const showToast = (m, ms = 3500) => { setToast(m); setTimeout(() => setToast(""), ms); };
+  // One timer: a message that comes while another is up gets its own full time (the older message's timer used to clear it early).
+  const toastTimer = useRef(null);
+  const showToast = (m, ms = 3500) => { setToast(m); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(""), ms); };
 
   // Reconcile local Etsy badges with Etsy's live state. The ERP only flips a
   // listing to "active" when published through its own button; if a draft is
@@ -11278,13 +11280,15 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
      a one-off), and says which it fails. An ERP copy that still calls an
      expired Etsy listing "active" is put right first: the queue reads a fresh
      save on an "active" one as renewed. updated_at is left alone here. */
-  const publishFromQueue = async (row, pkey, { price = 0, etsyPrice = 0 } = {}) => {
+  const publishFromQueue = async (row, pkey, { price = 0, etsyPrice = 0, qty = 0 } = {}) => {
     const c = channel(pkey), base = await erpFromQueue(row);
     const stale = row.state === "expired" && base.platforms?.etsy?.status === "active";
     const setPrice = +price > 0 && !!c?.priceField && c.priceField !== "price_etsy" && String(base[c.priceField] ?? "") !== String(price);
     // A new Etsy price from the sheet is put on the listing first: the EE Etsy shop takes it, and a store price with none of its own is worked out from it.
     const setEtsy = +etsyPrice > 0 && String(base.price_etsy ?? "") !== String(etsyPrice);
-    const l = setPrice || setEtsy || stale ? await patchListingItem(base, cur => ({ ...cur, ...(setPrice ? { [c.priceField]: String(price) } : {}), ...(setEtsy ? { price_etsy: String(etsyPrice) } : {}),
+    // The count on the sheet is the count everywhere: it goes on the listing, so each place is given the same one.
+    const setQty = +qty > 0 && String(base.qty ?? "") !== String(qty);
+    const l = setPrice || setEtsy || setQty || stale ? await patchListingItem(base, cur => ({ ...cur, ...(setPrice ? { [c.priceField]: String(price) } : {}), ...(setEtsy ? { price_etsy: String(etsyPrice) } : {}), ...(setQty ? { qty: String(qty) } : {}),
       ...(stale ? { platforms: { ...(cur.platforms || {}), etsy: { ...(cur.platforms?.etsy || {}), status: "expired" } } } : {}) })) : await latestListing(base);
     const miss = readiness(l, pkey, l.tags || []).filter(x => !x.ok && x.blocking).map(x => x.text === "Price set" ? "it has no price there" : x.text.charAt(0).toLowerCase() + x.text.slice(1));
     if (needsLocation(l) && !locationOf(l, stock) && !l.stock_exception) miss.push("it has no shelf place (link its stock card first)");
@@ -11293,7 +11297,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     if (publishingNow.current.has(flight)) throw new Error("already publishing");
     publishingNow.current.add(flight);
     try {
-      const res = await handlePublish(ensureListingOrderId(l), pkey, { syncOnly: false, allowCreate: true, ...(pkey === "store" && setPrice ? { storeOverride: ["price"] } : {}) });
+      const res = await handlePublish(ensureListingOrderId(l), pkey, { syncOnly: false, allowCreate: true, ...(pkey === "store" && (setPrice || +qty > 0) ? { storeOverride: [setPrice && "price", +qty > 0 && "qty"].filter(Boolean) } : {}) });
       return { queued: !!res?.queued, warning: res?.variationsWarning || res?.fieldsWarning || res?.warning || "" };
     } finally { publishingNow.current.delete(flight); }
   };
@@ -11305,10 +11309,30 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
   const soldFromQueue = async row => {
     const base = await erpFromQueue(row);
     let { product_id: pid, url = "" } = base.platforms?.store || {};
-    if (!pid) ({ product_id: pid, url } = await publishListingToStore(base, { syncOnly: true }));
+    // What the site showed before, so bringing it back from Done can put it back: on sale, hidden, or not there at all.
+    let was = "new";
+    if (pid) was = (await loadStoreProduct(base.id).catch(() => null))?.status || base.platforms?.store?.status || "hidden";
+    else ({ product_id: pid, url } = await publishListingToStore(base, { syncOnly: true }));
     await markStoreSold(pid);
     await patchListingItem(base, cur => ({ ...cur, platforms: { ...(cur.platforms || {}), store: { ...(cur.platforms?.store || {}), product_id: pid, url: url || cur.platforms?.store?.url || "", status: "sold", sold_by: "Renew tab", sold_by_at: new Date().toISOString() } } }));
-    return { url };
+    return { url, was };
+  };
+  /* A Sold taken back from the Renew tab's Done list: the piece on the site
+     returns to what it was before (on sale; otherwise hidden, which is also
+     where a piece put there only to be shown as Sold goes). One that was
+     already Sold before the Renew tab touched it is left alone. */
+  const unsoldFromQueue = async (row, was = "") => {
+    const mine = l => String(l.platforms?.etsy?.listing_id || "") === String(row.id);
+    // The saved copy, when this screen's has no store product on it yet (it was put there a moment ago).
+    let base = listings.find(mine);
+    if (!base?.platforms?.store?.product_id) base = ((await loadKFresh(LIST_KEY).catch(() => null)) || []).find(mine) || base;
+    const pid = base?.platforms?.store?.product_id;
+    if (!pid) throw new Error("the ERP has no store product for it");
+    if (was === "sold") return "sold";
+    const to = was === "active" ? "active" : "hidden";
+    await unsellStoreProduct(pid, to);
+    await patchListingItem(base, cur => ({ ...cur, platforms: { ...(cur.platforms || {}), store: { ...(cur.platforms?.store || {}), status: to, sold_by: "", sold_by_at: "" } } }));
+    return to;
   };
   /* The stock card made or changed in the Renew tab's stock step. A new one
      takes what the team typed (stone, shape, how many, the box) and the
@@ -12549,7 +12573,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         {/* ══ ORDERS ══ */}
         {tab === "queue" && <EtsyQueuePanel listings={listings} onPublishNow={(l, pkey = "etsy") => handlePublish(l, pkey, { goLiveNow: true })} showToast={showToast} onCount={setQueueCount} />}
         {tab === "renew" && <RenewalQueue listings={listings} stock={stock} getToken={getEtsyToken} onRenew={renewFromQueue} showToast={showToast} who={who} onCount={setRenewCount}
-          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onSaveStock={saveStockFromQueue} onRenewed={renewedFromQueue} onSold={soldFromQueue} onPublish={publishFromQueue} salePct={saleNow ?? etsySalePct} storeFrom={storeFromEtsy} />}
+          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onSaveStock={saveStockFromQueue} onRenewed={renewedFromQueue} onSold={soldFromQueue} onUnsold={unsoldFromQueue} onPublish={publishFromQueue} salePct={saleNow ?? etsySalePct} storeFrom={storeFromEtsy} />}
         {tab === "orders" && <OrdersView hideMoney={currentUser?.role !== "admin" && Array.isArray(currentUser?.hide) && currentUser.hide.includes("orderMoney")} orders={orders} listings={listings} stock={stock} showToast={showToast} onOpenInvoice={onOpenInvoice} onViewInvoicePdf={onViewInvoicePdf} onDelist={delistFromPlatform} />}
 
         {/* ══ PLATFORM TABS ══ */}
