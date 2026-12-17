@@ -263,6 +263,8 @@ export function wantsSort(shoot) {
 // In words, for the review: what the sort went by.
 export function howSaid(how) {
   if (!how) return "";
+  if (how.ai) return `AI numbered them from the thumbnails${how.blanks ? ` and left out ${how.blanks} blank frame${how.blanks === 1 ? "" : "s"}` : ""}: a first pass, so check it.`;
+  if (how.aiErr) return `The AI numbering didn't come through (${how.aiErr}), so this is only a rough guess. "Number again" tries it once more.`;
   if (how.rule) return `Split at the ${how.blanks} blank frames, which are left out.`;
   const by = [how.visual && "how different the shots look", how.video === "ends" && "the video that closes each piece", how.video === "starts" && "the video that opens each piece", how.timed && "the pauses between shots"].filter(Boolean);
   const lead = how.blanks ? "One blank frame was left out. " : "";

@@ -8,11 +8,13 @@
    are right the person approves, and only then do the piece cards (note,
    stock card, Approve → draft) appear.
 
-   The numbers the grid opens with are a first guess (src/shootSort.js: blank
-   frames split, then how the shots look). No AI (Sir, 17 Dec 2026). */
+   The numbers the grid opens with are AI's first pass over the thumbnails
+   (src/shootAi.js; Sir, 17 Dec 2026: numbering by hand is tedious). When it
+   can't answer, the rough guess in src/shootSort.js stands in. */
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { C } from "./ui.jsx";
 import { mob } from "./utils.js";
+import { aiNumber } from "./shootAi.js";
 import { signFiles, proposeSplits, wantsSort, howSaid, applyPieces, asUploaded, byName } from "./shootSort.js";
 
 const shown = s => { const out = new Set([...(s?.seps || []), ...(s?.unused || [])]); return (s?.files || []).filter(f => f.kind !== "live" && !out.has(f.id)); };
@@ -34,12 +36,22 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
       const todo = (shootRef.current.files || []).filter(f => f.kind !== "live" && unread(f) && !tried.current.has(f.id));
       const sigs = todo.length ? await signFiles(todo, (done, total) => setProgress({ done, total })) : {};
       todo.forEach(f => tried.current.add(f.id));
+      // The first numbering, by AI; the rough guess below is what's used if it can't answer.
+      let ai = null, aiErr = "";
+      setProgress(null); setPhase("ai");
+      try { ai = await aiNumber(byName((shootRef.current.files || []).filter(f => f.kind !== "live"))); } catch (e) { aiErr = String(e?.message || e).slice(0, 140); }
       mutate(s => {
         const read = { ...s, files: (s.files || []).map(f => sigs[f.id] ? { ...f, ...sigs[f.id] } : f) };
         // Someone approved a piece while the shots were being read: its files stay where they are.
         if (Object.values(s.groupStatus || {}).some(v => v && v !== "suggested")) return read;
         const next = asUploaded(read);
+        if (ai) {
+          const have = new Set(next.files.map(f => f.id));
+          const laid = applyPieces({ ...next, seps: ai.blank.filter(id => have.has(id)) }, ai.pieces.map(p => p.filter(id => have.has(id))));
+          return { ...laid, sort_ok: false, sorted: { at: new Date().toISOString(), how: { ai: true, blanks: laid.seps.length, model: ai.model }, n: ai.pieces.length } };
+        }
         const p = proposeSplits(next);
+        p.how.aiErr = aiErr;
         return { ...next, seps: p.seps, breaks: p.breaks, sort_ok: false, sorted: { at: new Date().toISOString(), how: p.how, n: p.pieces } };
       }, { now: true });
     } finally { running.current = false; setPhase(""); setProgress(null); }
@@ -54,7 +66,7 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
 
   const reviewing = !!shoot?.sorted?.at && wantsSort(shoot);
   return {
-    active: !busy && (phase === "sorting" || reviewing), phase, progress,
+    active: !busy && (!!phase || reviewing), phase, progress,
     again: () => run({ again: true }),
     setPieces: pieces => mutate(s => applyPieces(s, pieces)),
     approve: () => mutate(s => ({ ...s, sort_ok: true }), { now: true }),
@@ -120,13 +132,13 @@ export function SortReview({ shoot, groups, sort }) {
   const close = useCallback(() => setView(null), []);
   const card = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: mob ? 12 : 16, marginBottom: 12 };
 
-  if (sort.phase === "sorting") {
+  if (sort.phase) {
     const p = sort.progress;
     return (
       <div style={card}>
         <Steps />
         <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>Numbering the pieces…</div>
-        <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 4 }}>{p ? `Looking at shot ${Math.min(p.done + 1, p.total)} of ${p.total}` : "Working out where each piece ends"}. Nothing to do yet.</div>
+        <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 4 }}>{sort.phase === "ai" ? "AI is looking at the thumbnails and grouping the shots by piece. About a minute" : p ? `Looking at shot ${Math.min(p.done + 1, p.total)} of ${p.total}` : "Working out where each piece ends"}. Nothing to do yet.</div>
         {p && <div style={{ height: 6, background: C.card, borderRadius: 3, marginTop: 10, overflow: "hidden" }}><div style={{ width: `${Math.round(p.done / p.total * 100)}%`, height: "100%", background: C.green, transition: "width .2s" }} /></div>}
       </div>
     );
