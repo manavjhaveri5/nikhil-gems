@@ -47,11 +47,11 @@ function companyKeys(co) {
     accounts:     `${co}-fin-accounts-v1`,
     transactions: `${co}-fin-txns-v1`,
     rates:        "ng-fin-rates-v1",
-    invoices:     co === "ng" ? "ng-invoices-v2"  : "at-invoices-v1",
-    buyers:       co === "ng" ? "ng-buyers-v2"    : "at-buyers-v1",
-    purchases:    co === "ng" ? "ng-purch-v5"     : "at-purch-v1",
-    vendors:      co === "ng" ? "ng-vendors-v5"   : "at-vendors-v1",
-    expenses:     co === "ng" ? "ng-expenses-v1"  : "at-expenses-v1",
+    invoices:     co === "ng" ? "ng-invoices-v2"  : `${co}-invoices-v1`,
+    buyers:       co === "ng" ? "ng-buyers-v2"    : `${co}-buyers-v1`,
+    purchases:    co === "ng" ? "ng-purch-v5"     : `${co}-purch-v1`,
+    vendors:      co === "ng" ? "ng-vendors-v5"   : `${co}-vendors-v1`,
+    expenses:     co === "ng" ? "ng-expenses-v1"  : `${co}-expenses-v1`,
   };
 }
 
@@ -83,6 +83,13 @@ const DEFAULT_ACCOUNTS_AT = [
   { id: "at-induslnd",  name: "IndusInd Bank", type: "bank", currency: "INR", openingBal: 0, active: true },
   { id: "at-boi",       name: "Bank of India", type: "bank", currency: "INR", openingBal: 0, active: true },
 ];
+
+// Earth Editions LLC (US): books in USD, from the Chase business account.
+const DEFAULT_ACCOUNTS_EE = [
+  { id: "ee-chase-3906", name: "Chase 3906", type: "bank", currency: "USD", openingBal: 0, active: true },
+  { id: "ee-paypal",     name: "PayPal",     type: "bank", currency: "USD", openingBal: 0, active: true },
+];
+const COMPANY_NAMES = { ng: "Nikhil Gems", at: "Atyahara", ee: "Earth Editions" };
 
 const DEFAULT_RATES = { USD: 85, EUR: 92, JPY: 0.57, GBP: 107, AUD: 55 };
 const CUR_SYM = { INR: "₹", USD: "$", EUR: "€", JPY: "¥", GBP: "£", AUD: "A$" };
@@ -388,7 +395,7 @@ function FShell({ title, view, setView, onHome, masked, toggleMask, company, set
           {!mob && <div>
             <div style={{ fontFamily: "'Cormorant Garamond',Georgia,serif", fontSize: 15, fontWeight: 600, color: C.ink, lineHeight: 1.1 }}>Finance</div>
             <div style={{ fontSize: 8, color: C.inkFaint, letterSpacing: 1.2, fontWeight: 500 }}>
-              {company === "at" ? "ATYAHARA" : "NIKHIL GEMS"}
+              {(COMPANY_NAMES[company] || "Nikhil Gems").toUpperCase()}
             </div>
           </div>}
         </button>
@@ -398,6 +405,7 @@ function FShell({ title, view, setView, onHome, masked, toggleMask, company, set
           {[
             { id: "ng", label: mob ? "NG" : "Nikhil Gems" },
             { id: "at", label: mob ? "AT" : "Atyahara" },
+            { id: "ee", label: mob ? "EE" : "Earth Editions" },
           ].map(co => (
             <button key={co.id} onClick={() => setCompany(co.id)}
               style={{
@@ -3386,7 +3394,7 @@ export function ReconcileView({ accounts, transactions, onAddTxns, onApplyTxns, 
         `${t.date} | ${t.type==="credit"?"CR":"DR"} | ${t.amount} ${t.currency || acc.currency} | ${t.payee || t.category || ""}`
       ).join("\n");
 
-      const prompt = `You are a financial reconciliation assistant for ${company === "at" ? "Atyahara" : "Nikhil Gems, a gem export business in India"}.
+      const prompt = `You are a financial reconciliation assistant for ${company === "at" ? "Atyahara" : company === "ee" ? "Earth Editions LLC, a US mineral business banking with Chase in USD" : "Nikhil Gems, a gem export business in India"}.
 
 Account: ${acc.name} (${acc.currency})
 
@@ -4787,7 +4795,7 @@ export default function FinanceApp({ onHome }) {
       const needsOd = company === "ng" && accs?.length && !accs.some(a => a.type === "od");
       const seeded = accs?.length
         ? (needsOd ? [...accs, OD_BOI] : accs)
-        : (company === "ng" ? DEFAULT_ACCOUNTS : DEFAULT_ACCOUNTS_AT);
+        : (company === "ng" ? DEFAULT_ACCOUNTS : company === "ee" ? DEFAULT_ACCOUNTS_EE : DEFAULT_ACCOUNTS_AT);
       setAccounts(seeded);
       // Persist the seed — the Telegram bot resolves accounts from the database,
       // so an OD that only ever exists in this component's state would leave it

@@ -3592,13 +3592,18 @@ const accountingFinanceKeys=co=>({
 const accountingCompanyKeys=co=>({
   accounts:`${co}-fin-accounts-v1`,
   transactions:`${co}-fin-txns-v1`,
-  invoices:co==="ng"?"ng-invoices-v2":"at-invoices-v1",
-  buyers:co==="ng"?"ng-buyers-v2":"at-buyers-v1",
-  purchases:co==="ng"?"ng-purch-v5":"at-purch-v1",
-  vendors:co==="ng"?"ng-vendors-v5":"at-vendors-v1",
-  expenses:co==="ng"?"ng-expenses-v1":"at-expenses-v1",
-  accStock:co==="ng"?"ng-acc-stock-v1":"at-acc-stock-v1",
+  invoices:co==="ng"?"ng-invoices-v2":`${co}-invoices-v1`,
+  buyers:co==="ng"?"ng-buyers-v2":`${co}-buyers-v1`,
+  purchases:co==="ng"?"ng-purch-v5":`${co}-purch-v1`,
+  vendors:co==="ng"?"ng-vendors-v5":`${co}-vendors-v1`,
+  expenses:co==="ng"?"ng-expenses-v1":`${co}-expenses-v1`,
+  accStock:co==="ng"?"ng-acc-stock-v1":`${co}-acc-stock-v1`,
 });
+// Earth Editions LLC (US) keeps its books in USD from the Chase business account.
+// Its supplier on the other side of inter-company entries is Nikhil Gems.
+const ACCOUNTING_COMPANY_NAMES={ng:"Nikhil Gems",at:"Atyahara",ee:"Earth Editions"};
+const ACCOUNTING_OTHER_COMPANY={ng:"at",at:"ng",ee:"ng"};
+const ACCOUNTING_COMPANY_TOKS={ng:["nikhil"],at:["atyahara"],ee:["earth editions"]};
 const ACCOUNTING_CUSTOM_CATS_KEY="ng-accounting-ledger-custom-cats-v1";
 const ACCOUNTING_ATTACH_REQ_KEY="ng-accounting-attach-req-cats-v1";
 const ACCOUNTING_ATTACH_REQ_DEFAULT=["Hotels","Train / Flight"];
@@ -3659,6 +3664,10 @@ const ACCOUNTING_DEFAULT_ACCOUNTS_NG=[
   {id:"fa-eefc",name:"EEFC",type:"bank",currency:"USD",openingBal:0,active:true},
   {id:"fa-vantage",name:"Vantage West",type:"bank",currency:"USD",openingBal:0,active:true},
   {id:"fa-chase",name:"Chase Earth Editions",type:"bank",currency:"USD",openingBal:0,active:true},
+];
+const ACCOUNTING_DEFAULT_ACCOUNTS_EE=[
+  {id:"ee-chase-3906",name:"Chase 3906",type:"bank",currency:"USD",openingBal:0,active:true},
+  {id:"ee-paypal",name:"PayPal",type:"bank",currency:"USD",openingBal:0,active:true},
 ];
 const ACCOUNTING_DEFAULT_ACCOUNTS_AT=[
   {id:"at-induslnd",name:"IndusInd Bank",type:"bank",currency:"INR",openingBal:0,active:true},
@@ -4256,9 +4265,9 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
     localStorage.setItem("ng-accounting-ledger-company",company);
     setLoaded(false);setSelectedId("");
     Promise.all([loadK(keys.accounts),loadK(keys.transactions)]).then(([a,t])=>{
-      const acc=Array.isArray(a)&&a.length?a:(company==="ng"?ACCOUNTING_DEFAULT_ACCOUNTS_NG:ACCOUNTING_DEFAULT_ACCOUNTS_AT);
+      const acc=Array.isArray(a)&&a.length?a:(company==="ng"?ACCOUNTING_DEFAULT_ACCOUNTS_NG:company==="ee"?ACCOUNTING_DEFAULT_ACCOUNTS_EE:ACCOUNTING_DEFAULT_ACCOUNTS_AT);
       const arr=Array.isArray(t)?t:[];
-      const defName=company==="ng"?"bank of india 0451":"indusind bank";
+      const defName=company==="ng"?"bank of india 0451":company==="ee"?"chase 3906":"indusind bank";
       const defaultAccount=acc.find(x=>String(x.name||"").trim().toLowerCase()===defName)||null;
       setAccountFilter(defaultAccount?.id?[defaultAccount.id]:[]);
       setAccounts(acc);
@@ -4286,7 +4295,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
     });
     // Inter-company: load the OTHER company's invoices + buyers, so a payment to that
     // company can be settled against the invoice it issued to us.
-    const otherKeys=accountingCompanyKeys(company==="ng"?"at":"ng");
+    const otherKeys=accountingCompanyKeys(ACCOUNTING_OTHER_COMPANY[company]||"ng");
     Promise.allSettled([loadK(otherKeys.invoices),loadK(otherKeys.buyers)]).then(([i,b])=>{
       setOtherInvoices(Array.isArray(i.value)?i.value:[]);
       setOtherBuyers(Array.isArray(b.value)?b.value:[]);
@@ -4848,11 +4857,11 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
   const otherBuyerNameOf=inv=>inv.buyerName||inv.buyer||(otherBuyers||[]).find(b=>b.id===inv.buyerId)?.name||"";
   const buildInterCo=txn=>{
     if(!txn)return null;
-    const otherKey=company==="ng"?"at":"ng";
-    const otherName=company==="ng"?"Atyahara":"Nikhil Gems";
-    const selfName=company==="ng"?"Nikhil Gems":"Atyahara";
-    const otherToks=company==="ng"?["atyahara"]:["nikhil"];
-    const selfToks=company==="ng"?["nikhil"]:["atyahara"];
+    const otherKey=ACCOUNTING_OTHER_COMPANY[company]||"ng";
+    const otherName=ACCOUNTING_COMPANY_NAMES[otherKey];
+    const selfName=ACCOUNTING_COMPANY_NAMES[company]||"Nikhil Gems";
+    const otherToks=ACCOUNTING_COMPANY_TOKS[otherKey];
+    const selfToks=ACCOUNTING_COMPANY_TOKS[company]||["nikhil"];
     const payeeL=`${txn.payee||""} ${txn.notes||""}`.toLowerCase();
     const active=txn.type!=="credit"&&otherToks.some(t=>payeeL.includes(t));
     const matchedInvoices=(otherInvoices||[]).filter(inv=>{
@@ -4897,7 +4906,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
             <div style={{fontSize:16,fontWeight:900,color:C.ink,marginTop:2}}>{monthLabel}</div>
           </div>
           <div style={{display:"flex",gap:3,background:C.card,border:`1px solid ${C.border}`,borderRadius:8,padding:3}}>
-            {[["ng","Nikhil Gems"],["at","Atyahara"]].map(([id,label])=>(
+            {[["ng","Nikhil Gems"],["at","Atyahara"],["ee","Earth Editions"]].map(([id,label])=>(
               <button key={id} onClick={()=>setCompany(id)} style={{border:"none",borderRadius:6,padding:"5px 11px",cursor:"pointer",fontSize:11,fontWeight:company===id?850:700,background:company===id?(id==="at"?C.purple:C.ink):"transparent",color:company===id?"#fff":C.inkMid}}>{label}</button>
             ))}
           </div>
@@ -4950,7 +4959,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
             <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"start",marginBottom:18}}>
               <div>
                 <div style={{fontSize:20,fontWeight:900,color:C.ink,lineHeight:1.15}}>New Transaction</div>
-                <div style={{fontSize:12,color:C.inkFaint,marginTop:4}}>{company==="at"?"Atyahara":"Nikhil Gems"} finance ledger</div>
+                <div style={{fontSize:12,color:C.inkFaint,marginTop:4}}>{ACCOUNTING_COMPANY_NAMES[company]||"Nikhil Gems"} finance ledger</div>
               </div>
               <button onClick={()=>setManualOpen(false)} style={{width:32,height:32,border:`1px solid ${C.border}`,borderRadius:8,background:C.card,cursor:"pointer",fontSize:18,lineHeight:1,color:C.inkMid}}>x</button>
             </div>
@@ -5119,7 +5128,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
                   <div style={{minWidth:0}}>
                     <div style={{fontSize:10,fontWeight:900,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.65}}>Selected payment</div>
                     <div style={{fontSize:18,fontWeight:900,color:C.ink,marginTop:4,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{selected.payee||"Payment"}</div>
-                    <div style={{fontSize:12,color:C.inkFaint,marginTop:3}}>{fmtDate(selected.date)} · {accountName(selected)} · {company==="at"?"Atyahara":"Nikhil Gems"}</div>
+                    <div style={{fontSize:12,color:C.inkFaint,marginTop:3}}>{fmtDate(selected.date)} · {accountName(selected)} · {ACCOUNTING_COMPANY_NAMES[company]||"Nikhil Gems"}</div>
                   </div>
                   <div style={{fontSize:18,fontWeight:900,color:selected.type==="credit"?C.green:C.red,whiteSpace:"nowrap"}}>{money(selected)}</div>
                 </div>
