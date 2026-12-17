@@ -10825,6 +10825,25 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
       setEditing(l); setFormSteps(embed.merge ? "photos" : "where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
     })();
   }, [loaded, embed?.n, embed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  /* Photos put a piece onto a listing we already had, and the listing made
+     for that piece alone is now a second copy (embed.removeDup = { id }): it
+     is taken off every place it is on and deleted, so there aren't two. */
+  const dupDone = useRef("");
+  useEffect(() => {
+    const id = embed?.removeDup?.id;
+    if (!id || !loaded || dupDone.current === id) return;
+    dupDone.current = id;
+    (async () => {
+      const all = await loadKFresh(LIST_KEY).catch(() => null);
+      const dup = (Array.isArray(all) ? all : listings).find(x => x.id === id);
+      if (!dup) { embed.onDupRemoved?.(id, { ok: true, failed: [] }); return; }
+      const where = liveTargets(dup).map(p => p.label);
+      if (where.length) showToast(`Taking the second copy down from ${where.join(", ")}…`);
+      const r = await removeEverywhere(dup).catch(e => ({ ok: false, failed: [e.message || "it didn't come down"] }));
+      showToast(r.ok ? `✓ The second copy is gone${where.length ? ` from ${where.join(", ")}` : ""}` : `⚠ The second copy is still listed — ${r.failed.join("; ")}`, r.ok ? 5000 : 12000);
+      embed.onDupRemoved?.(id, r);
+    })();
+  }, [loaded, embed?.removeDup?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!embed || !embedOpen.current || showForm) return;
     embedOpen.current = false;

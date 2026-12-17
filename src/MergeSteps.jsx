@@ -186,7 +186,7 @@ export function MergeConfirm({ form, merge, mg, setMg, places = [] }) {
     </div>
     <div style={{ fontSize: 12.5, color: C.inkMid, lineHeight: 1.5 }}>
       {places.length ? <>It is updated where it already is: <b style={{ color: C.ink }}>{places.join(", ")}</b>. Nothing is listed anew and nothing is renewed.</> : "It is an ERP draft, so only the draft changes."}
-      {" "}Piece {merge.n} is then set aside as part of this listing{merge.draft ? ", and the separate draft made for it is taken away" : ""}.
+      {" "}Piece {merge.n} is then set aside as part of this listing{merge.dupOn?.length ? <>, and <b style={{ color: C.red }}>the separate listing made for it is taken down from {merge.dupOn.join(", ")} and deleted</b></> : merge.draft ? ", and the separate draft made for it is taken away" : ""}.
     </div>
   </>;
 }

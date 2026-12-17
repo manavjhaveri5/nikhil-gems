@@ -421,6 +421,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     if (d.listing_id && d.listing_id !== r.target.listing?.id) {
       const own = await getListingRow(d.listing_id).catch(() => null);
       if (own && !isPublished(own)) { await deleteItemK(LISTINGS_KEY, d.listing_id).catch(() => {}); dropped = true; }
+      else if (own) takeDown(d.listing_id);
     }
     reshot(g, r);
     setDetail(g, { merged: true, ...(dropped ? { listing_id: "", written_at: "" } : {}) });
@@ -448,6 +449,16 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      price and words are kept, and what it lacks (size, weight, stock card,
      place) comes from the piece. New photos take that listing's own line
      ("EXACT…" or "SIMILAR PIECE SHOWN"). */
+  /* The listing made for a piece alone, once the piece has gone onto another
+     listing, is a second copy: Listing Manager (mounted here as the popup)
+     takes it off every place it is on and deletes it. */
+  const takeDown = id => setListingFor(x => ({ ...(x || { id: "", gid: "", n: 0, pick: null }), removeDup: { id } }));
+  const dupRemoved = (id, r) => {
+    const g = groups.find(x => detailsRef.current[x.id]?.listing_id === id);
+    if (!g) return;
+    if (r.ok) { setDetail(g, { listing_id: "", listed: [], written_at: "" }); setAllListings(a => Array.isArray(a) ? a.filter(x => x.id !== id) : a); flash(`Piece ${g.n}: its second listing is taken down. Only the one it was merged into remains.`); }
+    else flash(`Piece ${g.n}: its second listing is still up (${r.failed.join("; ")}). Take it down in Listing Manager.`);
+  };
   const mergeInto = async (g, l) => {
     let d = detailsRef.current[g.id] || details[g.id] || {};
     const type = l.type === "repeatable" ? "repeatable" : "unique";
@@ -458,7 +469,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     const videos = [...new Set([d.video_url, ...g.files.filter(f => f.kind === "video").map(f => f.url)].filter(Boolean))];
     setListingFor(x => ({ id: l.id, gid: g.id, n: (x?.n || 0) + 1, pick: null,
       merge: { n: g.n, photos, videos, size: m.size || "", weight: m.weight || "", width: m.width || "", height: m.height || "", depth: m.depth || "", dim_unit: m.unit,
-        linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "", stock_label: d.stock_label || "", draft: !!d.listing_id && d.listing_id !== l.id && !(d.listed || []).length } }));
+        linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "", stock_label: d.stock_label || "", draft: !!d.listing_id && d.listing_id !== l.id && !(d.listed || []).length,
+        dupOn: d.listing_id && d.listing_id !== l.id ? (d.listed || []).map(x => x.label) : [] } }));
   };
   /* The listing took it. The piece is set aside the way a reshoot is, saying
      where it went, and the draft made for it alone (if it had been approved,
@@ -472,6 +484,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     if (d.listing_id && d.listing_id !== l.id) {
       const own = await getListingRow(d.listing_id).catch(() => null);
       if (own && !isPublished(own)) { await deleteItemK(LISTINGS_KEY, d.listing_id).catch(() => {}); dropped = true; }
+      else if (own) takeDown(d.listing_id);
     }
     setDetail(g, { status: "skipped", reshoot_of: etsyId || l.id, reshoot_listing_id: l.id, reshoot_title: l.title || "", reshoot_by: who, reshoot_at: new Date().toISOString(),
       merged: true, file_ids: g.files.map(f => f.id), ...(dropped ? { listing_id: "", written_at: "" } : {}) });
@@ -773,7 +786,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)}
+              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)}
               naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
@@ -841,7 +854,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
           <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div></div>}>
-          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed, onSaved: mergedInto }} />
+          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed, onSaved: mergedInto, onDupRemoved: dupRemoved }} />
         </React.Suspense>
       )}
       {preview && (
@@ -902,7 +915,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ onSame, onLinkLater, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ onSame, onLinkLater, onTakeDown, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -1077,7 +1090,8 @@ export function PieceCard({ onSame, onLinkLater, g, d, status, busy, stock, load
                 {d.reshoot_by ? ` · ${d.reshoot_by}` : ""}{d.reshoot_at ? ` · ${new Date(d.reshoot_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}
               </div>
               {d.merged && d.listing_id && Array.isArray(d.listed) && d.listed.length
-                ? <div style={{ color: C.red, fontWeight: 700, marginTop: 3 }}>⚠ The listing made for this piece alone is still on {d.listed.map(x => x.label).join(", ")}. Take it down in Listing Manager so there aren't two.</div>
+                ? <div style={{ color: C.red, fontWeight: 700, marginTop: 3 }}>⚠ The listing made for this piece alone is still on {d.listed.map(x => x.label).join(", ")}. {onTakeDown ? <button onClick={() => { if (confirm(`Take the second listing down from ${d.listed.map(x => x.label).join(", ")} and delete it? On Etsy that is a real delete.`)) onTakeDown(); }}
+                    style={{ marginLeft: 6, padding: "4px 10px", borderRadius: 8, border: "none", background: C.red, color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Take it down now</button> : "Take it down in Listing Manager so there aren't two."}</div>
                 : <div style={{ color: C.inkFaint }}>No new listing was made from this piece.</div>}
             </div>
           )}
