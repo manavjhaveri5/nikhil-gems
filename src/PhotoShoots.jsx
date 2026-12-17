@@ -31,6 +31,7 @@ import {
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
+import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
 const BOARD_KEY = "ng-team-board-v1";
@@ -61,7 +62,7 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
   useEffect(() => { refresh(); }, [refresh]);
 
   const startNew = files => {
-    const list = [...(files || [])].filter(f => kindOf(f));
+    const list = [...(files || [])].filter(f => kindOf(f) || isZip(f));   // a zip is opened once the shoot is (src/zipFiles.js)
     if (!list.length) return;
     pendingFiles.current = list;
     setOpenId(`new-${uid()}`);
@@ -75,7 +76,7 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
   return (
     <div style={{ minHeight: "100vh", background: C.bg }}
       onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
-      onDrop={e => { e.preventDefault(); setDrag(false); startNew(e.dataTransfer.files); }}>
+      onDrop={e => { e.preventDefault(); setDrag(false); droppedFiles(e).then(startNew); }}>
       <Header onHome={onHome} title="Photos" sub="Shoot → pieces → listing drafts" />
       <div style={{ maxWidth: 1100, margin: "0 auto", padding: mob ? 12 : 24 }}>
         <div onClick={() => fileRef.current?.click()}
@@ -84,10 +85,10 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
           <div style={{ fontSize: 30 }}>📷</div>
           <div style={{ fontSize: 16, fontWeight: 800, color: C.ink, marginTop: 6 }}>New shoot</div>
           <div style={{ fontSize: 13, color: C.inkMid, marginTop: 6, lineHeight: 1.5 }}>
-            AirDrop the shoot to the Mac, then drop every file here, or click and press ⌘A in Downloads.<br />
+            AirDrop the shoot to the Mac, then drop every file here, or click and press ⌘A in Downloads. A zip or a whole folder works too.<br />
             HEIC, JPG and MOV are all fine. Between pieces, take one photo of nothing (a blank wall, or with the lens covered): the shoot then splits itself there.
           </div>
-          <input ref={fileRef} type="file" multiple accept="image/*,video/*,.heic,.heif,.mov" style={{ display: "none" }}
+          <input ref={fileRef} type="file" multiple accept="image/*,video/*,.heic,.heif,.mov,.zip,application/zip" style={{ display: "none" }}
             onChange={e => { startNew(e.target.files); e.target.value = ""; }} />
         </div>
 
@@ -192,7 +193,16 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
   }, [id, isNew, who]);
 
   /* ── Upload ── */
-  const upload = useCallback(async files => {
+  const upload = useCallback(async given => {
+    let files = given;
+    // A zip among them is opened here, in the browser; what is inside uploads like loose files.
+    if (files.some(isZip)) {
+      setJob({ total: 0, done: 0, failed: [], now: {}, note: "Opening the zip…" });
+      const opened = await expandZips(files, { wanted: kindOf, onStep: (name, n, of) => setJob(j => j && ({ ...j, note: `Opening ${name}: ${n} of ${of}` })) });
+      files = opened.files;
+      if (opened.problems.length) flash(opened.problems.slice(0, 2).join(" · "));
+      if (!files.some(f => kindOf(f))) { setJob(null); return; }
+    }
     const s0 = shootRef.current;
     const have = new Set((s0.files || []).map(f => `${f.name}|${f.size}`));
     const chosen = sortChosen(files.filter(f => kindOf(f)));
@@ -393,7 +403,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
 
   return (
     <div style={{ minHeight: "100vh", background: C.bg }}
-      onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!uploading) upload([...e.dataTransfer.files]); }}>
+      onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!uploading) droppedFiles(e).then(upload); }}>
       <Header onBack={async () => { await flushSave(); onBack(); }} title={shoot.title}
         sub={`${(shoot.files || []).length} files · ${groups.length} pieces · ${approvedN} approved${left ? ` · ${left} to approve` : ""}`}
         right={<div style={{ display: "flex", gap: 8 }}>
@@ -405,7 +415,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
             ? <button disabled={uploading} onClick={() => { if (left && !window.confirm(`${left} piece${left === 1 ? " is" : "s are"} not approved or skipped yet. Mark the shoot done anyway?`)) return; mutate(s => ({ ...s, status: "done" }), { now: true }); }}
                 style={btn(C.ink, "#fff", { opacity: uploading ? .5 : 1 })}>Done</button>
             : <button onClick={() => mutate(s => ({ ...s, status: "review" }), { now: true })} style={ghost()}>Reopen shoot</button>}
-          <input ref={addRef} type="file" multiple accept="image/*,video/*,.heic,.heif,.mov" style={{ display: "none" }}
+          <input ref={addRef} type="file" multiple accept="image/*,video/*,.heic,.heif,.mov,.zip,application/zip" style={{ display: "none" }}
             onChange={e => { const f = [...e.target.files]; e.target.value = ""; upload(f); }} />
         </div>} />
 
