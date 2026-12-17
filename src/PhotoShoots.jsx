@@ -409,6 +409,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     setPre({ gid: g.id, busy: false });
     return true;
   };
+  // Found out later that an approved or listed piece is one we list already: the same first step, by itself.
+  const linkLater = g => { loadStock(); loadListings(); setPre({ gid: g.id, busy: false, only: true }); };
   const startNew = async (g, patch) => {
     if (Object.keys(patch || {}).length) setDetail(g, patch);
     setPre(p => p && { ...p, busy: true });
@@ -757,7 +759,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)}
+              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)}
               naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
@@ -805,7 +807,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       {pre && (() => {
         const g = groups.find(x => x.id === pre.gid); if (!g) return null;
         const d = details[g.id] || {};
-        return <StartSteps key={g.id} n={g.n} d={d} busy={pre.busy} cover={orderedPhotos(g, d)[0]?.thumb || orderedPhotos(g, d)[0]?.url || ""}
+        return <StartSteps key={g.id} n={g.n} d={d} busy={pre.busy} only={!!pre.only} cover={orderedPhotos(g, d)[0]?.thumb || orderedPhotos(g, d)[0]?.url || ""}
           card={d.stock_id && stock ? stock.find(x => x.id === d.stock_id) || null : null} listings={allListings}
           onSame={l => { setPre(null); mergeInto(g, l); }} onNew={patch => startNew(g, patch)} onClose={() => setPre(null)} />;
       })()}
@@ -873,7 +875,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ onSame, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ onSame, onLinkLater, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -1036,6 +1038,8 @@ export function PieceCard({ onSame, g, d, status, busy, stock, loadStock, cards,
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
+          {status === "approved" && onLinkLater && <button onClick={onLinkLater} title="Found out this piece is one we list already? Put its photos on that listing instead"
+            style={{ background: "none", border: "none", padding: 0, fontSize: 12, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>Already listed elsewhere? Link it to that listing…</button>}
           {open && reshootOpen && <ReshootPanel g={g} d={d} who={who} photos={orderedPhotos(g, d)}
             onClose={() => setReshootOpen(false)} onDone={r => { setReshootOpen(false); onReshot?.(r); }} />}
           {reshot && (
@@ -1045,7 +1049,9 @@ export function PieceCard({ onSame, g, d, status, busy, stock, loadStock, cards,
                 {/^\d+$/.test(String(d.reshoot_of)) ? <a href={`https://www.etsy.com/listing/${d.reshoot_of}`} target="_blank" rel="noreferrer" style={{ color: C.blue }}>See it on Etsy</a> : "In Listing Manager"}
                 {d.reshoot_by ? ` · ${d.reshoot_by}` : ""}{d.reshoot_at ? ` · ${new Date(d.reshoot_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}
               </div>
-              <div style={{ color: C.inkFaint }}>No new listing was made from this piece.</div>
+              {d.merged && d.listing_id && Array.isArray(d.listed) && d.listed.length
+                ? <div style={{ color: C.red, fontWeight: 700, marginTop: 3 }}>⚠ The listing made for this piece alone is still on {d.listed.map(x => x.label).join(", ")}. Take it down in Listing Manager so there aren't two.</div>
+                : <div style={{ color: C.inkFaint }}>No new listing was made from this piece.</div>}
             </div>
           )}
           {listed.length > 0 && (

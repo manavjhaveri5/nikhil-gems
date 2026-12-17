@@ -15,7 +15,7 @@ import { AlreadyListed, ListingRow, listedOn } from "./PiecePanel.jsx";
 const serif = "'Cormorant Garamond',Georgia,serif";
 const sidesIn = d => [d.dim_l, d.dim_w, d.dim_h].every(v => +v > 0);
 
-export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onNew, onClose }) {
+export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onNew, onClose, only = false }) {
   const exact = (d.type || "unique") === "unique";
   const [step, setStep] = useState("exists");
   const [q, setQ] = useState("");
@@ -29,7 +29,7 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
     && (card && l.linked_stock_id === card.id || !!box && [l.officeLocation, l.boxNumber].some(v => String(v || "").trim().toLowerCase() === box))).length, [listings, card, box, d.listing_id]);
   // Nothing listed from its card or box: the question answers itself.
   const decided = useRef(false);
-  useEffect(() => { if (near === 0 && !decided.current) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (near === 0 && !decided.current && !only) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near]); // eslint-disable-line react-hooks/exhaustive-deps
   const found = useMemo(() => {
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!terms.length || !Array.isArray(listings)) return [];
@@ -47,7 +47,7 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
           {cover && <img src={cover} alt="" style={{ width: 34, height: 34, borderRadius: 7, objectFit: "cover" }} />}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", gap: 4 }}>{[0, 1, 2, 3].map(i => <div key={i} style={{ flex: 1, height: 3, borderRadius: 2, margin: "5px 0", background: i <= at ? C.ink : C.border }} />)}</div>
-            <div style={{ fontSize: 12, color: C.inkMid, marginTop: 2 }}><b style={{ color: C.ink }}>{STEPS[at][1]}</b> · piece {n} · then price and publish</div>
+            <div style={{ fontSize: 12, color: C.inkMid, marginTop: 2 }}><b style={{ color: C.ink }}>{STEPS[at][1]}</b> · piece {n}{only ? "" : " · then price and publish"}</div>
           </div>
           <button type="button" onClick={() => !busy && onClose()} style={{ border: "none", background: "none", fontSize: 24, color: C.inkMid, cursor: "pointer" }}>×</button>
         </div>
@@ -88,7 +88,9 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
         <div style={{ display: "flex", gap: 10, padding: "12px 18px calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, position: "sticky", bottom: 0 }}>
           {step === "size" && near > 0 && <button type="button" disabled={busy} onClick={() => setStep("exists")} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
           <div style={{ flex: 1 }} />
-          {step === "exists"
+          {only
+            ? <button type="button" onClick={onClose} style={{ padding: "13px 22px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>It isn't listed elsewhere</button>
+            : step === "exists"
             ? <button type="button" disabled={busy || near === null} onClick={goNew} style={{ padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer", opacity: busy || near === null ? .5 : 1 }}>{busy ? "Writing…" : "No, it's new →"}</button>
             : <button type="button" disabled={busy || (exact && !sized)} onClick={next} style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy ? "wait" : "pointer", opacity: busy || (exact && !sized) ? .4 : 1 }}>{busy ? "Writing…" : "Next"}</button>}
         </div>
