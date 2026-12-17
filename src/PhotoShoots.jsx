@@ -10,6 +10,11 @@
    and the hand never reaches a listing. A gap can be split, and a break joined,
    with a click too. No AI, so nothing to pay for and nothing to second-guess.
 
+   A shoot with no hand shots used to stay one piece. So once the upload is
+   done the strip is sorted into pieces by itself (by how the shots look, in
+   the browser; still no AI), the sort is shown, and it is approved or changed
+   before the piece cards appear: src/ShootSort.jsx, src/shootSort.js.
+
    Each piece gets a note (what used to go in the folder name; it can be the
    Telegram line, "Amethyst sphere 60mm $45 box A12", for step 2 to read),
    exact or repeatable, and optionally its stock card and Team Board card.
@@ -25,6 +30,7 @@ import {
   findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
+import { useShootSort, SortReview } from "./ShootSort.jsx";
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
 const BOARD_KEY = "ng-team-board-v1";
@@ -271,6 +277,9 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
     });
   };
 
+  // Upload → the shoot sorts itself into pieces → the sort is shown → approved or changed (src/ShootSort.jsx).
+  const sort = useShootSort({ shoot, shootRef, mutate, busy: !!job && !job.finished });
+
   const setDetail = (g, patch, { debounce = false } = {}) => {
     const cur = details[g.id] || { id: g.id, shoot_id: shoot.id, first: g.first, status: "suggested", type: "unique", qty: 1, note: "" };
     const next = { ...cur, ...patch };
@@ -404,15 +413,19 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
         {err && <div style={{ background: C.redBg, color: C.red, borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 12 }}>{err}</div>}
         {job && <UploadBar job={job} onClose={() => setJob(null)} />}
 
-        <div style={{ fontSize: 12.5, color: C.inkMid, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: "9px 12px", marginBottom: 14, lineHeight: 1.5 }}>
+        {sort.active && <SortReview shoot={shoot} groups={groups} sort={sort} onToggle={toggleBreak} onJoin={joinNext} onPreview={setPreview} />}
+
+        {!sort.active && <div style={{ fontSize: 12.5, color: C.inkMid, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, padding: "9px 12px", marginBottom: 14, lineHeight: 1.5 }}>
           <b>✋</b> on a photo marks the hand (or empty) shot: the strip splits there and it stays out of the listing.
           Click the <b>gap</b> between two photos to split a piece; <b>Join</b> puts two back together.
           <b> ★</b> sets the cover, <b>×</b> leaves a shot out.
-        </div>
+          {left === groups.length && groups.length > 0 && shoot.status !== "done" && <> <button onClick={() => { if (window.confirm("Sort the whole shoot into pieces again? The splits made by hand so far are replaced, and you check the new sort before anything else.")) { mutate(s => ({ ...s, sort_ok: false, sorted: { again: true }, breaks: [] })); } }}
+            style={{ background: "none", border: "none", padding: 0, color: C.blue, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Sort the shoot again</button></>}
+        </div>}
 
         {!groups.length && !uploading && <div style={{ color: C.inkFaint, fontSize: 13, padding: 20, textAlign: "center" }}>No files in this shoot yet. Drop them here or use + Add files.</div>}
 
-        {groups.map((g, i) => (
+        {!sort.active && groups.map((g, i) => (
           <React.Fragment key={g.id}>
             <PieceCard g={g} d={details[g.id] || {}} status={statusOf(g)} busy={busyGroup === g.id}
               shoot={shoot} stock={stock} loadStock={loadStock} cards={cards}
