@@ -187,7 +187,7 @@ function PriceByWeight({ form, weightKg: givenKg, onWeight, costPerKg, costPerPi
   );
 }
 
-export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false }) {
+export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", pickFirst = null, renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false }) {
   const [removing, setRemoving] = useState("");
   const [linking, setLinking] = useState("");
   const [step, setStep] = useState(start);
@@ -199,7 +199,8 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   const [noStock, setNoStock] = useState(() => !!form.stock_exception);
   const [noStockWhy, setNoStockWhy] = useState(() => form.stock_exception?.reason || "");
   const stockException = () => (noStock && !form.linked_stock_id ? { reason: noStockWhy.trim(), at: new Date().toISOString() } : null);
-  const [pick, setPick] = useState(() => Object.fromEntries(CHANNELS.map(c => [c.key, linkOf(form, c.key).linked])));
+  // Already there, or asked for from the Renew tab (pickFirst): those start ticked.
+  const [pick, setPick] = useState(() => Object.fromEntries(CHANNELS.map(c => [c.key, linkOf(form, c.key).linked || !!pickFirst?.includes(c.key)])));
   // Both Etsy shops list at the same price_etsy, so either one asks for it.
   const pickEtsy = !!(pick.etsy || pick.etsy_ee);
   const [p, setP] = useState(() => ({

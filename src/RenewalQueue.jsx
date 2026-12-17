@@ -1,12 +1,14 @@
 /* Etsy listings that have come off the shop, and the ones about to: one at a
    time, with what each has done — how long it's been up, what it has sold
    over its life and lately, how many people favourited it — and a suggestion,
-   so renewing is a decision rather than a reflex. Two jobs, two screens:
-   Manav decides (renew it as it is in one press, give it to the team with
-   what to fix first, or don't renew), and the team works down what he gave
-   them as numbered steps (pick its stock card, type its size, add photos),
-   ending in one Renew press. Neither opens the listing form. Skip is
-   remembered, so a piece passed over once doesn't keep coming back.
+   so renewing is a decision rather than a reflex. Three stages:
+   1. Manav decides (renew it as it is in one press, give it to the team with
+      what to fix first and where it should sell, or don't renew);
+   2. the team works down what he gave them as numbered steps (check or make
+      its stock card, type its size, add photos) and sends each card back;
+   3. Manav checks what they did and makes it live himself.
+   The team never renews. Skip is remembered, so a piece passed over once
+   doesn't keep coming back.
    What each listing cost comes from Etsy's payment ledger: its listing and
    renewal fees, the fees on its sales, what the sales came to, and so what
    each four months on the shop has been worth. Pieces like it that sold —
@@ -16,6 +18,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { C, FI, mob } from "./lmTheme.js";
 import { loadK, loadKFresh, upsertItemK, deleteItemK } from "./utils.js";
 import { uploadToStorage } from "./storageUtils.js";
+import { CHANNELS } from "./listingChannels.js";
 
 export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title, note? }]
 /* Manav's plan for a piece, made in Review one by one: worth renewing or not, a
@@ -33,6 +36,29 @@ const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
 const remark = p => p?.verdict === "renew";
 // Off Manav's list for now: with the team, or put off. Anything else still needs his call.
 const waiting = p => remark(p) || resting(p);
+// The team has finished its part: back with Manav, to check and make live.
+const handedBack = p => remark(p) && !!p.ready;
+/* Has something for the team: a step to do, or a comment to act on. A plan
+   with none (only a new price, or more places to sell it) skips the team. */
+const teamWork = p => !!(p?.link || p?.dims || p?.reshoot || String(p?.note || "").trim());
+// Where Manav wants it on sale: Etsy alone unless he chose more.
+const channelsOf = p => Array.isArray(p?.channels) && p.channels.length ? p.channels : ["etsy"];
+const channelName = k => CHANNELS.find(c => c.key === k)?.label || k;
+// A stock card's count in pieces, whichever of its two measures holds it.
+const PCS = ["pcs", "pc", "piece", "pieces"];
+const cardPcs = c => !c ? 0 : PCS.includes(String(c.unit || "").toLowerCase()) ? +c.qty || 0 : PCS.includes(String(c.unit2 || "").toLowerCase()) ? +c.qty2 || 0 : 0;
+/* The team's steps on one plan, in order, and whether each is done. A stock
+   card that was already linked still has to be looked at: Manav ticked it. */
+const teamSteps = (plan, card) => {
+  const wantPhotos = !!plan.reshoot && plan.shootPhoto !== false, wantVideo = !!plan.reshoot && plan.shootVideo !== false;
+  return [
+    plan.link && { key: "link", title: card ? "Find the piece and check its stock card" : "Find the piece and pick its stock card", done: !!card && plan.stockOk === card.id,
+      said: card ? [card.sku || card.material, card.location && `📍 ${card.location}`, cardPcs(card) > 0 && `${cardPcs(card)} pcs`].filter(Boolean).join(" · ") : "" },
+    plan.dims && { key: "dims", title: "Measure it and type the size", done: !!plan.dimsSet, said: plan.dimsSet || "" },
+    plan.reshoot && { key: "shoot", title: `Take new ${shootWhat(plan)} in sunlight`, done: (!wantPhotos || plan.newPhotos > 0) && (!wantVideo || !!plan.newVideo),
+      said: [plan.newPhotos && `${plan.newPhotos} photo${plan.newPhotos > 1 ? "s" : ""}`, plan.newVideo && "video"].filter(Boolean).join(" + ") },
+  ].filter(Boolean);
+};
 /* The queue carries Etsy's small thumbnail; the review shows the photo at full
    quality, the file exactly as it was uploaded to Etsy. */
 const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_fullxfull.");
@@ -321,7 +347,7 @@ const TONE = {
   "":    { label: "…",     fg: "var(--c-inkFaint)", bg: "var(--c-card)" },
 };
 
-export default function RenewalQueue({ listings = [], stock = [], getToken, onRenew, showToast, who = "", onCount, admin = false, onLinkStock, onRenewed }) {
+export default function RenewalQueue({ listings = [], stock = [], getToken, onRenew, showToast, who = "", onCount, admin = false, onLinkStock, onSaveStock, onRenewed }) {
   const [ready, setReady] = useState(false);   // the caches are read back from IndexedDB
   const [queue, setQueue] = useState(null);     // { at, data }
   const [loading, setLoading] = useState(false);
@@ -333,9 +359,11 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const [ledgerErr, setLedgerErr] = useState("");
   const [usdRate, setUsdRate] = useState(0);
   const [decisions, setDecisions] = useState([]);
-  /* Two jobs, two screens. "decide" is Manav's: every listing, most worth doing
-     first, each with renew / give to the team / don't renew. "todo" is the
-     team's: only what he sent, as numbered steps. "done" is the record. */
+  /* Three stages, a screen each. "decide" is Manav's: every listing, most
+     worth doing first, each with renew / give to the team / don't renew.
+     "todo" is the team's: only what he sent, as numbered steps, ending in
+     "send to Manav". "check" is Manav's again: what the team finished, to
+     look over and make live. "done" is the record. */
   const [mode, setModeRaw] = useState(admin ? "decide" : "todo");
   // Once someone picks a screen, the default further down leaves it alone.
   const pickedMode = useRef(false);
@@ -345,6 +373,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const [sort, setSort] = useState("first");        // first | recent | best | price
   const [only, setOnly] = useState("all");          // decide: all | renew | maybe | skip
   const [renewing, setRenewing] = useState("");     // the listing a one-click renew is running on
+  const [job, setJob] = useState("all");            // todo: all | shoot | dims | link (cards still needing that step)
   const [shown, setShown] = useState(PAGE);
   const [q, setQ] = useState("");                   // search: title, SKU, stock card or listing id
   const [opening, setOpening] = useState("");
@@ -523,7 +552,10 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const savePlan = async (row, p) => {
     const item = { id: row.id, verdict: p.verdict, price: +p.price > 0 ? Math.round(+p.price) : 0, reprice: !!p.reprice || +p.price > 0,
       reshoot: !!p.reshoot, shootPhoto: !!p.reshoot && p.shootPhoto !== false, shootVideo: !!p.reshoot && p.shootVideo !== false, link: !!p.link, dims: !!p.dims, note: String(p.note || "").trim(), by: who, at: new Date().toISOString(), title: row.title,
+      ...(p.verdict === "renew" ? { channels: channelsOf(p) } : {}),
       ...(p.verdict === "later" ? { until: new Date(Date.now() + LATER_DAYS * 86400000).toISOString() } : {}) };
+    // Nothing in it for the team: straight to Manav's last step.
+    if (item.verdict === "renew" && !teamWork(item)) Object.assign(item, { ready: true, readyBy: who, readyAt: item.at });
     const was = plans;
     setPlans(list => [item, ...list.filter(x => String(x.id) !== String(row.id))]);
     try {
@@ -535,6 +567,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       showToast?.(`⚠ Couldn't save the plan: ${e.message}`);
       throw e;
     }
+    return item;
   };
   const unskip = async id => {
     const was = decisions;
@@ -580,7 +613,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
      three years at most. A finished window is kept for good; the current one,
      or one that failed, is read again after a while. */
   const work = useMemo(() => mode === "decide" ? lists[view] || []
-    : mode === "todo" ? [...lists.expired, ...lists.ending].filter(r => remark(planById.get(r.id))) : [], [mode, view, lists, planById]);
+    : mode === "todo" ? [...lists.expired, ...lists.ending].filter(r => remark(planById.get(r.id)) && !planById.get(r.id).ready)
+    : mode === "check" ? [...lists.expired, ...lists.ending].filter(r => handedBack(planById.get(r.id))) : [], [mode, view, lists, planById]);
   const nowS = Math.floor(nowMs / 1000), kNow = winOf(nowS), kFloor = kNow - MAX_WINDOWS + 1;
   const kMin = Math.max(kFloor, winOf(work.reduce((m, r) => Math.min(m, r.first || m), nowS)), 0);
   const winFresh = w => !!w && (w.error ? Date.now() - (w.at || 0) < 10 * 60000 : w.final || Date.now() - (w.at || 0) < 3600000);
@@ -638,14 +672,14 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   }), [work, stats, stock, listings, idx, coverFrom, soldYear, simReady, vocab, hist, odds, planById]); // eslint-disable-line react-hooks/exhaustive-deps
   const queueRows = useMemo(() => [...lists.expired, ...lists.ending], [lists]);
   /* Etsy's own count of expired listings, and where each one is here, so the
-     two add up: to decide, with the team, put off, not renewed, moved to the
+     two add up: to decide, with the team, back with Manav, put off, not renewed, moved to the
      other shop, renewed since the list was read, or expired too long ago to
      be read (four years; the server stops at 1,200 listings). */
   const tally = useMemo(() => {
-    const t = { decide: 0, team: 0, later: 0, skipped: 0, moved: 0, renewed: 0 };
+    const t = { decide: 0, team: 0, check: 0, later: 0, skipped: 0, moved: 0, renewed: 0 };
     for (const r of data?.expired || []) {
       const pl = planById.get(r.id), d = decided.get(r.id);
-      if (open(r)) t[remark(pl) ? "team" : resting(pl) ? "later" : "decide"]++;
+      if (open(r)) t[remark(pl) ? (pl.ready ? "check" : "team") : resting(pl) ? "later" : "decide"]++;
       else if (d?.decision === "skip") t.skipped++;
       else if (d?.decision === "renewed" || doneHere(r)) t.renewed++;
       else t.moved++;
@@ -654,7 +688,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     return { ...t, etsy, older: Math.max(0, etsy - (data?.expired || []).length) };
   }, [data, decided, planById, listings]); // eslint-disable-line react-hooks/exhaustive-deps
   const toDecide = queueRows.filter(r => !waiting(planById.get(r.id))).length;
-  const forTeam = queueRows.filter(r => remark(planById.get(r.id)));
+  const forTeam = queueRows.filter(r => remark(planById.get(r.id)) && !planById.get(r.id).ready);
+  const forCheck = queueRows.filter(r => handedBack(planById.get(r.id)));
   const stuck = forTeam.filter(r => planById.get(r.id)?.problem).length;
   /* An admin who isn't the one writing the remarks (they are all someone
      else's) opens on the team's list, as everyone else does. */
@@ -681,10 +716,15 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   // Every word must appear somewhere: title, Etsy id, SKU, stock card, ERP title.
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = (...v) => !terms.length || (h => terms.every(t => h.includes(t)))(v.filter(Boolean).join(" ").toLowerCase());
-  const visible = (mode === "todo" ? judged : undecided)
-    .filter(j => mode === "todo" || only === "all" || j.v === only)
+  const planned = mode === "todo" || mode === "check";   // the lists of plans, not of listings to decide
+  // Cards that still need one kind of work, so the photos (say) can be done in one go.
+  const needs = (j, k) => !!j.plan && teamSteps(j.plan, j.card).some(s => s.key === k && !s.done);
+  const jobCount = k => mode === "todo" ? judged.filter(j => needs(j, k)).length : 0;
+  const visible = (planned ? judged : undecided)
+    .filter(j => planned || only === "all" || j.v === only)
+    .filter(j => mode !== "todo" || job === "all" || needs(j, job))
     .filter(j => hits(unescape(j.row.title || ""), j.row.id, j.row.sku, j.card?.sku, j.card?.material, j.card?.location, j.erp?.title, j.erp?.material))
-    .sort(mode === "todo" ? byBox : sort === "first" ? doFirst
+    .sort(mode === "todo" ? byBox : mode === "check" ? (a, b) => String(a.plan?.readyAt || "").localeCompare(String(b.plan?.readyAt || "")) : sort === "first" ? doFirst
       : sort === "best" ? (a, b) => rank(b) - rank(a) || b.row.ends - a.row.ends
       : sort === "price" ? (a, b) => (+b.row.price || 0) - (+a.row.price || 0) || rank(b) - rank(a) || b.row.ends - a.row.ends
       : view === "ending" ? (a, b) => a.row.ends - b.row.ends : (a, b) => b.row.ends - a.row.ends);
@@ -775,16 +815,19 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   /* One click: the listing goes back on Etsy as it is. An expired one is
      renewed for four months ($0.20); one still on sale gets auto-renew, since
      Etsy can't renew early. A new price from the plan is set first. */
-  const renewNow = async j => {
+  const renewNow = async (j, opts = {}) => {
     const { row, plan } = j;
     if (renewing) return false;
     const price = plan?.verdict === "renew" && +plan.price > 0 && Math.round(+plan.price) !== Math.round(+row.price) ? Math.round(+plan.price) : 0;
+    // How many to sell, when Manav set a number other than Etsy's. Options hold a count each, so those stay as they are.
+    const want = Math.round(+opts.qty || 0);
+    const qty = want > 0 && want !== Math.round(+row.qty || 0) && !row.variations ? want : 0;
     // A listing with options has a price for each: one figure would flatten them, so that one takes the full steps.
     if (price && row.variations) { setReview(null); renew(j); return false; }
     const expired = row.state === "expired";
     setRenewing(row.id);
     try {
-      if (price) await etsyPost(`/api/etsy?action=update_inventory&listing_id=${row.id}`, { price });
+      if (price || qty) await etsyPost(`/api/etsy?action=update_inventory&listing_id=${row.id}`, { ...(price ? { price } : {}), ...(qty ? { quantity: qty } : {}) });
       try { await etsyPost(`/api/etsy?action=update_listing&listing_id=${row.id}`, expired ? { state: "active" } : { should_auto_renew: true }); }
       catch (e) {
         /* Etsy can answer a renewal with an error and still put the listing
@@ -796,8 +839,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
         if (now.gone) { if (alive.current) setRenewing(""); setReview(null); renew(j); return false; }
         if (!(expired ? now.listing?.state === "active" : now.listing?.should_auto_renew)) throw e;
       }
-      onRenewed?.(row, { price, auto: !expired });
-      showToast?.(expired ? `✓ Back on Etsy for four months${price ? ` at ${inr(price)}` : ""}` : "✓ Auto-renew is on. Etsy renews it when it ends.");
+      onRenewed?.(row, { price, qty, auto: !expired });
+      showToast?.(expired ? `✓ Back on Etsy for four months${price ? ` at ${inr(price)}` : ""}${qty ? `, ${qty} to sell` : ""}` : "✓ Auto-renew is on. Etsy renews it when it ends.");
       try { await record({ id: row.id, decision: "renewed", at: new Date().toISOString(), by: who, title: row.title, ...(price ? { price } : {}) }); }
       catch (e) { showToast?.(`⚠ It is renewed on Etsy, but that couldn't be saved here: ${e.message}`, 9000); }
       if (alive.current) setRenewing("");
@@ -806,16 +849,52 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     if (alive.current) setRenewing("");
     return false;
   };
-  const sendToTeam = async (j, p) => { await savePlan(j.row, p); showToast?.("✓ Sent to the team"); };
+  const sendToTeam = async (j, p) => { const item = await savePlan(j.row, p); showToast?.(item?.ready ? "✓ In step 3, for you to make live" : "✓ Sent to the team"); };
   const linkStock = async (j, card) => {
     try {
       if (!onLinkStock) throw new Error("linking isn't available here");
       await onLinkStock(j.row, card);
+      if (j.plan) await patchPlan(j.plan, { stockOk: card.id, stockBy: who, stockAt: new Date().toISOString() });
       showToast?.(`✓ Linked to ${card.sku || card.material || "its stock card"}${card.location ? `, ${card.location}` : ""}`);
     } catch (e) { showToast?.(`⚠ Couldn't link it: ${e.message}`, 8000); throw e; }
   };
   // Something stops the work (the piece can't be found, it's chipped): said in a line, and Manav sees it first.
   const reportProblem = (plan, text) => patchPlan(plan, { problem: text, problemBy: who, problemAt: new Date().toISOString() });
+  /* The stock card made or changed in the step: saved, tied to the listing,
+     and its count of pieces kept on the plan for Manav's check. */
+  const saveStock = async (j, fields, editId) => {
+    try {
+      if (!onSaveStock) throw new Error("stock can't be saved from here");
+      const card = await onSaveStock(j.row, fields, editId);
+      const pcs = cardPcs(card);
+      await patchPlan(j.plan, { stockOk: card.id, stockBy: who, stockAt: new Date().toISOString(), ...(pcs > 0 ? { qty: pcs } : {}) });
+      showToast?.(editId ? "✓ Stock card saved" : `✓ New stock card${card.sku ? ` ${card.sku}` : ""}, linked`);
+    } catch (e) { showToast?.(`⚠ Couldn't save the stock card: ${e.message}`, 8000); throw e; }
+  };
+  // The card it has is the right one, as it stands.
+  const confirmStock = (j, card) => patchPlan(j.plan, { stockOk: card.id, stockBy: who, stockAt: new Date().toISOString() });
+  // The team's part is finished: the card goes to Manav's last step.
+  const handBack = async j => {
+    await patchPlan(j.plan, { ready: true, readyBy: who, readyAt: new Date().toISOString(), back: "" });
+    showToast?.(admin ? "✓ Moved to step 3" : "✓ Sent to Manav to check");
+  };
+  // Not right yet: back to the team, with what to fix.
+  const sendBack = async (j, text) => {
+    await patchPlan(j.plan, { ready: false, back: String(text || "").trim(), backBy: who, backAt: new Date().toISOString() });
+    showToast?.("↩ Back with the team");
+  };
+  // The check cards read their photos one after another, not thirty Etsy calls at once.
+  const photoLine = useRef(Promise.resolve());
+  const loadPhotosInLine = row => photoCache.current.has(row.id) ? Promise.resolve(photoCache.current.get(row.id))
+    : (photoLine.current = photoLine.current.catch(() => {}).then(() => loadPhotos(row)));
+  const stepCard = (j, stage) => (
+    <StepCard key={j.row.id} j={j} admin={admin} stage={stage} focus={stage === "team" && job !== "all" ? job : ""} stock={stock} vocab={vocab}
+      busy={renewing === j.row.id} opening={opening === j.row.id}
+      onRenewNow={opts => renewNow(j, opts)} onOpenSteps={() => renew(j, "where")} onFull={() => renew(j, "edit")}
+      onLink={card => linkStock(j, card)} onSaveStock={(f, id) => saveStock(j, f, id)} onConfirmStock={card => confirmStock(j, card)}
+      onProblem={text => reportProblem(j.plan, text)} onHandBack={() => handBack(j)} onSendBack={text => sendBack(j, text)} onSkip={() => skip(j.row)} loadPhotos={loadPhotosInLine}
+      who={who} showToast={showToast} onUpload={(o, step) => uploadMedia(j.row, o, step)} onDims={d => setDims(j.row, d)} onPatch={p => patchPlan(j.plan, p)} />
+  );
 
   const phone = mob();
   const small = { fontSize: 11.5, color: C.inkFaint };
@@ -827,12 +906,18 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       style={{ padding: "7px 13px", borderRadius: 20, fontSize: 12.5, fontWeight: on ? 800 : 600, cursor: "pointer", whiteSpace: "nowrap",
         border: `1.5px solid ${on ? C.ink : C.border}`, background: on ? C.ink : C.surface, color: on ? "#FAF0DC" : C.ink }}>{label}</button>
   );
-  const bigTab = (key, title, sub, warn) => (
+  // n: the count beside the name (null for none). hot: something is waiting there for Manav.
+  const bigTab = (key, title, n, sub, warn, hot) => (
     <button key={key} type="button" onClick={() => setMode(key)}
-      style={{ flex: phone ? 1 : "none", minWidth: phone ? 0 : 200, textAlign: "left", padding: phone ? "10px 12px" : "11px 16px", borderRadius: 12, cursor: "pointer",
-        border: `1.5px solid ${mode === key ? C.ink : C.border}`, background: mode === key ? C.ink : C.surface, color: mode === key ? "#FAF0DC" : C.ink }}>
-      <div style={{ fontSize: phone ? 14 : 16, fontWeight: 800, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}{phone && warn ? " ⚠" : ""}</div>
-      {!phone && <div style={{ fontSize: 11.5, marginTop: 2, opacity: warn ? 1 : 0.72, color: warn && mode !== key ? C.amber : "inherit", fontWeight: warn ? 700 : 400 }}>{sub}</div>}
+      style={{ flex: phone ? 1 : "none", minWidth: phone ? 0 : 178, textAlign: phone ? "center" : "left", padding: phone ? "8px 4px" : "11px 16px", borderRadius: 12, cursor: "pointer",
+        border: `1.5px solid ${mode === key ? C.ink : hot ? C.green : C.border}`, background: mode === key ? C.ink : hot ? C.greenBg : C.surface, color: mode === key ? "#FAF0DC" : C.ink }}>
+      {phone ? <>
+        <div style={{ fontSize: 12, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}{warn ? " ⚠" : ""}</div>
+        <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.2 }}>{n == null ? "✓" : n}</div>
+      </> : <>
+        <div style={{ fontSize: 16, fontWeight: 800, whiteSpace: "nowrap" }}>{title}{n == null ? "" : ` · ${n}`}</div>
+        <div style={{ fontSize: 11.5, marginTop: 2, opacity: warn ? 1 : 0.72, color: warn && mode !== key ? C.amber : "inherit", fontWeight: warn ? 700 : 400 }}>{sub}</div>
+      </>}
     </button>
   );
   const more = left => visible.length > shown && <button type="button" onClick={() => setShown(n => n + PAGE)}
@@ -851,7 +936,9 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           <div style={{ fontFamily: serif, fontSize: 28, color: C.ink, lineHeight: 1.1 }}>Renew on Etsy</div>
           <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 4, lineHeight: 1.5 }}>
             {mode === "decide" ? `For each listing: renew it as it is, give it to the team with what to fix first, or don't renew. Renewing costs $${RENEW_USD.toFixed(2)} for four months.`
-              : mode === "todo" ? "Do the steps on each card, top to bottom. A card leaves the list when it is renewed."
+              : mode === "todo" ? (admin ? "What the team is preparing. A card moves to step 3 when they send it back to you."
+                : "Do the steps on each card, top to bottom, then send it to Manav. He checks it and puts it back on sale.")
+              : mode === "check" ? "The team has finished these. Look over the photos, size and stock card, then make each one live. Not right? Send it back."
               : "What has been renewed from here, and what was left off."}
           </div>
         </div>
@@ -866,9 +953,10 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
 
       {data && <>
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-          {admin && bigTab("decide", phone ? `Decide · ${toDecide}` : `1 · You decide · ${toDecide}`, "Renew, give to the team, or don't renew")}
-          {bigTab("todo", `${!admin ? "To do" : phone ? "Team" : "2 · Team does"} · ${forTeam.length}`, stuck ? `⚠ ${stuck} waiting on Manav` : "Step by step, box by box", !!stuck)}
-          {bigTab("done", "Done", `${lists.renewed.length} renewed · ${lists.skipped.length} not renewed`)}
+          {admin && bigTab("decide", phone ? "1 Decide" : "1 · You decide", toDecide, "Renew, give to the team, or don't renew")}
+          {bigTab("todo", !admin ? "To do" : phone ? "2 Team" : "2 · Team prepares", forTeam.length, stuck ? `⚠ ${stuck} waiting on Manav` : "Stock card, size, photos", !!stuck)}
+          {admin && bigTab("check", phone ? "3 Make live" : "3 · You make it live", forCheck.length, forCheck.length ? "The team has finished these" : "Comes back here when the team is done", false, forCheck.length > 0)}
+          {bigTab("done", "Done", null, `${lists.renewed.length} renewed · ${lists.skipped.length} not renewed`)}
         </div>
 
         {mode === "decide" && review && (
@@ -904,6 +992,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
             Etsy counts <b style={{ color: C.inkMid }}>{tally.etsy} expired</b>: {[
               `${tally.decide} to decide`,
               tally.team && `${tally.team} with the team`,
+              tally.check && `${tally.check} back with you to make live`,
               tally.later && `${tally.later} put off`,
               tally.skipped && `${tally.skipped} not renewed`,
               tally.moved && `${tally.moved} moved to EarthEditions`,
@@ -932,16 +1021,31 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
         </>}
 
         {mode === "todo" && <>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
-            <div style={{ fontSize: 17, fontWeight: 800, color: C.ink }}>📋 {visible.length} to do</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            {chip(job === "all", () => { setJob("all"); setShown(PAGE); }, `All · ${judged.length}`)}
+            {(jobCount("shoot") > 0 || job === "shoot") && chip(job === "shoot", () => { setJob("shoot"); setShown(PAGE); }, `📷 Photos · ${jobCount("shoot")}`)}
+            {(jobCount("dims") > 0 || job === "dims") && chip(job === "dims", () => { setJob("dims"); setShown(PAGE); }, `📐 Size · ${jobCount("dims")}`)}
+            {(jobCount("link") > 0 || job === "link") && chip(job === "link", () => { setJob("link"); setShown(PAGE); }, `📦 Stock card · ${jobCount("link")}`)}
             <div style={{ flex: 1 }} />
             {search}
           </div>
-          {!visible.length && <div style={{ padding: 36, textAlign: "center", color: C.inkMid, fontSize: 14 }}>{q ? "Nothing matches that search." : "Nothing left to do. 🎉"}</div>}
+          {!admin && forCheck.length > 0 && <div style={{ ...small, marginBottom: 10 }}>✓ {forCheck.length} sent to Manav, waiting for him.</div>}
+          {!visible.length && <div style={{ padding: 36, textAlign: "center", color: C.inkMid, fontSize: 14 }}>{q ? "Nothing matches that search." : job !== "all" ? "No card needs that now." : "Nothing left to do. 🎉"}</div>}
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {visible.slice(0, shown).map(j => <StepCard key={j.row.id} j={j} admin={admin} stock={stock} busy={renewing === j.row.id} opening={opening === j.row.id}
-              onRenewNow={() => renewNow(j)} onFull={() => renew(j, "edit")} onLink={card => linkStock(j, card)} onProblem={text => reportProblem(j.plan, text)}
-              who={who} showToast={showToast} onUpload={(o, step) => uploadMedia(j.row, o, step)} onDims={d => setDims(j.row, d)} onPatch={p => patchPlan(j.plan, p)} />)}
+            {visible.slice(0, shown).map(j => stepCard(j, "team"))}
+          </div>
+          {more(false)}
+        </>}
+
+        {mode === "check" && <>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+            <div style={{ fontSize: 17, fontWeight: 800, color: C.ink }}>{visible.length} ready for you</div>
+            <div style={{ flex: 1 }} />
+            {search}
+          </div>
+          {!visible.length && <div style={{ padding: 36, textAlign: "center", color: C.inkMid, fontSize: 14 }}>{q ? "Nothing matches that search." : "Nothing waiting for you. A card comes here when the team sends it back."}</div>}
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {visible.slice(0, shown).map(j => stepCard(j, "check"))}
           </div>
           {more(false)}
         </>}
@@ -1167,14 +1271,46 @@ function TaskTools({ plan, repeat, who, showToast, onUpload, onDims, onPatch, pa
 }
 
 const stockPic = s => s?.photo || s?.photoUrl || s?.imageUrl || s?.image || s?.thumbnailUrl || (Array.isArray(s?.photos) ? s.photos.find(Boolean) : "") || "";
-/* Picking the stock card for a listing. The cards whose stone the title names
-   come up first (its SKU and shape count for more), each with its box and
-   what's left, so the usual case is one tap. Search finds any other card. */
-function LinkTool({ row, stock, onLink }) {
+/* Where Manav wants the piece on sale. Etsy is this queue's own; the others
+   are the same places the listing steps publish to. At least one stays on. */
+function ChannelChips({ value, onChange, erp }) {
+  const on = new Set(value);
+  const flip = k => {
+    const next = CHANNELS.map(c => c.key).filter(x => (x === k ? !on.has(x) : on.has(x)));
+    if (next.length) onChange(next);
+  };
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+      {CHANNELS.map(c => {
+        const live = c.key !== "etsy" && erp?.platforms?.[c.key]?.status === "active";
+        return (
+          <button key={c.key} type="button" onClick={() => flip(c.key)}
+            style={{ padding: "7px 11px", borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: "pointer", border: `1.5px solid ${on.has(c.key) ? C.ink : C.border}`, background: on.has(c.key) ? C.card : C.surface, color: C.ink }}>
+            {on.has(c.key) ? "☑" : "☐"} {c.label}{live ? " · live now" : ""}</button>
+        );
+      })}
+    </div>
+  );
+}
+
+const STOCK_UNITS = ["pcs", "kg", "gm", "ct"];
+const unitWord = u => PCS.includes(String(u || "").toLowerCase()) ? "How many pieces?" : /^(kg|gm|g)$/i.test(u || "") ? "Weight" : /^ct$/i.test(u || "") ? "Carats" : "Amount";
+const cardLine = s => [s.location ? `📍 ${s.location}` : "no box", [+s.qty > 0 && `${s.qty} ${s.unit || ""}`.trim(), +s.qty2 > 0 && `${s.qty2} ${s.unit2 || ""}`.trim()].filter(Boolean).join(" / ") || "none left", s.sku].filter(Boolean).join(" · ");
+
+/* The stock step. The card the listing is tied to, and three ways to put it
+   right: edit it (above all its count: that number is what the shops sell
+   from, and it goes down as stock is taken out), pick a different card, or
+   make a new one. With no card yet it opens on the cards whose stone the
+   title names. */
+function StockStep({ row, card, stock, vocab, okId, onLink, onSave, onConfirm }) {
+  const phone = mob();
+  const [view, setView] = useState(card ? "card" : "pick");   // card | pick | edit | new
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState("");
+  const [f, setF] = useState(null);
+  useEffect(() => { setView(card ? "card" : "pick"); setF(null); setQ(""); }, [card?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const list = useMemo(() => {
-    const cards = (stock || []).filter(s => s?.id);
+    const cards = (stock || []).filter(s => s?.id && s.id !== card?.id);
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
     if (terms.length) {
       const hay = s => [s.sku, s.material || s.name, s.shape, s.size, s.origin, s.location].filter(Boolean).join(" ").toLowerCase();
@@ -1190,62 +1326,161 @@ function LinkTool({ row, stock, onLink }) {
       if (n && (+s.qty > 0 || +s.qty2 > 0)) n += 1;   // one with something left, before an empty card
       return { s, n };
     }).filter(x => x.n >= 4).sort((a, b) => b.n - a.n).slice(0, 5).map(x => x.s);
-  }, [q, stock, row.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q, stock, row.id, card?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const names = useMemo(() => ({
+    material: [...new Set((stock || []).map(s => String(s?.material || "").trim()).filter(Boolean))].sort(),
+    shape: [...new Set((stock || []).map(s => String(s?.shape || "").trim()).filter(Boolean))].sort(),
+    location: [...new Set((stock || []).map(s => String(s?.location || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+  }), [stock]);
   const pick = async s => { setBusy(s.id); try { await onLink(s); } catch { /* the toast says why */ } setBusy(""); };
+  const startEdit = () => {
+    setF({ material: card.material || card.name || "", shape: card.shape || "", qty: String(card.qty ?? ""), unit: card.unit || "pcs", qty2: String(card.qty2 ?? ""), unit2: card.unit2 || "kg", location: card.location || "" });
+    setView("edit");
+  };
+  const startNew = () => {
+    // The stone and shape the title names, when stock knows the stone; otherwise typed.
+    const p = pieceOf(row.title, null, vocab || []);
+    const stone = (vocab || []).includes(p.stone) ? p.stone.replace(/\b[a-z]/g, c => c.toUpperCase()) : "";
+    setF({ material: stone, shape: p.shape || "", qty: String(+row.qty > 0 ? row.qty : 1), unit: "pcs", qty2: "", unit2: "kg", location: "" });
+    setView("new");
+  };
+  const save = async () => {
+    if (!String(f.material || "").trim() || busy) return;
+    setBusy("save");
+    try { await onSave(f, view === "edit" ? card.id : ""); setView("card"); setF(null); } catch { /* the toast says why */ }
+    setBusy("");
+  };
+  const confirm = async () => { setBusy("ok"); try { await onConfirm(card); } catch { /* the toast says why */ } setBusy(""); };
+  const wrap = { background: C.card, borderRadius: 10, padding: "10px 12px", marginTop: 8 };
+  const btn = primary => ({ padding: "9px 13px", borderRadius: 9, fontSize: 13, fontWeight: 800, cursor: busy ? "wait" : "pointer", flex: phone ? "1 1 46%" : "none",
+    border: primary ? "1px solid transparent" : `1px solid ${C.border}`, background: primary ? C.ink : C.surface, color: primary ? "#FAF0DC" : C.ink });
+  const inp = { ...FI(), width: "100%", fontSize: 16, boxSizing: "border-box" };
+  const lab = { display: "block", fontSize: 11.5, fontWeight: 700, color: C.inkMid, marginBottom: 3 };
+  const cardRow = (s, right) => {
+    const pic = stockPic(s);
+    return (
+      <span style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", width: "100%" }}>
+        {pic ? <img src={pic} alt="" style={{ width: 46, height: 46, borderRadius: 8, objectFit: "cover", flex: "none" }} /> : <span style={{ width: 46, height: 46, borderRadius: 8, background: C.card, flex: "none" }} />}
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: "block", fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{[s.material || s.name, s.shape, s.size].filter(Boolean).join(" · ")}</span>
+          <span style={{ display: "block", fontSize: 12, color: C.inkMid, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{cardLine(s)}</span>
+        </span>
+        {right}
+      </span>
+    );
+  };
+
+  if ((view === "edit" || view === "new") && f) {
+    const set = patch => setF(x => ({ ...x, ...patch }));
+    const amount = (qk, uk) => (
+      <div>
+        <label style={lab}>{unitWord(f[uk])}</label>
+        <div style={{ display: "flex", gap: 6 }}>
+          <input style={{ ...inp, flex: 1, minWidth: 0 }} inputMode="decimal" placeholder="0" value={f[qk]} onChange={e => set({ [qk]: e.target.value.replace(/[^\d.]/g, "") })} />
+          <select value={f[uk]} onChange={e => set({ [uk]: e.target.value })} style={{ ...inp, width: "auto", flex: "none" }}>
+            {[...new Set([...STOCK_UNITS, f[uk]].filter(Boolean))].map(u => <option key={u} value={u}>{u}</option>)}</select>
+        </div>
+      </div>
+    );
+    return (
+      <div style={wrap}>
+        <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>{view === "edit" ? "Edit its stock card" : "New stock card for this piece"}</div>
+        <div style={{ display: "grid", gridTemplateColumns: phone ? "1fr" : "1fr 1fr", gap: 10 }}>
+          <div><label style={lab}>Stone</label><input style={inp} list={`stones-${row.id}`} value={f.material} onChange={e => set({ material: e.target.value })} placeholder="Clear Quartz" autoFocus={view === "new"} /></div>
+          <div><label style={lab}>Shape</label><input style={inp} list={`shapes-${row.id}`} value={f.shape} onChange={e => set({ shape: e.target.value })} placeholder="Sphere, Point, Pendant…" /></div>
+          {amount("qty", "unit")}
+          {amount("qty2", "unit2")}
+          <div><label style={lab}>Box or shelf it is in</label><input style={inp} list={`boxes-${row.id}`} value={f.location} onChange={e => set({ location: e.target.value })} placeholder="STK05" /></div>
+        </div>
+        <datalist id={`stones-${row.id}`}>{names.material.map(n => <option key={n} value={n} />)}</datalist>
+        <datalist id={`shapes-${row.id}`}>{names.shape.map(n => <option key={n} value={n} />)}</datalist>
+        <datalist id={`boxes-${row.id}`}>{names.location.map(n => <option key={n} value={n} />)}</datalist>
+        <div style={{ fontSize: 12, color: C.inkMid, marginTop: 8, lineHeight: 1.45 }}>Count what is really there. This number is what the shops sell from, and it goes down as stock is taken out.</div>
+        <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+          <button type="button" onClick={save} disabled={!!busy || !String(f.material || "").trim()} style={{ ...btn(true), opacity: String(f.material || "").trim() ? 1 : 0.4 }}>{busy === "save" ? "Saving…" : view === "edit" ? "Save card" : "Make card and link it"}</button>
+          <button type="button" onClick={() => { setView(card ? "card" : "pick"); setF(null); }} disabled={!!busy} style={btn(false)}>Cancel</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "card" && card) return (
+    <div style={wrap}>
+      <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>{okId === card.id ? "✓ Its stock card" : "Is this its stock card?"}</div>
+      <div style={{ padding: "8px 10px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface }}>{cardRow(card, null)}</div>
+      <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+        {okId !== card.id && <button type="button" onClick={confirm} disabled={!!busy} style={btn(true)}>{busy === "ok" ? "Saving…" : "✓ Yes, all correct"}</button>}
+        <button type="button" onClick={startEdit} disabled={!!busy} style={btn(false)}>✏️ Edit this card</button>
+        <button type="button" onClick={() => setView("pick")} disabled={!!busy} style={btn(false)}>🔁 Pick another card</button>
+        <button type="button" onClick={startNew} disabled={!!busy} style={btn(false)}>＋ Make a new card</button>
+      </div>
+    </div>
+  );
+
   return (
-    <div style={{ background: C.card, borderRadius: 10, padding: "10px 12px", marginTop: 8 }}>
+    <div style={wrap}>
       <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>{q ? "Found in stock" : list.length ? "Is it one of these? Tap it." : "No stock card names this stone. Search for it:"}</div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        {list.map(s => {
-          const pic = stockPic(s), left = [+s.qty > 0 && `${s.qty} ${s.unit || ""}`.trim(), +s.qty2 > 0 && `${s.qty2} ${s.unit2 || ""}`.trim()].filter(Boolean).join(" / ");
-          return (
-            <button key={s.id} type="button" disabled={!!busy} onClick={() => pick(s)}
-              style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", padding: "8px 10px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, cursor: busy ? "wait" : "pointer" }}>
-              {pic ? <img src={pic} alt="" style={{ width: 46, height: 46, borderRadius: 8, objectFit: "cover", flex: "none" }} /> : <span style={{ width: 46, height: 46, borderRadius: 8, background: C.card, flex: "none" }} />}
-              <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: "block", fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{[s.material || s.name, s.shape, s.size].filter(Boolean).join(" · ")}</span>
-                <span style={{ display: "block", fontSize: 12, color: C.inkMid, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{[s.location ? `📍 ${s.location}` : "no box", left || "none left", s.sku].filter(Boolean).join(" · ")}</span>
-              </span>
-              <span style={{ flex: "none", fontSize: 12.5, fontWeight: 800, color: C.blue }}>{busy === s.id ? "Linking…" : "This one"}</span>
-            </button>
-          );
-        })}
+        {list.map(s => (
+          <button key={s.id} type="button" disabled={!!busy} onClick={() => pick(s)}
+            style={{ padding: "8px 10px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, cursor: busy ? "wait" : "pointer" }}>
+            {cardRow(s, <span style={{ flex: "none", fontSize: 12.5, fontWeight: 800, color: C.blue }}>{busy === s.id ? "Linking…" : "This one"}</span>)}
+          </button>
+        ))}
         {q && !list.length && <div style={{ fontSize: 12.5, color: C.inkMid }}>Nothing in stock matches “{q}”.</div>}
       </div>
       <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search stock: stone, box, SKU…"
-        style={{ ...FI(), width: "100%", marginTop: 8, fontSize: 14, boxSizing: "border-box" }} />
+        style={{ ...FI(), width: "100%", marginTop: 8, fontSize: 16, boxSizing: "border-box" }} />
+      <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+        <button type="button" onClick={startNew} disabled={!!busy} style={btn(false)}>＋ Not in stock: make a new card</button>
+        {card && <button type="button" onClick={() => setView("card")} disabled={!!busy} style={btn(false)}>‹ Keep the card it has</button>}
+      </div>
     </div>
   );
 }
 
-/* One of Manav's remarks as the team's work: his comment first, the piece and
-   its box, then numbered steps, one open at a time, each with the one box it
-   needs (pick the stock card, type the size, add the photos). The last step
-   is always "Renew on Etsy", one press, and it opens when the others are
-   done. Nothing here to decide: Manav chose, the card says, the system does
-   the Etsy side. */
-function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onLink, onProblem, who, showToast, onUpload, onDims, onPatch }) {
-  const { row, card, plan } = j;
+/* One of Manav's plans as a card, used at two stages.
+   "team": his comment first, the piece and its box, then numbered steps, one
+   open at a time, each with the one box it needs (the stock card, the size,
+   the photos). The last step sends it back to Manav. The team never renews.
+   "check": the same card back with Manav. The steps show what was done, the
+   listing's photos as they are now on Etsy, where it goes live and how many,
+   and one button that renews it (or opens the listing steps when it goes to
+   more places than Etsy). Not right: back to the team with a line saying why. */
+function StepCard({ j, admin, stage = "team", focus = "", stock, vocab, busy, opening, onRenewNow, onOpenSteps, onFull, onLink, onSaveStock, onConfirmStock, onProblem, onHandBack, onSendBack, onSkip, loadPhotos, who, showToast, onUpload, onDims, onPatch }) {
+  const { row, card, plan, erp } = j;
   const phone = mob();
   const expired = row.state === "expired";
-  const wantPhotos = !!plan.reshoot && plan.shootPhoto !== false, wantVideo = !!plan.reshoot && plan.shootVideo !== false;
+  const check = stage === "check";
   const newPrice = +plan.price > 0 && Math.round(+plan.price) !== Math.round(+row.price) ? Math.round(+plan.price) : 0;
-  const steps = [
-    plan.link && { key: "link", title: "Find the piece and pick its stock card", done: !!card,
-      said: card ? [card.sku || card.material, card.location && `📍 ${card.location}`].filter(Boolean).join(" · ") : "" },
-    plan.dims && { key: "dims", title: "Measure it and type the size", done: !!plan.dimsSet, said: plan.dimsSet || "" },
-    plan.reshoot && { key: "shoot", title: `Take new ${shootWhat(plan)} in sunlight`, done: (!wantPhotos || plan.newPhotos > 0) && (!wantVideo || !!plan.newVideo),
-      said: [plan.newPhotos && `${plan.newPhotos} photo${plan.newPhotos > 1 ? "s" : ""}`, plan.newVideo && "video"].filter(Boolean).join(" + ") },
-  ].filter(Boolean);
+  const steps = teamSteps(plan, card);
   const nDone = steps.filter(s => s.done).length;
-  const next = steps.find(s => !s.done)?.key || "renew";
+  const last = check ? "live" : "back";
+  const next = check ? "live" : (focus && steps.find(s => s.key === focus && !s.done)?.key) || steps.find(s => !s.done)?.key || last;
   const [picked, setPicked] = useState(null);   // a step tapped open; otherwise the first one not done
   const [prob, setProb] = useState(null);       // the problem being typed; null when the box is shut
+  const [back, setBack] = useState(null);       // Manav's "not right yet" being typed
+  const [sending, setSending] = useState(false);
   const sendProb = () => { const t = String(prob || "").trim(); if (t) onProblem(t); setProb(null); };
-  useEffect(() => { setPicked(null); }, [nDone]);   // a step finished: on to the next
+  const sendBack = () => { const t = String(back || "").trim(); if (t) onSendBack(t); setBack(null); };
+  const hand = async () => { if (sending) return; setSending(true); try { await onHandBack(); } catch { /* the toast says why */ } setSending(false); };
+  useEffect(() => { setPicked(null); }, [nDone, focus, stage]);   // a step finished: on to the next
   const open = picked || next;
   const ready = nDone === steps.length;
   const pad = phone ? 0 : 36;
+  // Manav's check: where it goes, how many, and the photos as they stand on Etsy.
+  const chans = channelsOf(plan);
+  const onlyEtsy = chans.length === 1 && chans[0] === "etsy";
+  const pcs = cardPcs(card);
+  const [qty, setQty] = useState(() => String(+plan.qty > 0 ? plan.qty : row.qty || 1));
+  useEffect(() => { if (+plan.qty > 0) setQty(String(plan.qty)); }, [plan.qty]);
+  const [pics, setPics] = useState(null);
+  useEffect(() => {
+    if (!check || !loadPhotos) return;
+    let live = true;
+    loadPhotos(row).then(l => { if (live) setPics(l || []); }).catch(() => { if (live) setPics([]); });
+    return () => { live = false; };
+  }, [check, row.id, plan.newPhotos, plan.newVideo]); // eslint-disable-line react-hooks/exhaustive-deps
   const head = (n, key, title, done, said) => {
     const on = open === key;
     return (
@@ -1258,15 +1493,19 @@ function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onLink, 
       </button>
     );
   };
-  const big = { padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy || opening ? "wait" : "pointer", width: phone ? "100%" : "auto" };
+  const big = { padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy || opening || sending ? "wait" : "pointer", width: phone ? "100%" : "auto" };
+  const plain = { padding: "10px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 800, fontSize: 13.5, cursor: "pointer", width: phone ? "100%" : "auto" };
   const link = { border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12, cursor: "pointer", textDecoration: "underline" };
+  const label = { fontSize: 12, fontWeight: 800, color: C.inkMid, marginBottom: 5 };
+  const places = chans.map(channelName).join(" + ");
   return (
-    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `4px solid ${plan.problem ? C.amber : C.blue}`, borderRadius: 12, padding: phone ? 12 : 16 }}>
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `4px solid ${plan.problem ? C.amber : check ? C.green : C.blue}`, borderRadius: 12, padding: phone ? 12 : 16 }}>
       {plan.problem && <div style={{ background: C.amberBg, color: C.ink, borderRadius: 10, padding: "9px 12px", fontSize: 14, marginBottom: 10, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
         <span style={{ flex: 1, minWidth: 180 }}>⚠ <b>{byName(plan.problemBy)}:</b> {plan.problem}</span>
         <button type="button" onClick={() => onPatch({ problem: "" })} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "5px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Sorted</button>
       </div>}
-      {plan.note && <div style={{ background: C.blueBg, color: C.ink, borderRadius: 10, padding: "9px 12px", fontSize: 15, lineHeight: 1.45, marginBottom: 12 }}>💬 <b>{byName(plan.by)}:</b> {plan.note}</div>}
+      {plan.note && <div style={{ background: C.blueBg, color: C.ink, borderRadius: 10, padding: "9px 12px", fontSize: 15, lineHeight: 1.45, marginBottom: plan.back && !check ? 6 : 12 }}>💬 <b>{byName(plan.by)}:</b> {plan.note}</div>}
+      {plan.back && !check && <div style={{ background: C.amberBg, color: C.ink, borderRadius: 10, padding: "9px 12px", fontSize: 15, lineHeight: 1.45, marginBottom: 12 }}>↩ <b>{byName(plan.backBy)} sent it back:</b> {plan.back}</div>}
       <div style={{ display: "flex", gap: 12, marginBottom: 8 }}>
         <a href={row.url} target="_blank" rel="noreferrer" style={{ flex: "none" }}>
           {row.img ? <img src={row.img} alt="" style={{ width: 84, height: 84, borderRadius: 9, objectFit: "cover", display: "block" }} />
@@ -1279,32 +1518,81 @@ function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onLink, 
             <span style={{ background: card?.location ? C.ink : C.amberBg, color: card?.location ? "#FAF0DC" : C.amber, borderRadius: 8, padding: "3px 10px", fontSize: 13, fontWeight: 800, whiteSpace: "nowrap" }}>
               {card?.location ? `📍 ${card.location}` : card ? "No box on its card" : "No stock card yet"}</span>
             <span style={{ fontSize: 12.5, color: C.inkMid }}>{[card && (card.sku || card.material), inr(row.price)].filter(Boolean).join(" · ")}</span>
-            <span style={{ fontSize: 12.5, color: C.inkFaint }}>{ready ? "Ready to renew" : `Step ${nDone + 1} of ${steps.length + 1}`}</span>
+            <span style={{ fontSize: 12.5, color: check ? C.green : C.inkFaint, fontWeight: check ? 700 : 400 }}>
+              {check ? (!teamWork(plan) ? "Nothing for the team" : plan.readyBy && plan.readyBy !== plan.by ? `✓ ${byName(plan.readyBy)} finished it` : "Moved here before the team finished")
+                : ready ? (admin ? "Every step done" : "Ready to send") : `Step ${nDone + 1} of ${steps.length + 1}`}</span>
           </div>
         </div>
       </div>
 
-        {steps.map((st, n) => (
-          <div key={st.key} style={{ borderTop: `1px solid ${C.border}` }}>
-            {head(n + 1, st.key, st.title, st.done, st.said)}
-            {open === st.key && <div style={{ padding: `0 0 10px ${pad}px` }}>
-              {st.key === "link" && <LinkTool row={row} stock={stock} onLink={onLink} />}
-              {st.key === "dims" && <TaskTools part="dims" plan={plan} repeat={+row.qty > 1} who={who} showToast={showToast} onUpload={onUpload} onDims={onDims} onPatch={onPatch} />}
-              {st.key === "shoot" && <TaskTools part="photos" plan={plan} repeat={+row.qty > 1} who={who} showToast={showToast} onUpload={onUpload} onDims={onDims} onPatch={onPatch} />}
-            </div>}
-          </div>
-        ))}
-        <div style={{ borderTop: `1px solid ${C.border}` }}>
-          {head(steps.length + 1, "renew", expired ? "Renew on Etsy" : "Keep it on Etsy", false, "")}
-          {open === "renew" && <div style={{ padding: `2px 0 6px ${pad}px` }}>
-            {newPrice > 0 && <div style={{ fontSize: 13.5, marginBottom: 8 }}>💰 The price changes from {inr(row.price)} to <b>{inr(newPrice)}</b> by itself.</div>}
-            <button type="button" disabled={busy || opening || (!ready && !admin)} onClick={onRenewNow} style={{ ...big, opacity: ready || admin ? 1 : 0.4, cursor: !ready && !admin ? "default" : big.cursor }}>
-              {busy ? "Renewing…" : opening ? "Opening…" : expired ? "Renew on Etsy" : "Keep it on Etsy"}</button>
-            {!ready && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 6 }}>{admin ? "The steps above aren't done yet. You can still renew it." : "Finish the steps above first."}</div>}
+      {steps.map((st, n) => (
+        <div key={st.key} style={{ borderTop: `1px solid ${C.border}` }}>
+          {head(n + 1, st.key, st.title, st.done, st.said)}
+          {open === st.key && <div style={{ padding: `0 0 10px ${pad}px` }}>
+            {st.key === "link" && <StockStep row={row} card={card} stock={stock} vocab={vocab} okId={plan.stockOk || ""} onLink={onLink} onSave={onSaveStock} onConfirm={onConfirmStock} />}
+            {st.key === "dims" && <TaskTools part="dims" plan={plan} repeat={+row.qty > 1} who={who} showToast={showToast} onUpload={onUpload} onDims={onDims} onPatch={onPatch} />}
+            {st.key === "shoot" && <TaskTools part="photos" plan={plan} repeat={+row.qty > 1} who={who} showToast={showToast} onUpload={onUpload} onDims={onDims} onPatch={onPatch} />}
           </div>}
         </div>
+      ))}
+
+      {!check && <div style={{ borderTop: `1px solid ${C.border}` }}>
+        {head(steps.length + 1, "back", admin ? "Then it comes back to you" : "Send it to Manav to check", false, "")}
+        {open === "back" && <div style={{ padding: `2px 0 6px ${pad}px` }}>
+          {admin ? <>
+            <div style={{ fontSize: 13, color: C.inkMid, marginBottom: 8 }}>{ready ? "Every step is done." : "The team is still on it."} You renew it in step 3.</div>
+            <button type="button" disabled={sending} onClick={hand} style={plain}>{sending ? "Moving…" : ready ? "Move it to step 3" : "Don't wait: move it to step 3"}</button>
+          </> : <>
+            <button type="button" disabled={!ready || sending} onClick={hand} style={{ ...big, opacity: ready ? 1 : 0.4, cursor: ready ? big.cursor : "default" }}>{sending ? "Sending…" : "Done: send to Manav"}</button>
+            <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 6 }}>{ready ? "He checks it and puts it back on sale." : "Finish the steps above first."}</div>
+          </>}
+        </div>}
+      </div>}
+
+      {check && <div style={{ borderTop: `1px solid ${C.border}` }}>
+        {head(steps.length + 1, "live", "Check it, then make it live", false, places)}
+        {open === "live" && <div style={{ padding: `2px 0 6px ${pad}px` }}>
+          {pics == null ? <div style={{ fontSize: 12.5, color: C.inkFaint, marginBottom: 10 }}>Reading its photos from Etsy…</div>
+            : pics.length > 0 && <div style={{ marginBottom: 12 }}>
+              <div style={label}>On Etsy now · {pics.filter(m => !m.video).length} photo{pics.filter(m => !m.video).length === 1 ? "" : "s"}{pics.some(m => m.video) ? " + video" : ""}{plan.newPhotos ? ` · the first ${plan.newPhotos} ${plan.newPhotos === 1 ? "is" : "are"} new` : ""}</div>
+              <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4 }}>
+                {pics.map((m, i) => {
+                  const fresh = !m.video && pics.slice(0, i + 1).filter(x => !x.video).length <= (plan.newPhotos || 0);
+                  return (
+                    <a key={m.id || `v${i}`} href={m.src} target="_blank" rel="noreferrer" style={{ flex: "none", position: "relative", display: "block", width: 92, height: 92, borderRadius: 9, overflow: "hidden", border: `2px solid ${fresh || (m.video && plan.newVideo) ? C.green : C.border}`, background: C.card }}>
+                      {(m.video ? m.poster : m.full || m.src) && <img src={m.video ? m.poster : m.full || m.src} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}
+                      {m.video && <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 26, textShadow: "0 1px 6px rgba(0,0,0,.6)" }}>▶</span>}
+                      {(fresh || (m.video && plan.newVideo)) && <span style={{ position: "absolute", left: 4, top: 4, background: C.green, color: "#fff", borderRadius: 5, fontSize: 10, fontWeight: 800, padding: "1px 5px" }}>NEW</span>}
+                    </a>
+                  );
+                })}
+              </div>
+            </div>}
+          <div style={label}>Goes live on</div>
+          <ChannelChips value={chans} onChange={c => onPatch({ channels: c })} erp={erp} />
+          {!row.variations && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}>
+            <span style={{ ...label, marginBottom: 0 }}>How many to sell</span>
+            <input value={qty} onChange={e => setQty(e.target.value.replace(/\D/g, ""))} inputMode="numeric" style={{ ...FI(), width: 76, fontSize: 16, textAlign: "center", boxSizing: "border-box" }} />
+            <span style={{ fontSize: 12.5, color: C.inkMid }}>
+              Etsy has {row.qty}{+plan.qty > 0 ? ` · ${byName(plan.stockBy)} put ${plan.qty} on the stock card` : pcs > 0 ? ` · stock card has ${pcs}` : ""}</span>
+            {pcs > 0 && pcs !== +qty && <button type="button" onClick={() => setQty(String(pcs))} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "5px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Use {pcs}</button>}
+          </div>}
+          {newPrice > 0 && <div style={{ fontSize: 13.5, marginTop: 10 }}>💰 The price changes from {inr(row.price)} to <b>{inr(newPrice)}</b>.</div>}
+          <div style={{ marginTop: 14 }}>
+            {onlyEtsy
+              ? <button type="button" disabled={busy || opening || !(+qty > 0 || row.variations)} onClick={() => onRenewNow({ qty: +qty })} style={big}>{busy ? "Renewing…" : opening ? "Opening…" : expired ? "Renew on Etsy" : "Keep it on Etsy"}</button>
+              : <button type="button" disabled={busy || opening} onClick={onOpenSteps} style={big}>{opening ? "Opening…" : `Make it live on ${places}`}</button>}
+            <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 6 }}>
+              {onlyEtsy ? (expired ? "One press: back on Etsy for four months ($0.20)." : "Turns on auto-renew, so Etsy renews it when it ends.")
+                : "Opens the listing steps with these places ticked: each one needs its own price before it goes up."}</div>
+          </div>
+        </div>}
+      </div>}
+
       <div style={{ display: "flex", gap: 16, marginTop: 10, flexWrap: "wrap" }}>
-        {!plan.problem && prob == null && <button type="button" onClick={() => setProb("")} style={link}>Problem? Tell Manav</button>}
+        {!check && !plan.problem && prob == null && <button type="button" onClick={() => setProb("")} style={link}>Problem? Tell Manav</button>}
+        {check && back == null && <button type="button" onClick={() => setBack("")} style={link}>↩ Not right: send back to the team</button>}
+        {check && <button type="button" onClick={onSkip} style={link}>Don't renew</button>}
         <button type="button" onClick={onFull} disabled={opening} style={link}>Open the full listing</button>
       </div>
       {prob != null && <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
@@ -1312,6 +1600,12 @@ function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onLink, 
           style={{ ...FI(), flex: 1, minWidth: 180, fontSize: 16, boxSizing: "border-box" }} />
         <button type="button" onClick={sendProb} disabled={!prob.trim()} style={{ padding: "9px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer", opacity: prob.trim() ? 1 : 0.4 }}>Tell Manav</button>
         <button type="button" onClick={() => setProb(null)} style={{ padding: "9px 14px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Cancel</button>
+      </div>}
+      {back != null && <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+        <input value={back} onChange={e => setBack(e.target.value)} onKeyDown={e => { if (e.key === "Enter") sendBack(); }} autoFocus placeholder="What should they fix? Photos too dark, wrong count…"
+          style={{ ...FI(), flex: 1, minWidth: 180, fontSize: 16, boxSizing: "border-box" }} />
+        <button type="button" onClick={sendBack} disabled={!back.trim()} style={{ padding: "9px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: "pointer", opacity: back.trim() ? 1 : 0.4 }}>Send back</button>
+        <button type="button" onClick={() => setBack(null)} style={{ padding: "9px 14px", borderRadius: 9, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Cancel</button>
       </div>}
     </div>
   );
@@ -1337,7 +1631,9 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, on
   const touched = useRef(false);
   const [saving, setSaving] = useState(false);
   // What is missing starts ticked: no stock card, no size written anywhere.
-  const [d, setD] = useState(() => ({ link: !card, dims: !knownDims(row, erp), photos: false, video: false, reprice: false, price: "", note: "" }));
+  const [d, setD] = useState(() => ({ link: !card, dims: !knownDims(row, erp), photos: false, video: false, reprice: false, price: "", note: "", channels: ["etsy"] }));
+  // Every other place the ERP has it: live, a draft, sold.
+  const elsewhere = wherePlaces(row, erp).filter(x => x.key !== "etsy");
   const set = patch => { touched.current = true; setD(x => ({ ...x, ...patch })); };
   // Etsy has its dimensions though the ERP doesn't: nothing to add.
   useEffect(() => {
@@ -1346,12 +1642,14 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, on
     loadPhotos?.(row).then(list => { if (live && list?.dims && !touched.current) setD(x => ({ ...x, dims: false })); }).catch(() => {});
     return () => { live = false; };
   }, [panel]); // eslint-disable-line react-hooks/exhaustive-deps
-  const nothing = !d.link && !d.dims && !d.photos && !d.video && !d.reprice;
+  // Something for the team to do, or only something for Manav's own last step.
+  const forTeam = d.link || d.dims || d.photos || d.video || !!d.note.trim();
+  const nothing = !forTeam && !d.reprice && d.channels.join() === "etsy";
   const priceMissing = d.reprice && !(+d.price > 0);
   const send = async () => {
-    if (saving || priceMissing) return;
+    if (saving || priceMissing || nothing) return;
     setSaving(true);
-    try { await onSend({ verdict: "renew", link: d.link, dims: d.dims, reshoot: d.photos || d.video, shootPhoto: d.photos, shootVideo: d.video, reprice: d.reprice, price: d.reprice ? d.price : "", note: d.note }); }
+    try { await onSend({ verdict: "renew", link: d.link, dims: d.dims, reshoot: d.photos || d.video, shootPhoto: d.photos, shootVideo: d.video, reprice: d.reprice, price: d.reprice ? d.price : "", note: d.note, channels: d.channels }); }
     catch { setSaving(false); }   // sent: the row leaves the list; not sent: the toast says why
   };
   const btn = primary => ({ padding: phone ? "11px 10px" : "9px 14px", borderRadius: 9, fontWeight: 800, fontSize: 13, whiteSpace: "nowrap", flex: phone ? 1 : "none", cursor: busy || opening ? "wait" : "pointer",
@@ -1379,6 +1677,8 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, on
             <div style={{ fontSize: 11.5, color: C.inkMid, marginTop: 3, ...(phone ? { lineHeight: 1.5 } : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }) }}>
               {inr(row.price)}{row.variations ? " and up" : ""} · {row.qty} left · ♥ {row.favs} · {expired ? `ended ${ago(nowMs - row.ends * 1000)}` : row.ends * 1000 - nowMs < DAY ? "ends today" : `ends in ${span(row.ends * 1000 - nowMs)}`}
               {" · "}<span style={{ color: card ? C.inkMid : C.amber }}>{card ? `📦 ${card.sku || card.material || "stock card"}${card.location ? ` · 📍 ${card.location}` : ""}` : "no stock card"}</span>
+              {" · "}<span style={{ color: elsewhere.some(x => x.live) ? C.green : C.inkFaint }}>{elsewhere.length
+                ? `also on ${elsewhere.map(x => `${x.label} (${x.state})`).join(", ")}` : erp ? "only on Etsy" : "only on Etsy, not in the ERP"}</span>
               {" · "}<button type="button" onClick={() => setPanel(p => p === "numbers" ? "" : "numbers")} style={{ border: "none", background: "none", padding: 0, color: C.blue, fontSize: 11.5, cursor: "pointer" }}>{panel === "numbers" ? "hide numbers" : "numbers"}</button>
             </div>
           </div>
@@ -1392,7 +1692,7 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, on
         </div>
       </div>
       {panel === "send" && <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
-        <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 8 }}>What should the team do before it is renewed?</div>
+        <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 8 }}>What should the team do first? It comes back to you to make live.</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           {tick("link", "📦 Link its stock card")}
           {tick("dims", "📐 Add dimensions")}
@@ -1404,15 +1704,21 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, opening, on
         </div>
         <textarea value={d.note} onChange={e => set({ note: e.target.value })} placeholder="A comment for the team (optional)" rows={2}
           style={{ ...FI(), width: "100%", marginTop: 10, fontSize: 14, resize: "vertical", boxSizing: "border-box", fontFamily: "inherit" }} />
+        <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, margin: "12px 0 8px" }}>Where should it go live?</div>
+        <ChannelChips value={d.channels} onChange={c => set({ channels: c })} erp={erp} />
         <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
-          <button type="button" onClick={send} disabled={saving || priceMissing} style={{ ...btn(true), flex: "none", opacity: priceMissing ? 0.4 : 1 }}>{saving ? "Sending…" : nothing ? "Send to team: just renew it" : "Send to team"}</button>
+          <button type="button" onClick={send} disabled={saving || priceMissing || nothing} style={{ ...btn(true), flex: "none", opacity: priceMissing || nothing ? 0.4 : 1 }}>{saving ? "Sending…" : forTeam || nothing ? "Send to team" : "Skip the team: to step 3"}</button>
           <button type="button" onClick={() => setPanel("")} style={{ ...btn(false), flex: "none" }}>Cancel</button>
-          <span style={{ fontSize: 12, color: C.inkFaint }}>{priceMissing ? "Type the new price." : "They do these in order, then press Renew. A new price is set by itself."}</span>
+          <span style={{ fontSize: 12, color: C.inkFaint }}>{priceMissing ? "Type the new price." : nothing ? "Tick what they should do, or write them a comment."
+            : forTeam ? "They do these in order and send it back. You check it and make it live." : "Nothing here for the team, so it waits in step 3 for you."}</span>
           <div style={{ flex: 1 }} />
           <button type="button" onClick={onFull} style={{ border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12, cursor: "pointer", textDecoration: "underline" }}>Open the full listing</button>
         </div>
       </div>}
-      {panel === "numbers" && <RowNumbers j={j} nowMs={nowMs} fee={fee} usdRate={usdRate} briefs={briefs} simReady={simReady} />}
+      {panel === "numbers" && <>
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}` }}><WhereListed row={row} erp={erp} /></div>
+        <RowNumbers j={j} nowMs={nowMs} fee={fee} usdRate={usdRate} briefs={briefs} simReady={simReady} />
+      </>}
     </div>
   );
 }
@@ -1491,7 +1797,7 @@ function wherePlaces(row, erp) {
     const own = p.key === "etsy" ? +row.price || 0 : +erp?.[p.field] || 0;   // in the platform's currency
     const alt = p.alt ? +erp?.[p.alt] || 0 : 0;                             // the store's rupee price, when it has no dollar one
     const price = own ? (p.cur === "INR" ? inr(own) : `$${Math.round(own).toLocaleString("en-US")}`) : alt ? inr(alt) : "";
-    out.push({ label: p.label, state: STATE_WORD[v.status] || v.status || "listed", live: v.status === "active", price, url: v.url || "" });
+    out.push({ key: p.key, label: p.label, state: STATE_WORD[v.status] || v.status || "listed", live: v.status === "active", price, url: v.url || "" });
   }
   return out;
 }

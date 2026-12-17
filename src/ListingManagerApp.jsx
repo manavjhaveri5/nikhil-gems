@@ -2140,7 +2140,7 @@ export function EeSectionPicker({ value, onChange, form }) {
   </div>;
 }
 
-function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null }) {
+function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null, startPick = null }) {
   const editing = !!initial?.id;
   const [dlProg, setDlProg] = useState("");   // "3/11" while media is being saved
 
@@ -3913,7 +3913,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
 
       </div>
       {steps && (
-        <ListSteps research={admin} form={{ ...siteForm, tags, _stockCost: stockCost, _lotCost: lotCost, _costPerKg: costPerKg, _tradeUnit: tradeRowOf(tradeFactsMap, form)?.unit || "", _loc: loc }} orders={orders} stock={stock} weightKg={pieceKg} comparables={comparables} rate={liveUsdRate} start={steps} renderWhere={pieceCard} renderPlatform={platformStep} renderLink={renderLink} onUnlink={unlink}
+        <ListSteps research={admin} form={{ ...siteForm, tags, _stockCost: stockCost, _lotCost: lotCost, _costPerKg: costPerKg, _tradeUnit: tradeRowOf(tradeFactsMap, form)?.unit || "", _loc: loc }} orders={orders} stock={stock} weightKg={pieceKg} comparables={comparables} rate={liveUsdRate} start={steps} pickFirst={startPick} renderWhere={pieceCard} renderPlatform={platformStep} renderLink={renderLink} onUnlink={unlink}
           onUnhide={async pkey => {
             if (pkey !== "store") return;
             await showStoreProduct(form.platforms?.store?.product_id);
@@ -10801,6 +10801,7 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
   const [showForm,   setShowForm]   = useState(false);
   const [editing,    setEditing]    = useState(null);
   const [formSteps,  setFormSteps]  = useState(null);   // open the form on its listing steps (a renewal)
+  const [formPick,   setFormPick]   = useState(null);   // the places to start ticked there (Manav's choice in the Renew tab)
   const [renewCount, setRenewCount] = useState(0);      // what the Renew tab has left to decide
   const [queueCount, setQueueCount] = useState(0);      // Etsy drafts waiting to go live
   useEffect(() => { loadK(ETSY_QUEUE_KEY).then(q => setQueueCount((q || []).filter(i => i.status === "queued" || i.status === "stuck").length)).catch(() => {}); }, []);
@@ -11172,6 +11173,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     const status = row.state === "expired" ? "expired" : "active";
     let base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
     let d = {}, r = null;
+    setFormPick(plan?.verdict === "renew" && Array.isArray(plan.channels) && mode !== "edit" ? plan.channels : null);
     try {
       const tok = await getEtsyToken();
       r = await fetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`, { headers: tok ? { "X-Etsy-Token": tok } : {}, cache: "no-store" });
@@ -11232,16 +11234,49 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     return saveListingItem(tie(listingFromEtsy(d.listing, stock)), { prepend: true });
   };
   // Renewed in one click from the queue: the ERP's copy, if it has one, says so too.
-  const renewedFromQueue = (row, { price = 0, auto = false } = {}) => {
+  const renewedFromQueue = (row, { price = 0, qty = 0, auto = false } = {}) => {
     const base = listings.find(l => String(l.platforms?.etsy?.listing_id || "") === row.id);
     if (!base) return;
     patchListingItem(base, l => ({
       ...l,
       platforms: { ...(l.platforms || {}), etsy: { ...(l.platforms?.etsy || {}), status: "active" } },
       ...(price ? { price_etsy: String(price) } : {}),
+      ...(qty ? { qty: String(qty) } : {}),
       ...(auto ? { etsy_auto_renew: true } : {}),
       updated_at: now(),
     })).catch(() => {});
+  };
+  /* The stock card made or changed in the Renew tab's stock step. A new one
+     takes what the team typed (stone, shape, how many, the box) and the
+     listing's photo, in the stock screen's own SKU pattern, and is tied to
+     the listing at once. An edit keeps everything else on the card. */
+  const saveStockFromQueue = async (row, f, editId = "") => {
+    const at = new Date().toISOString(), clean = v => String(v ?? "").trim();
+    let card;
+    if (editId) {
+      const was = stock.find(x => x.id === editId);
+      if (!was) throw new Error("that stock card no longer exists");
+      card = { ...was, material: clean(f.material) || was.material, shape: clean(f.shape), qty: clean(f.qty), unit: f.unit || was.unit || "pcs",
+        qty2: clean(f.qty2), unit2: f.unit2 || was.unit2 || "kg", location: clean(f.location), updatedAt: at };
+    } else {
+      if (!clean(f.material)) throw new Error("type the stone's name");
+      const three = v => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3).padEnd(3, "X");
+      const prefix = `${three(f.material)}-${three(f.shape)}`;
+      const sku = `${prefix}-${String(stock.filter(x => String(x.sku || "").startsWith(prefix)).length + 1).padStart(3, "0")}`;
+      const photo = row.img ? String(row.img).replace(/\/il_\d+x\d+\./, "/il_570xN.") : "";
+      card = {
+        id: uid(), material: clean(f.material), shape: clean(f.shape), origin: "", size: "", grade: "", hsn: "7103",
+        qty: clean(f.qty) || "1", unit: f.unit || "pcs", qty2: clean(f.qty2), unit2: f.unit2 || "kg", weightGm: "", costPrice: "", listPrice: "",
+        location: clean(f.location), market: [], productType: "", photographed: !!photo, postedShopify: false, postedWix: false, postedEtsy: false,
+        photo, photos: photo ? [photo] : [], video: "", notes: `Made from Etsy listing ${row.id}`, addedDate: at.slice(0, 10), source: "listing",
+        sku, vendor: "", vendorId: "", region: "India", files: [], createdAt: at, updatedAt: at,
+      };
+    }
+    const next = await upsertItemK(STK_KEY, card, { prepend: !editId });
+    if (Array.isArray(next) && next.length) { setStock(next); window.dispatchEvent(new CustomEvent("ng-stock-updated", { detail: next })); }
+    // A new card, or one that moved box: the listing follows it.
+    if (!editId || clean(stock.find(x => x.id === editId)?.location) !== card.location) await linkStockFromQueue(row, card);
+    return card;
   };
 
   const removeListingItem = async id => {
@@ -11316,7 +11351,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
       showToast(`⚠️ ${e.message}`, 8000);
       return;
     }
-    setShowForm(false); setEditing(null); setFormSteps(null);
+    setShowForm(false); setEditing(null); setFormSteps(null); setFormPick(null);
     showToast(exists ? "✓ Listing updated" : "✓ Listing created");
 
     // Auto-sync any platform already linked (draft or active) + any newly checked ones
@@ -12450,7 +12485,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         {/* ══ ORDERS ══ */}
         {tab === "queue" && <EtsyQueuePanel listings={listings} onPublishNow={(l, pkey = "etsy") => handlePublish(l, pkey, { goLiveNow: true })} showToast={showToast} onCount={setQueueCount} />}
         {tab === "renew" && <RenewalQueue listings={listings} stock={stock} getToken={getEtsyToken} onRenew={renewFromQueue} showToast={showToast} who={who} onCount={setRenewCount}
-          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onRenewed={renewedFromQueue} />}
+          admin={currentUser?.role === "admin"} onLinkStock={linkStockFromQueue} onSaveStock={saveStockFromQueue} onRenewed={renewedFromQueue} />}
         {tab === "orders" && <OrdersView hideMoney={currentUser?.role !== "admin" && Array.isArray(currentUser?.hide) && currentUser.hide.includes("orderMoney")} orders={orders} listings={listings} stock={stock} showToast={showToast} onOpenInvoice={onOpenInvoice} onViewInvoicePdf={onViewInvoicePdf} onDelist={delistFromPlatform} />}
 
         {/* ══ PLATFORM TABS ══ */}
@@ -12526,6 +12561,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           who={who}
           admin={currentUser?.role === "admin"}
           startSteps={formSteps}
+          startPick={formPick}
           onSave={handleSave}
           onUnpublish={handleUnpublish}
           onPublishOne={async (listing, pkey, opts = {}) => {
@@ -12553,7 +12589,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
               throw e;
             } finally { publishingNow.current.delete(flight); }
           }}
-          onClose={() => { setShowForm(false); setEditing(null); setFormSteps(null); }}
+          onClose={() => { setShowForm(false); setEditing(null); setFormSteps(null); setFormPick(null); }}
         />
       )}
       {liveSheet && (
