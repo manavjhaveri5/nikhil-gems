@@ -320,3 +320,30 @@ export function orderedPhotos(group, detail) {
 
 // Published anywhere: a listing that has gone to a marketplace isn't rewritten from here.
 export const isPublished = l => !!l && Object.values(l.platforms || {}).some(p => p && (p.listing_id || p.id || p.product_id || p.item_id || p.status));
+
+/* ── Step 2: the listing written from the note ───────────────────────────── */
+/* What the server wrote (the Telegram bot's draft, built from the note and the
+   photos) laid over the piece's own draft. The piece keeps what it already
+   knows: its id, photos in the order chosen, video, stock card, where it came
+   from, exact or repeatable. The copy, the facts read off the note and the
+   prices come from the writer. */
+export function mergeWritten(prior, written, detail) {
+  const keep = ["id", "listing_order_id", "created_at", "images", "video", "videoEdit", "linked_stock_id", "officeLocation",
+    "platforms", "shoot_id", "photo_group_id", "shoot_note", "shoot_by", "shoot_title"];
+  const out = { ...prior };
+  for (const [k, v] of Object.entries(written || {})) {
+    if (keep.includes(k) || k === "telegram_caption" || k === "source") continue;
+    out[k] = v;
+  }
+  if (!written?.sku && prior.sku) out.sku = prior.sku;
+  if (!written?.boxNumber && prior.boxNumber) out.boxNumber = prior.boxNumber;
+  const repeat = detail?.type === "repeatable";
+  out.type = repeat ? "repeatable" : "unique";
+  out.qty = repeat ? Math.max(1, +detail.qty || +written?.qty || 1) : 1;
+  out.source = "photo-shoot";
+  out.shoot_note = String(detail?.note || prior.shoot_note || "").trim();
+  out.shoot_title = out.title;   // a title edited by hand later differs from this, and a re-approve keeps it
+  out.written_at = new Date().toISOString();
+  out.updated_at = out.written_at;
+  return out;
+}

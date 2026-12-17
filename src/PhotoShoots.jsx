@@ -22,7 +22,7 @@ import { mob, uid, loadK, upsertItemK } from "./utils.js";
 import { KEYS } from "./constants.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
-  findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, LISTINGS_KEY,
+  findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, LISTINGS_KEY,
 } from "./photoShoots.js";
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
@@ -140,6 +140,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
   const [stock, setStock] = useState(null);
   const [cards, setCards] = useState([]);
   const [busyGroup, setBusyGroup] = useState("");
+  const [writing, setWriting] = useState("");      // piece whose listing is being written
+  const [writeAll, setWriteAll] = useState(null);  // { done, total } while writing every approved piece
   const saveTimer = useRef(null);
   const detailTimers = useRef({});
   const addRef = useRef(null);
@@ -304,12 +306,52 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
           await upsertItemK(BOARD_KEY, { ...card, listingId, photos: (card.photos || []).length ? card.photos : [orderedPhotos(g, d)[0]?.url].filter(Boolean), updatedAt: new Date().toISOString() }).catch(() => {});
         }
       }
-      setDetail(g, { status: "approved", listing_id: listingId, file_ids: g.files.map(f => f.id), approved_by: who, approved_at: new Date().toISOString() });
+      const approved = setDetail(g, { status: "approved", listing_id: listingId, file_ids: g.files.map(f => f.id), approved_by: who, approved_at: new Date().toISOString() });
       mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: "approved" } }), { now: true });
       flash(`Piece ${g.n} approved: draft made in Listing Manager`);
+      // With a note, the listing is written straight away, as the Telegram bot does with a caption.
+      if (String(d.note || "").trim() && !(prior && isPublished(prior))) writeListing(g, approved);
     } catch (e) { setErr(`Couldn't approve piece ${g.n}: ${e.message}`); }
     finally { setBusyGroup(""); }
   };
+  /* Step 2: the listing written from the note by the Telegram bot's brain
+     (lib/listingDraft.js through /api/listing-manager "draft_from_note"):
+     title, description, tags, material, size and both prices (the second at
+     the live USD/INR rate). Into the ERP draft only; nothing is published. */
+  const writeListing = async (g, detail) => {
+    const d = detail || details[g.id] || {};
+    if (!d.listing_id) { flash("Approve the piece first."); return false; }
+    if (!String(d.note || "").trim()) { flash("Add a note first: what it is, size, price (the Telegram line)."); return false; }
+    setWriting(g.id);
+    try {
+      const prior = await getListingRow(d.listing_id);
+      if (!prior) throw new Error("its listing draft isn't in Listing Manager any more");
+      if (isPublished(prior)) { flash(`Piece ${g.n} is already on a marketplace: edit it in Listing Manager.`); return false; }
+      const r = await fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "draft_from_note", note: d.note, images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1 }) });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok || !out.ok) throw new Error(out.error || `the server answered ${r.status}`);
+      const next = mergeWritten(prior, out.listing, d);
+      await upsertItemK(LISTINGS_KEY, next);
+      const price = [out.priceUsd != null ? `$${out.priceUsd}` : "", out.priceInr != null ? `₹${Math.round(out.priceInr).toLocaleString("en-IN")}` : ""].filter(Boolean).join(" · ");
+      setDetail(g, { written_at: next.written_at, written_title: next.title, written_price: price, written_rate: out.converted && price ? out.rate : null,
+        write_error: out.aiFailed ? `AI copy failed (${String(out.aiFailed).slice(0, 120)}), so the title is the note. Write again to retry.` : "",
+        write_note: out.aiNote || "", write_ebay: !!out.ebay });
+      return true;
+    } catch (e) {
+      setDetail(g, { write_error: `Couldn't write the listing: ${e.message}` });
+      return false;
+    } finally { setWriting(""); }
+  };
+  const writeAllApproved = async () => {
+    const todo = groups.filter(g => statusOf(g) === "approved" && !details[g.id]?.written_at && String(details[g.id]?.note || "").trim());
+    if (!todo.length) { flash("Every approved piece with a note is already written."); return; }
+    setWriteAll({ done: 0, total: todo.length });
+    for (const g of todo) { await writeListing(g); setWriteAll(w => w && { ...w, done: w.done + 1 }); }
+    setWriteAll(null);
+    flash(`Wrote ${todo.length} listing${todo.length === 1 ? "" : "s"}`);
+  };
+
   const setStatus = (g, status) => {
     setDetail(g, { status });
     mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: status } }), { now: true });
@@ -329,6 +371,9 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
       <Header onBack={async () => { await flushSave(); onBack(); }} title={shoot.title}
         sub={`${(shoot.files || []).length} files · ${groups.length} pieces · ${approvedN} approved${left ? ` · ${left} to approve` : ""}`}
         right={<div style={{ display: "flex", gap: 8 }}>
+          {(() => { const n = groups.filter(g => statusOf(g) === "approved" && !details[g.id]?.written_at && String(details[g.id]?.note || "").trim()).length;
+            return (n > 0 || writeAll) && <button disabled={!!writeAll || !!writing} onClick={writeAllApproved} style={ghost({ opacity: writeAll ? .6 : 1 })}>
+              {writeAll ? `Writing ${Math.min(writeAll.done + 1, writeAll.total)} of ${writeAll.total}…` : `✍️ Write all (${n})`}</button>; })()}
           <button disabled={uploading} onClick={() => addRef.current?.click()} style={ghost({ opacity: uploading ? .5 : 1 })}>+ Add files</button>
           {shoot.status !== "done"
             ? <button disabled={uploading} onClick={() => { if (left && !window.confirm(`${left} piece${left === 1 ? " is" : "s are"} not approved or skipped yet. Mark the shoot done anyway?`)) return; mutate(s => ({ ...s, status: "done" }), { now: true }); }}
@@ -357,7 +402,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
               onSplit={toggleBreak} onSep={toggleSep} onUnused={f => setUnused(f, true)} onPreview={setPreview}
               onDetail={(patch, o) => setDetail(g, patch, o)}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
-              onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")} />
+              onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
+              writing={writing === g.id} onWrite={() => writeListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
@@ -445,7 +491,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings }) {
+export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite }) {
   const open = status === "suggested";
   const [label, col, bg] = STATUS[status] || STATUS.suggested;
   const photos = g.files.filter(f => f.kind === "photo");
@@ -555,10 +601,22 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               <button disabled={busy} onClick={onApprove} style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1 })}>{busy ? "Approving…" : "Approve → draft"}</button>
               <button disabled={busy} onClick={onSkip} style={ghost()}>Skip</button>
             </> : <>
-              {status === "approved" && <button onClick={onOpenListings} style={ghost({ flex: 1 })}>Open Listing Manager</button>}
+              {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>
+                {writing ? "Writing…" : d.written_at ? "✍️ Write again" : "✍️ Write listing"}</button>}
+              {status === "approved" && <button onClick={onOpenListings} style={ghost()}>Listing Manager</button>}
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
+          {status === "approved" && d.written_at && !writing && (
+            <div style={{ fontSize: 12, color: C.ink, background: C.greenBg, borderRadius: 8, padding: "6px 9px", lineHeight: 1.45 }}>
+              <div style={{ fontWeight: 700 }}>✓ {d.written_title}</div>
+              {d.written_price && <div style={{ color: C.inkMid }}>{d.written_price}{d.written_rate ? ` · converted at ₹${d.written_rate}/$ (live)` : ""}</div>}
+              {d.write_note && <div style={{ color: C.inkMid }}>AI: {d.write_note}</div>}
+              {d.write_ebay && <div style={{ color: C.inkMid }}>The note says eBay: publish it there from Listing Manager.</div>}
+              <div style={{ color: C.inkFaint }}>In Listing Manager as a draft. Nothing is published.</div>
+            </div>
+          )}
+          {status === "approved" && d.write_error && !writing && <div style={{ fontSize: 12, color: C.red }}>{d.write_error}</div>}
           {status === "approved" && d.approved_by && <div style={{ fontSize: 11, color: C.inkFaint }}>Approved by {d.approved_by}{d.approved_at ? ` · ${new Date(d.approved_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</div>}
         </div>
       </div>

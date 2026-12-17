@@ -22,6 +22,7 @@ import { draftFixes } from "../lib/raj-fixes.js";
 import { EE_SECTIONS, eeSectionFor } from "../lib/eeSections.js";
 import { ETSY_CATEGORIES, SHAPES } from "../lib/listingCategories.js";
 import { girtonTick, sirTelegram } from "../lib/girton.js";
+import { parseListingCaption, aiListingDraft, buildListingDraft, usdInrRate } from "../lib/listingDraft.js";
 import { decide as girtonDecide } from "../lib/girton-proposals.js";
 
 const MEDIA_BUCKET = "ng-media";
@@ -2328,6 +2329,31 @@ async function listingHandler(req, res) {
       const { check, channel, items } = req.body || {};
       try { return res.json({ ok: true, ...(await draftFixes({ check, channel, items: Array.isArray(items) ? items : [], aiJson })) }); }
       catch (e) { return res.status(400).json({ error: e.message }); }
+    }
+
+    /* ── Photos module: write a piece's listing from its note ──────────────
+       Step 2 of the Photos module. The same brain as the Telegram bot
+       (lib/listingDraft.js): the note read as the bot reads a caption, the AI
+       copy from the photos, the draft built the bot's way. It only returns the
+       draft; the browser merges it into the piece's ERP draft. Nothing goes to
+       Etsy, eBay or the shops, exactly as the bot does today. Exact or
+       repeatable is the piece's own choice, whatever the note's count says. */
+    if (action === "draft_from_note") {
+      const note = String(body.note || "").trim();
+      if (!note) return res.status(400).json({ error: "The piece has no note to write from." });
+      const imageUrls = (Array.isArray(body.images) ? body.images : []).filter(u => typeof u === "string" && /^https:\/\//.test(u)).slice(0, 4);
+      const parsed = parseListingCaption(note);
+      if (body.type === "repeatable") parsed.qty = Math.max(2, +body.qty || +parsed.qty || 2);
+      else if (body.type === "unique") parsed.qty = 1;
+      let ai = null, aiFailed = "";
+      try {
+        ai = await aiListingDraft({ caption: parsed.text || parsed.raw, imageUrls, hints: parsed, feature: "photo-shoot-listing" });
+        if (!ai) aiFailed = "OPENAI_KEY is not set";
+      } catch (e) { aiFailed = e.message || "unknown error"; console.error("Photos listing AI failed:", e.message); }
+      const fx = await usdInrRate();
+      const draft = buildListingDraft({ rate: fx.rate, parsed, ai, images: imageUrls.map(url => ({ url })), source: "photo-shoot" });
+      return res.json({ ok: true, listing: draft.listing, category: draft.category?.label || "", priceUsd: draft.priceUsd, priceInr: draft.priceInr,
+        converted: draft.converted, rate: fx.rate, rateLive: fx.live, ebay: !!parsed.ebay, aiFailed, aiNote: ai?.notes_for_seller || "" });
     }
 
     if (action === "ai_generate") {
