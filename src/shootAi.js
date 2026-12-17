@@ -6,7 +6,7 @@
    at and counting colours is not.
 
    What is sent is small: the thumbnails, tiled into a few contact sheets with
-   each shot's number drawn on it, in one request to the ERP's own AI route
+   each shot's number drawn on it (12 a sheet), in one request to the ERP's own AI route
    (/api/claude, which the meter counts under this file's name). Never the full
    photos. It answers with which numbers are the same piece and which are blank
    frames. The person still checks the grid: this only saves the first pass.
@@ -14,14 +14,15 @@
 import { fetchWithRetry } from "./aiClient.js";
 import { DEMO_MODE } from "./utils.js";
 
-const COLS = 6, ROWS = 5, TILE = 236, PER = COLS * ROWS;
+const COLS = 4, ROWS = 3, TILE = 380, PER = COLS * ROWS;   // 12 a sheet: large enough to tell two similar stones apart
 const MODEL = "gpt-4.1";
 
 const SYSTEM = `You sort a product photo shoot of crystals, minerals and carvings into pieces.
 You are given contact sheets. Every tile is one shot, in the order it was taken, with its number in the corner. A tile marked ▶ is a frame from a video.
 Group the tiles that show the same physical specimen.
-- One specimen is shot several times in a row from different angles, usually ending with one or two videos. Different angles of one specimen can look quite different; a new specimen differs in shape, colour AND texture.
-- The same specimen can come back later in the shoot, even against another background. Put those tiles in the same group.
+- THE ORDER MATTERS MOST. The photographer takes one specimen at a time: a few photos, then its video (sometimes two), then the next specimen. So a piece is a run of neighbouring tiles, and a video belongs with the photos just before it. After a video, the next photo is normally a new specimen.
+- Different angles of one specimen can look quite different, and two different specimens of the same mineral can look alike. When unsure, trust the order: keep neighbouring tiles together, and never take some tiles out of a run to put them with a piece elsewhere.
+- Only when a whole run is clearly the same specimen as an earlier one (shot again, perhaps against another background) do the two runs share a group.
 - Two specimens of the same mineral are still two pieces if their shapes differ.
 - A tile with no specimen in it (a bare wall, a covered lens, an empty hand, a blur) is "blank".
 Every tile number appears exactly once, in a piece or in blank.
@@ -33,7 +34,7 @@ async function tileOf(f) {
   try { const r = await fetch(src, { mode: "cors" }); return r.ok ? await createImageBitmap(await r.blob()) : null; } catch { return null; }
 }
 
-// The shoot as contact sheets: 30 shots a sheet, each with its number on it.
+// The shoot as contact sheets: 12 shots a sheet, each with its number on it.
 export async function contactSheets(files, onProgress) {
   const sheets = [];
   let done = 0;
@@ -49,9 +50,9 @@ export async function contactSheets(files, onProgress) {
       if (b) { const side = Math.min(b.width, b.height); x.drawImage(b, (b.width - side) / 2, (b.height - side) / 2, side, side, px + 2, py + 2, TILE - 4, TILE - 4); b.close?.(); }
       else { x.fillStyle = "#ddd"; x.fillRect(px + 2, py + 2, TILE - 4, TILE - 4); }
       const label = `${at + i + 1}${f.kind === "video" ? " ▶" : ""}`;
-      x.font = "bold 30px sans-serif"; x.textBaseline = "top";
+      x.font = "bold 34px sans-serif"; x.textBaseline = "top";
       const w = x.measureText(label).width + 14;
-      x.fillStyle = "#000"; x.fillRect(px + 2, py + 2, w, 38);
+      x.fillStyle = "#000"; x.fillRect(px + 2, py + 2, w, 44);
       x.fillStyle = "#fff"; x.fillText(label, px + 9, py + 6);
     });
     sheets.push(cv.toDataURL("image/jpeg", 0.82).split(",")[1]);
@@ -78,6 +79,38 @@ export function readNumbers(text, n) {
   return { pieces, blank: blank.sort((a, b) => a - b) };
 }
 
+/* The order the shoot was taken in is held to, whatever the model said: one
+   piece at a time, photos then its video. A stretch of the shoot runs from
+   after one video to the end of the next. If the model took some shots out of
+   a stretch and sent them to a piece that lives elsewhere, while their
+   neighbours stayed in a piece of this stretch, they are brought back to the
+   neighbour's piece. A whole stretch given to an earlier piece (the stone shot
+   again) is left alone. kinds: "photo" | "video" for shot 1..n. */
+export function holdOrder({ pieces, blank }, kinds) {
+  const n = kinds.length, at = new Array(n + 1).fill(-1);
+  pieces.forEach((p, i) => p.forEach(v => { at[v] = i; }));
+  let from = 1;
+  for (let v = 1; v <= n; v++) {
+    const ends = v === n || (kinds[v - 1] === "video" && kinds[v] !== "video");
+    if (!ends) continue;
+    const run = []; for (let k = from; k <= v; k++) if (at[k] >= 0) run.push(k);
+    from = v + 1;
+    // A piece is at home in this stretch when all its shots are in it.
+    const inRun = new Map(); run.forEach(k => inRun.set(at[k], (inRun.get(at[k]) || 0) + 1));
+    const home = new Set([...inRun].filter(([i, c]) => c === pieces[i].length).map(([i]) => i));
+    if (!home.size || home.size === inRun.size) continue;
+    for (const k of run) {
+      if (home.has(at[k])) continue;
+      let best = -1, gap = Infinity;
+      for (const j of run) if (home.has(at[j]) && Math.abs(j - k) < gap) { gap = Math.abs(j - k); best = at[j]; }
+      if (best >= 0) at[k] = best;
+    }
+  }
+  const out = new Map();
+  for (let v = 1; v <= n; v++) if (at[v] >= 0) { if (!out.has(at[v])) out.set(at[v], []); out.get(at[v]).push(v); }
+  return { pieces: [...out.values()].sort((a, b) => a[0] - b[0]), blank };
+}
+
 /* files: the shoot's shots in file-name order. Answers { pieces: [[file ids]],
    blank: [file ids], usage }. Throws when it couldn't be done; the caller falls
    back to the rough guess. Not run in the demo, which would spend real money. */
@@ -101,7 +134,7 @@ export async function aiNumber(files, onProgress) {
   }, { tries: 1, timeoutMs: 150000 });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.error) throw new Error(body.error?.message || `the AI route answered ${res.status}`);
-  const { pieces, blank } = readNumbers(body.content?.[0]?.text, files.length);
+  const { pieces, blank } = holdOrder(readNumbers(body.content?.[0]?.text, files.length), files.map(f => f.kind));
   const id = v => files[v - 1].id;
   return { pieces: pieces.map(p => p.map(id)), blank: blank.map(id), usage: body.usage || null, model: body.model || MODEL };
 }
