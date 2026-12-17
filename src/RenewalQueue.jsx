@@ -28,10 +28,9 @@ export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" 
 const LATER_DAYS = 10;
 const resting = p => p?.verdict === "later" && Date.parse(p.until || "") > Date.now();
 const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
-/* A "don't renew" with a note is work for Madiha (delete it if it isn't in
-   stock, move it to trade…): it stays on her list until she marks it done. */
-const task = p => p?.verdict === "skip" && !!p.note && !p.done;
-const remark = p => p?.verdict === "renew" || task(p);
+/* What the team works on: only what Manav said to renew. A "don't renew" is
+   a skip and nothing more; its note stays with it under Done. */
+const remark = p => p?.verdict === "renew";
 /* The queue carries Etsy's small thumbnail; the review shows the photo at full
    quality, the file exactly as it was uploaded to Etsy. */
 const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_fullxfull.");
@@ -535,14 +534,6 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
       throw e;
     }
   };
-  // Madiha has done what the note asked: off her list, the skip stays.
-  const taskDone = async plan => {
-    const item = { ...plan, done: true, doneBy: who, doneAt: new Date().toISOString() };
-    const was = plans;
-    setPlans(list => list.map(x => String(x.id) === String(plan.id) ? item : x));
-    try { await upsertItemK(PLANS_KEY, item); }
-    catch (e) { setPlans(was); showToast?.(`⚠ Couldn't save: ${e.message}`); }
-  };
   const unskip = async id => {
     const was = decisions;
     setDecisions(list => list.filter(x => String(x.id) !== String(id)));
@@ -562,7 +553,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   };
   // Renewed from here once, and expired again since (four months on): back in the queue.
   const again = row => { const d = decided.get(row.id); return d?.decision === "renewed" && row.state === "expired" && row.ends * 1000 > Date.parse(d.at); };
-  const open = row => (!decided.has(row.id) || again(row) || task(planById.get(row.id))) && !doneHere(row) && !movedToEE(row);
+  const open = row => (!decided.has(row.id) || again(row)) && !doneHere(row) && !movedToEE(row);
   // Ending ones that renew themselves already need nothing.
   const lists = useMemo(() => ({
     expired: (data?.expired || []).filter(open),
@@ -918,7 +909,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           {!visible.length && <div style={{ padding: 36, textAlign: "center", color: C.inkMid, fontSize: 14 }}>{q ? "Nothing matches that search." : "Nothing left to do. 🎉"}</div>}
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {visible.slice(0, shown).map(j => <StepCard key={j.row.id} j={j} admin={admin} stock={stock} busy={renewing === j.row.id} opening={opening === j.row.id}
-              onRenewNow={() => renewNow(j)} onFull={() => renew(j, "edit")} onTaskDone={() => taskDone(j.plan)} onLink={card => linkStock(j, card)} onProblem={text => reportProblem(j.plan, text)}
+              onRenewNow={() => renewNow(j)} onFull={() => renew(j, "edit")} onLink={card => linkStock(j, card)} onProblem={text => reportProblem(j.plan, text)}
               who={who} showToast={showToast} onUpload={(o, step) => uploadMedia(j.row, o, step)} onDims={d => setDims(j.row, d)} onPatch={p => patchPlan(j.plan, p)} />)}
           </div>
           {more(false)}
@@ -1202,14 +1193,13 @@ function LinkTool({ row, stock, onLink }) {
    is always "Renew on Etsy", one press, and it opens when the others are
    done. Nothing here to decide: Manav chose, the card says, the system does
    the Etsy side. */
-function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onTaskDone, onLink, onProblem, who, showToast, onUpload, onDims, onPatch }) {
+function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onLink, onProblem, who, showToast, onUpload, onDims, onPatch }) {
   const { row, card, plan } = j;
   const phone = mob();
-  const todo = task(plan);
   const expired = row.state === "expired";
   const wantPhotos = !!plan.reshoot && plan.shootPhoto !== false, wantVideo = !!plan.reshoot && plan.shootVideo !== false;
   const newPrice = +plan.price > 0 && Math.round(+plan.price) !== Math.round(+row.price) ? Math.round(+plan.price) : 0;
-  const steps = todo ? [] : [
+  const steps = [
     plan.link && { key: "link", title: "Find the piece and pick its stock card", done: !!card,
       said: card ? [card.sku || card.material, card.location && `📍 ${card.location}`].filter(Boolean).join(" · ") : "" },
     plan.dims && { key: "dims", title: "Measure it and type the size", done: !!plan.dimsSet, said: plan.dimsSet || "" },
@@ -1240,7 +1230,7 @@ function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onTaskDo
   const big = { padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy || opening ? "wait" : "pointer", width: phone ? "100%" : "auto" };
   const link = { border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12, cursor: "pointer", textDecoration: "underline" };
   return (
-    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `4px solid ${plan.problem ? C.amber : todo ? C.red : C.blue}`, borderRadius: 12, padding: phone ? 12 : 16 }}>
+    <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderLeft: `4px solid ${plan.problem ? C.amber : C.blue}`, borderRadius: 12, padding: phone ? 12 : 16 }}>
       {plan.problem && <div style={{ background: C.amberBg, color: C.ink, borderRadius: 10, padding: "9px 12px", fontSize: 14, marginBottom: 10, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
         <span style={{ flex: 1, minWidth: 180 }}>⚠ <b>{byName(plan.problemBy)}:</b> {plan.problem}</span>
         <button type="button" onClick={() => onPatch({ problem: "" })} style={{ border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "5px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Sorted</button>
@@ -1255,20 +1245,14 @@ function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onTaskDo
           <a href={row.url} target="_blank" rel="noreferrer" style={{ fontSize: 15, fontWeight: 800, color: C.ink, textDecoration: "none", lineHeight: 1.3,
             display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{unescape(row.title)}</a>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
-            {(card || !todo) && <span style={{ background: card?.location ? C.ink : C.amberBg, color: card?.location ? "#FAF0DC" : C.amber, borderRadius: 8, padding: "3px 10px", fontSize: 13, fontWeight: 800, whiteSpace: "nowrap" }}>
-              {card?.location ? `📍 ${card.location}` : card ? "No box on its card" : "No stock card yet"}</span>}
+            <span style={{ background: card?.location ? C.ink : C.amberBg, color: card?.location ? "#FAF0DC" : C.amber, borderRadius: 8, padding: "3px 10px", fontSize: 13, fontWeight: 800, whiteSpace: "nowrap" }}>
+              {card?.location ? `📍 ${card.location}` : card ? "No box on its card" : "No stock card yet"}</span>
             <span style={{ fontSize: 12.5, color: C.inkMid }}>{[card && (card.sku || card.material), inr(row.price)].filter(Boolean).join(" · ")}</span>
-            {!todo && <span style={{ fontSize: 12.5, color: C.inkFaint }}>{ready ? "Ready to renew" : `Step ${nDone + 1} of ${steps.length + 1}`}</span>}
+            <span style={{ fontSize: 12.5, color: C.inkFaint }}>{ready ? "Ready to renew" : `Step ${nDone + 1} of ${steps.length + 1}`}</span>
           </div>
         </div>
       </div>
 
-      {todo ? (
-        <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-          <div style={{ flex: 1, minWidth: 180, fontSize: 14.5, fontWeight: 700, color: C.red }}>✕ Don't renew this one. Do what the comment says, then press Done.</div>
-          <button type="button" onClick={onTaskDone} style={big}>✓ Done</button>
-        </div>
-      ) : <>
         {steps.map((st, n) => (
           <div key={st.key} style={{ borderTop: `1px solid ${C.border}` }}>
             {head(n + 1, st.key, st.title, st.done, st.said)}
@@ -1288,7 +1272,6 @@ function StepCard({ j, admin, stock, busy, opening, onRenewNow, onFull, onTaskDo
             {!ready && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 6 }}>{admin ? "The steps above aren't done yet. You can still renew it." : "Finish the steps above first."}</div>}
           </div>}
         </div>
-      </>}
       <div style={{ display: "flex", gap: 16, marginTop: 10, flexWrap: "wrap" }}>
         {!plan.problem && prob == null && <button type="button" onClick={() => setProb("")} style={link}>Problem? Tell Manav</button>}
         <button type="button" onClick={onFull} disabled={opening} style={link}>Open the full listing</button>
