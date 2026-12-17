@@ -10802,6 +10802,17 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
   const [editing,    setEditing]    = useState(null);
   const [formSteps,  setFormSteps]  = useState(null);   // open the form on its listing steps (a renewal)
   const [formPick,   setFormPick]   = useState(null);   // the places to start ticked there (Manav's choice in the Renew tab)
+  /* Photos hands a piece over to be posted ("Post it", src/PhotoShoots.jsx):
+     its listing opens on the "where" step with the places chosen there ticked. */
+  useEffect(() => {
+    if (!loaded) return;
+    let want = null;
+    try { want = JSON.parse(sessionStorage.getItem("ng-lm-post") || "null"); sessionStorage.removeItem("ng-lm-post"); } catch { /* nothing handed over */ }
+    if (!want?.id || Date.now() - (want.at || 0) > 120000) return;
+    const l = listings.find(x => x.id === want.id);
+    if (!l) { showToast("That piece's listing isn't in Listing Manager yet: refresh and open it from the list.", 7000); return; }
+    setEditing(l); setFormSteps("where"); setFormPick(Array.isArray(want.pick) && want.pick.length ? want.pick : null); setShowForm(true); setTab("all");
+  }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   // The usual Etsy sale, for the Renew sheet's "buyer pays": the store's setting, 25% until it is read.
   const [etsySalePct, setEtsySalePct] = useState(25);
   const [storeCfgQ, setStoreCfgQ] = useState({});

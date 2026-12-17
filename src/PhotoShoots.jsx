@@ -15,6 +15,13 @@
    the browser; still no AI), the sort is shown, and it is approved or changed
    before the piece cards appear: src/ShootSort.jsx, src/shootSort.js.
 
+   The piece card now follows Listing Manager's order (Sir, 17 Dec 2026; the
+   steps are in src/PiecePanel.jsx): AI says what the piece is and the person
+   confirms it, its stock card is linked or made (and its gaps filled), size
+   and weight, then price and where to list. Approve makes and writes the
+   listing; "Post it" carries on in Listing Manager with those places ticked.
+   The Team Board card is no longer asked for.
+
    Each piece gets a note (what used to go in the folder name; it can be the
    Telegram line, "Amethyst sphere 60mm $45 box A12", for step 2 to read),
    exact or repeatable, and optionally its stock card and Team Board card.
@@ -32,6 +39,8 @@ import {
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
 import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
+import { NameStep, StockStep, PriceStep, missingToList, placesOf, priceOf, noteWithPrice } from "./PiecePanel.jsx";
+import { aiNames } from "./shootAi.js";
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
 const BOARD_KEY = "ng-team-board-v1";
@@ -140,6 +149,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
   const [shoot, setShootState] = useState(null);
   const shootRef = useRef(null);
   const [details, setDetails] = useState({});
+  const detailsRef = useRef({});   // the same, readable at once after a save (see setDetail)
   const [err, setErr] = useState("");
   const [toast, setToast] = useState("");
   const [job, setJob] = useState(null);           // the upload under way
@@ -186,7 +196,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
       Promise.all([getShoot(id), getGroups(id)]).then(([s, gs]) => {
         if (!s) { setErr("This shoot isn't there any more."); return; }
         shootRef.current = s; setShootState(s);
-        setDetails(Object.fromEntries(gs.map(g => [g.id, g])));
+        detailsRef.current = Object.fromEntries(gs.map(g => [g.id, g]));
+        setDetails(detailsRef.current);
       }).catch(e => setErr(e.message));
     }
     loadK(BOARD_KEY).then(b => setCards((Array.isArray(b) ? b : []).filter(c => c?.kind === "shoot" && normStage(c.stage) !== "listed"))).catch(() => {});
@@ -291,13 +302,84 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
   const sort = useShootSort({ shoot, shootRef, mutate, busy: !!job && !job.finished });
 
   const setDetail = (g, patch, { debounce = false } = {}) => {
-    const cur = details[g.id] || { id: g.id, shoot_id: shoot.id, first: g.first, status: "suggested", type: "unique", qty: 1, note: "" };
+    /* From the ref, not this render's copy: approving and then writing the
+       listing saves twice in one go, and the second save must build on the
+       first (it used to put the piece back to "to approve"). */
+    const cur = detailsRef.current[g.id] || details[g.id] || { id: g.id, shoot_id: shoot.id, first: g.first, status: "suggested", type: "unique", qty: 1, note: "" };
     const next = { ...cur, ...patch };
+    detailsRef.current = { ...detailsRef.current, [g.id]: next };
     setDetails(d => ({ ...d, [g.id]: next }));
     clearTimeout(detailTimers.current[g.id]);
     const write = () => saveGroup(next).catch(e => setErr(`Not saved: ${e.message}`));
     if (debounce) detailTimers.current[g.id] = setTimeout(write, 900); else write();
     return next;
+  };
+
+  /* A stock card made here, or a linked one's gaps filled (cost price, vendor,
+     where it is kept). The same card Inventory keeps: src/ListingManagerApp.jsx
+     makes them this way from the Renew tab. */
+  const saveStock = async (g, f, editId) => {
+    const list = stock || [], at = new Date().toISOString(), clean = v => String(v ?? "").trim();
+    let card;
+    if (editId) {
+      const was = list.find(x => x.id === editId);
+      if (!was) throw new Error("that stock card no longer exists");
+      card = { ...was, updatedAt: at };
+      for (const k of ["costPrice", "vendor", "location"]) if (clean(f[k]) && !clean(was[k])) card[k] = k === "costPrice" ? clean(f[k]).replace(/[^\d.]/g, "") : clean(f[k]);
+    } else {
+      if (!clean(f.material)) throw new Error("type the stone's name");
+      const three = v => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3).padEnd(3, "X");
+      const prefix = `${three(f.material)}-${three(f.shape)}`;
+      const d = details[g.id] || {}, photo = orderedPhotos(g, d)[0]?.url || "";
+      card = {
+        id: uid(), material: clean(f.material), shape: clean(f.shape), origin: "", size: measuresOf(d).size || "", grade: "", hsn: "7103",
+        qty: clean(f.qty) || "1", unit: "pcs", qty2: "", unit2: "kg", weightGm: clean(d.weight_g), costPrice: clean(f.costPrice).replace(/[^\d.]/g, ""), listPrice: "",
+        location: clean(f.location), market: [], productType: "", photographed: !!photo, postedShopify: false, postedWix: false, postedEtsy: false,
+        photo, photos: photo ? [photo] : [], video: "", notes: `Made in Photos from shoot ${shoot.title}, piece ${g.n}`, addedDate: at.slice(0, 10), source: "photo-shoot",
+        sku: `${prefix}-${String(list.filter(x => String(x.sku || "").startsWith(prefix)).length + 1).padStart(3, "0")}`,
+        vendor: clean(f.vendor), vendorId: "", region: "India", files: [], createdAt: at, updatedAt: at,
+      };
+    }
+    const next = await upsertItemK(KEYS.stock, card, { prepend: !editId });
+    const all = Array.isArray(next) && next.length ? next.filter(x => x && !x.soldDate) : editId ? list.map(x => x.id === card.id ? card : x) : [card, ...list];
+    setStock(all);
+    if (Array.isArray(next) && next.length) window.dispatchEvent(new CustomEvent("ng-stock-updated", { detail: next }));
+    return card;
+  };
+
+  /* What each open piece is, said by AI in one line for the person to confirm
+     (src/shootAi.js). Once, when the numbering has just been approved; the
+     header's button asks again for any piece still without a line. */
+  const [naming, setNaming] = useState(false);
+  const namedOnce = useRef(false);
+  const unnamed = () => groups.filter(g => statusOf(g) === "suggested" && !String(details[g.id]?.note || "").trim() && g.files.some(f => f.kind === "photo"));
+  const nameThem = async () => {
+    const todo = unnamed();
+    if (!todo.length || naming) return;
+    setNaming(true);
+    try {
+      const names = await aiNames(todo.map(g => ({ n: g.n, cover: orderedPhotos(g, details[g.id] || {})[0] || g.files[0] })));
+      let n = 0;
+      // A line typed while AI was looking stays.
+      for (const g of todo) if (names[g.n] && !String(detailsRef.current[g.id]?.note || "").trim()) { setDetail(g, { note: names[g.n], note_ai: true, note_ok: false }); n++; }
+      flash(`AI named ${n} piece${n === 1 ? "" : "s"}: check each line and press ✓ Right.`);
+    } catch (e) { if (!/not run in the demo/.test(e.message)) flash(`AI couldn't name the pieces (${String(e.message).slice(0, 80)}). Type them, or try "Name the pieces".`); }
+    finally { setNaming(false); }
+  };
+  useEffect(() => {
+    if (!shoot || sort.active || !shoot.sort_ok || shoot.named_at || shoot.status === "done" || namedOnce.current || !groups.length) return;
+    namedOnce.current = true;
+    if (!unnamed().length) return;
+    mutate(x => ({ ...x, named_at: new Date().toISOString() }), { now: true });   // by itself only once a shoot; the button asks again
+    nameThem();
+  }, [shoot, sort.active, groups]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // On to posting: Listing Manager opens this piece's listing on its "where" step, the chosen places ticked.
+  const postIt = g => {
+    const d = details[g.id] || {};
+    if (!d.listing_id) return;
+    try { sessionStorage.setItem("ng-lm-post", JSON.stringify({ id: d.listing_id, pick: placesOf(d), at: Date.now() })); } catch { /* opens Listing Manager all the same */ }
+    onOpenModule?.("etsy");
   };
 
   const loadStock = () => { if (!stock) loadK(KEYS.stock).then(s => setStock((Array.isArray(s) ? s : []).filter(x => x && !x.soldDate))).catch(() => setStock([])); };
@@ -309,6 +391,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
     if (!photos.length) { flash("A listing needs at least one photo."); return; }
     if (videos.length > 1 && !d.video_id && !d.video_url) { flash("This piece has two videos: choose one, or join them."); return; }
     // An exact piece is one stone: it needs its stock card, its three sides and its weight (Sir, 17 Dec).
+    const need = missingToList(d);
+    if (need.length) { setDetail(g, { show_missing: true }); flash(`Piece ${g.n} still needs ${need.join(", ").replace(/, ([^,]*)$/, " and $1")}.`); return; }
     if ((d.type || "unique") === "unique") {
       const miss = missingForExact(d);
       if (miss.length) { setDetail(g, { show_missing: true }); flash(`Exact piece ${g.n} needs its ${miss.join(", ").replace(/, ([^,]*)$/, " and $1")} before it can be approved.`); return; }
@@ -333,7 +417,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
       }
       const approved = setDetail(g, { status: "approved", listing_id: listingId, file_ids: g.files.map(f => f.id), approved_by: who, approved_at: new Date().toISOString() });
       mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: "approved" } }), { now: true });
-      flash(`Piece ${g.n} approved: draft made in Listing Manager`);
+      flash(`Piece ${g.n} approved: writing its listing…`);
       // With a note, the listing is written straight away, as the Telegram bot does with a caption.
       if (String(d.note || "").trim() && !(prior && isPublished(prior))) writeListing(g, approved);
     } catch (e) { setErr(`Couldn't approve piece ${g.n}: ${e.message}`); }
@@ -346,18 +430,19 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
   const writeListing = async (g, detail) => {
     const d = detail || details[g.id] || {};
     if (!d.listing_id) { flash("Approve the piece first."); return false; }
-    if (!String(d.note || "").trim()) { flash("Add a note first: what it is, size, price (the Telegram line)."); return false; }
+    if (!String(d.note || "").trim()) { flash("Say what it is first."); return false; }
     setWriting(g.id);
     try {
       const prior = await getListingRow(d.listing_id);
       if (!prior) throw new Error("its listing draft isn't in Listing Manager any more");
       if (isPublished(prior)) { flash(`Piece ${g.n} is already on a marketplace: edit it in Listing Manager.`); return false; }
       const r = await fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "draft_from_note", note: d.note, images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1,
+        body: JSON.stringify({ action: "draft_from_note", note: noteWithPrice(d), images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1,
           weight: measuresOf(d).weight, dimensions: measuresOf(d).dimensions, size: measuresOf(d).size }) });
       const out = await r.json().catch(() => ({}));
       if (!r.ok || !out.ok) throw new Error(out.error || `the server answered ${r.status}`);
-      const next = mergeWritten(prior, out.listing, d);
+      // Where it is to be listed goes with it, for Listing Manager's steps to start ticked.
+      const next = { ...mergeWritten(prior, out.listing, d), publish_to: placesOf(d) };
       await upsertItemK(LISTINGS_KEY, next);
       const price = [out.priceUsd != null ? `$${out.priceUsd}` : "", out.priceInr != null ? `₹${Math.round(out.priceInr).toLocaleString("en-IN")}` : ""].filter(Boolean).join(" · ");
       setDetail(g, { written_at: next.written_at, written_title: next.title, written_price: price, written_rate: out.converted && price ? out.rate : null,
@@ -410,6 +495,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
           {(() => { const n = groups.filter(g => statusOf(g) === "approved" && !details[g.id]?.written_at && String(details[g.id]?.note || "").trim()).length;
             return (n > 0 || writeAll) && <button disabled={!!writeAll || !!writing} onClick={writeAllApproved} style={ghost({ opacity: writeAll ? .6 : 1 })}>
               {writeAll ? `Writing ${Math.min(writeAll.done + 1, writeAll.total)} of ${writeAll.total}…` : `✍️ Write all (${n})`}</button>; })()}
+          {!sort.active && unnamed().length > 0 && shoot.status !== "done" && <button disabled={naming} onClick={nameThem} style={ghost({ opacity: naming ? .6 : 1 })}>{naming ? "Naming…" : `✨ Name the pieces (${unnamed().length})`}</button>}
           <button disabled={uploading} onClick={() => addRef.current?.click()} style={ghost({ opacity: uploading ? .5 : 1 })}>+ Add files</button>
           {shoot.status !== "done"
             ? <button disabled={uploading} onClick={() => { if (left && !window.confirm(`${left} piece${left === 1 ? " is" : "s are"} not approved or skipped yet. Mark the shoot done anyway?`)) return; mutate(s => ({ ...s, status: "done" }), { now: true }); }}
@@ -442,7 +528,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
               onDetail={(patch, o) => setDetail(g, patch, o)}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g)} who={who} onReshot={r => reshot(g, r)} />
+              writing={writing === g.id} onWrite={() => writeListing(g)} who={who} onReshot={r => reshot(g, r)}
+              naming={naming} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => postIt(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
@@ -530,7 +617,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot }) {
+export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -584,8 +671,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
         </div>
 
         <div style={{ width: mob ? "100%" : 330, flexShrink: 0, display: "grid", gap: 9, alignContent: "start" }}>
-          <textarea value={d.note || ""} disabled={!open} placeholder="Note (what went in the folder name), e.g. Amethyst sphere 60mm $45 box A12"
-            onChange={e => onDetail({ note: e.target.value }, { debounce: true })} rows={2} style={{ ...FI, resize: "vertical", minHeight: 52 }} />
+          <NameStep d={d} open={open} naming={naming} onDetail={onDetail} />
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             {[["unique", "Exact"], ["repeatable", "Repeatable"]].map(([v, l]) => (
               <button key={v} disabled={!open} onClick={() => onDetail({ type: v })}
@@ -593,6 +679,8 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             ))}
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
+
+          <StockStep d={d} open={open} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} />
 
           {(() => {
             const exact = (d.type || "unique") === "unique";
@@ -620,45 +708,6 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             );
           })()}
 
-          {d.stock_id
-            ? <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: C.ink, background: C.card, borderRadius: 8, padding: "6px 9px" }}>
-                <span style={{ flex: 1 }}>📦 {d.stock_label}{d.stock_location ? ` · ${d.stock_location}` : ""}</span>
-                {open && <button onClick={() => onDetail({ stock_id: "", stock_label: "", stock_location: "", stock_sku: "", stock_material: "", stock_size: "" })} style={mini}>×</button>}
-              </div>
-            : open && <div style={{ position: "relative" }}>
-                <input value={q} onFocus={loadStock} onChange={e => setQ(e.target.value)}
-                  placeholder={(d.type || "unique") === "unique" ? "Stock card (needed for exact): stone, SKU or box" : "Stock card (optional): stone, SKU or box"}
-                  style={{ ...FI, ...((d.type || "unique") === "unique" && d.show_missing ? { borderColor: C.red, background: C.redBg } : {}) }} />
-                {q && (
-                  <div style={{ position: "absolute", left: 0, right: 0, top: "100%", zIndex: 10, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, boxShadow: "0 8px 24px rgba(0,0,0,.12)", maxHeight: 240, overflow: "auto" }}>
-                    {!stock && <div style={{ padding: 8, fontSize: 12, color: C.inkFaint }}>Loading stock…</div>}
-                    {stock && !hits.length && <div style={{ padding: 8, fontSize: 12, color: C.inkFaint }}>No card matches.</div>}
-                    {hits.map(s => (
-                      <div key={s.id} onClick={() => { onDetail({ stock_id: s.id, stock_label: stockText(s), stock_location: s.location || "", stock_sku: s.sku || "", stock_material: s.material || "", stock_size: s.size || "", ...(s.unit === "pcs" && +s.qty > 1 && d.type === "repeatable" ? { qty: +s.qty } : {}) }); setQ(""); }}
-                        style={{ padding: "7px 9px", fontSize: 12.5, cursor: "pointer", borderBottom: `1px solid ${C.border}` }}>
-                        {stockText(s)} <span style={{ color: C.inkFaint }}>{[s.location, s.sku, s.qty ? `${s.qty} ${s.unit || ""}` : ""].filter(Boolean).join(" · ")}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>}
-
-          {cards.length > 0 && (open || d.board_card_id) && (
-            <select value={d.board_card_id || ""} disabled={!open} onChange={e => {
-              const c = cards.find(x => x.id === e.target.value);
-              const fill = {};
-              if (c) {
-                const cm = (c.dimUnit || "cm") === "cm";
-                if (!d.dim_l && c.dimL) Object.assign(fill, { dim_l: String(c.dimL), dim_w: String(c.dimW || ""), dim_h: String(c.dimH || ""), dim_unit: cm ? "cm" : "mm" });
-                if (!d.weight_g && +c.weight > 0) fill.weight_g = String(c.weight);
-              }
-              onDetail({ board_card_id: e.target.value, ...fill });
-            }} style={FI}>
-              <option value="">Team Board card (optional)</option>
-              {cards.map(c => <option key={c.id} value={c.id}>{c.title || c.stockLabel || "Photography card"}</option>)}
-            </select>
-          )}
-
           {videos.length > 1 && (
             <div style={{ background: C.card, borderRadius: 8, padding: "7px 9px", fontSize: 12.5 }}>
               <div style={{ fontWeight: 700, color: C.ink, marginBottom: 5 }}>Two videos: choose one or join them</div>
@@ -675,16 +724,19 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             </div>
           )}
 
-          <div style={{ display: "flex", gap: 8 }}>
+          <PriceStep d={d} open={open} stock={stock} onDetail={onDetail} />
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {open ? <>
-              <button disabled={busy} onClick={onApprove} style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1 })}>{busy ? "Approving…" : "Approve → draft"}</button>
+              <button disabled={busy} onClick={onApprove} style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1 })}>{busy ? "Approving…" : "Approve → make the listing"}</button>
               <button disabled={busy} onClick={() => setReshootOpen(v => !v)} title="New photos of a piece that is listed already: put them on that listing"
                 style={ghost(reshootOpen ? { borderColor: C.blue, color: C.blue } : {})}>Reshoot of…</button>
               <button disabled={busy} onClick={onSkip} style={ghost()}>Skip</button>
             </> : <>
               {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>
                 {writing ? "Writing…" : d.written_at ? "✍️ Write again" : "✍️ Write listing"}</button>}
-              {status === "approved" && <button onClick={onOpenListings} style={ghost()}>Listing Manager</button>}
+              {status === "approved" && <button disabled={writing || !d.written_at} onClick={onPost} title="Carry on in Listing Manager: its listing opens with the places you chose ticked"
+                style={btn(C.green, "#fff", { flex: 1, opacity: writing || !d.written_at ? .5 : 1 })}>Post it →</button>}
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
@@ -706,7 +758,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               {d.written_price && <div style={{ color: C.inkMid }}>{d.written_price}{d.written_rate ? ` · converted at ₹${d.written_rate}/$ (live)` : ""}</div>}
               {d.write_note && <div style={{ color: C.inkMid }}>AI: {d.write_note}</div>}
               {d.write_ebay && <div style={{ color: C.inkMid }}>The note says eBay: publish it there from Listing Manager.</div>}
-              <div style={{ color: C.inkFaint }}>In Listing Manager as a draft. Nothing is published.</div>
+              <div style={{ color: C.inkFaint }}>A draft so far. “Post it” opens it in Listing Manager to go live on {placesOf(d).length ? placesOf(d).length === 1 ? "the place" : `the ${placesOf(d).length} places` : "the places"} you chose.</div>
             </div>
           )}
           {status === "approved" && d.write_error && !writing && <div style={{ fontSize: 12, color: C.red }}>{d.write_error}</div>}

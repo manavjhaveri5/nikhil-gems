@@ -35,7 +35,8 @@ async function tileOf(f) {
 }
 
 // The shoot as contact sheets: 30 shots a sheet, each with its number on it.
-export async function contactSheets(files, onProgress) {
+export async function contactSheets(files, onProgress, { COLS = 6, ROWS = 5, TILE = 236, labelOf } = {}) {
+  const PER = COLS * ROWS;
   const sheets = [];
   let done = 0;
   for (let at = 0; at < files.length; at += PER) {
@@ -49,7 +50,7 @@ export async function contactSheets(files, onProgress) {
       const px = (i % COLS) * TILE, py = Math.floor(i / COLS) * TILE, b = bitmaps[i];
       if (b) { const side = Math.min(b.width, b.height); x.drawImage(b, (b.width - side) / 2, (b.height - side) / 2, side, side, px + 2, py + 2, TILE - 4, TILE - 4); b.close?.(); }
       else { x.fillStyle = "#ddd"; x.fillRect(px + 2, py + 2, TILE - 4, TILE - 4); }
-      const label = `${at + i + 1}${f.kind === "video" ? " ▶" : ""}`;
+      const label = labelOf ? labelOf(f, at + i) : `${at + i + 1}${f.kind === "video" ? " ▶" : ""}`;
       x.font = "bold 30px sans-serif"; x.textBaseline = "top";
       const w = x.measureText(label).width + 14;
       x.fillStyle = "#000"; x.fillRect(px + 2, py + 2, w, 38);
@@ -137,4 +138,47 @@ export async function aiNumber(files, onProgress) {
   const { pieces, blank } = holdOrder(readNumbers(body.content?.[0]?.text, files.length), files.map(f => f.kind));
   const id = v => files[v - 1].id;
   return { pieces: pieces.map(p => p.map(id)), blank: blank.map(id), usage: body.usage || null, model: body.model || MODEL };
+}
+
+/* The one line that says what each piece is, for the person to confirm
+   (Sir, 17 Dec 2026): "cubic green apophyllite specimen with some stilbite",
+   "brazilian kyanite skull", "scolecite specimen", "black calcite specimen".
+   One request for the whole shoot: each piece's cover photo on a sheet with
+   its piece number, twelve to a sheet so the stone can be seen. */
+const NAME_SYSTEM = `You name crystals, minerals and carvings for a gem dealer's stock notes.
+Each tile is one piece, with its piece number in the corner. Write one short line per piece saying what it is, the way a dealer jots it down:
+"cubic green apophyllite specimen with some stilbite", "brazilian kyanite skull", "scolecite specimen", "black calcite specimen", "ruby in fuchsite sphere", "ocean jasper freeform".
+- Lower case. The mineral, with its colour or habit when that tells it apart, then the form: specimen, cluster, sphere, skull, tower, freeform, slab, geode, carving.
+- Mention a second mineral only when it is plainly there. Mention a country only when the look is typical of it.
+- No sizes, prices, grades or selling words. If you are not sure of the mineral, give your best guess anyway.
+Answer with JSON only: {"names":{"1":"...","2":"..."}}`;
+
+export async function aiNames(pieces) {
+  if (DEMO_MODE && !window.__allowAiInDemo) throw new Error("not run in the demo");
+  const covers = pieces.map(x => ({ ...x.cover, n: x.n })).filter(c => c.thumb || c.url);
+  if (!covers.length) throw new Error("no photos to look at");
+  const sheets = await contactSheets(covers, null, { COLS: 4, ROWS: 3, TILE: 380, labelOf: f => `${f.n}` });
+  const res = await fetchWithRetry("/api/claude", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-ai-feature": "photos-naming" },
+    body: JSON.stringify({
+      model: MODEL, temperature: 0, max_tokens: 3000,
+      messages: [
+        { role: "system", content: NAME_SYSTEM },
+        { role: "user", content: [
+          { type: "text", text: `${covers.length} pieces. Their numbers: ${covers.map(c => c.n).join(", ")}.` },
+          ...sheets.map(data => ({ type: "image", source: { media_type: "image/jpeg", data } })),
+        ] },
+      ],
+    }),
+  }, { tries: 1, timeoutMs: 150000 });
+  const body = await res.json().catch(() => ({}));
+  if (body.error) throw new Error(body.error?.message || "the AI route refused");
+  const m = String(body.content?.[0]?.text || "").match(/\{[\s\S]*\}/);
+  if (!m) throw new Error("no answer to read");
+  const names = JSON.parse(m[0]).names || {};
+  const out = {};
+  for (const c of covers) { const v = String(names[c.n] ?? names[String(c.n)] ?? "").replace(/\s+/g, " ").trim().slice(0, 140); if (v) out[c.n] = v; }
+  if (!Object.keys(out).length) throw new Error("it named nothing");
+  return out;
 }
