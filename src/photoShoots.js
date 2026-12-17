@@ -336,7 +336,10 @@ export function missingForExact(d = {}) {
 
 // The piece's photos, cover first, in shooting order otherwise.
 export function orderedPhotos(group, detail) {
-  const photos = group.files.filter(f => f.kind === "photo");
+  let photos = group.files.filter(f => f.kind === "photo");
+  // An order set by hand on the card (photo_order): those first, as ordered; any other photo after, as shot.
+  const order = Array.isArray(detail?.photo_order) ? detail.photo_order : [];
+  if (order.length) { const at = id => { const i = order.indexOf(id); return i < 0 ? order.length : i; }; photos = [...photos].sort((a, b) => at(a.id) - at(b.id)); }
   const cover = photos.find(f => f.id === detail?.cover_id);
   return cover ? [cover, ...photos.filter(f => f !== cover)] : photos;
 }

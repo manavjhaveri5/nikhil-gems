@@ -330,7 +330,10 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       const was = list.find(x => x.id === editId);
       if (!was) throw new Error("that stock card no longer exists");
       card = { ...was, updatedAt: at };
-      for (const k of ["costPrice", "vendor", "location"]) if (clean(f[k]) && !clean(was[k])) card[k] = k === "costPrice" ? clean(f[k]).replace(/[^\d.]/g, "") : clean(f[k]);
+      // The card itself edited from the piece (its Edit button): what was typed replaces what was there.
+      if (f._edit) Object.assign(card, { material: clean(f.material) || was.material, shape: clean(f.shape), qty: clean(f.qty) || was.qty, location: clean(f.location),
+        costPrice: clean(f.costPrice).replace(/[^\d.]/g, ""), vendor: clean(f.vendor) });
+      else for (const k of ["costPrice", "vendor", "location"]) if (clean(f[k]) && !clean(was[k])) card[k] = k === "costPrice" ? clean(f[k]).replace(/[^\d.]/g, "") : clean(f[k]);
     } else {
       if (!clean(f.material)) throw new Error("type the stone's name");
       const three = v => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3).padEnd(3, "X");
@@ -394,6 +397,20 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     setListingFor(x => ({ id: d.listing_id, gid: g.id, n: (x?.n || 0) + 1, pick: d.type === "repeatable" ? ["store", "etsy_ee", "trade"] : ["store", "etsy"] }));
     return true;
   };
+  /* A change made on an approved piece's card (its cover, the order of its
+     photos, its stock card) goes into its listing draft too. Once the listing
+     is on a marketplace it is left alone: that is changed in the listing. */
+  const syncListing = async (g, d) => {
+    if (d?.status !== "approved" || !d.listing_id) return;
+    try {
+      const prior = await getListingRow(d.listing_id);
+      if (!prior) return;
+      if (isPublished(prior)) { flash("It is already on a marketplace: change this in its listing."); return; }
+      await upsertItemK(LISTINGS_KEY, { ...prior, images: orderedPhotos(g, d).map(f => f.url), linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "",
+        sku: d.stock_sku || prior.sku || "", updated_at: new Date().toISOString() });
+    } catch (e) { setErr(`Not saved to its listing: ${e.message}`); }
+  };
+
   /* Where a piece's listing stands on each place, read from the listing
      itself (Sir, 17 Dec 2026: once it is posted the card must say so). Read
      when the steps box closes, a little later too since a publish carries on
@@ -605,7 +622,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
             <PieceCard g={g} d={details[g.id] || {}} status={statusOf(g)} busy={busyGroup === g.id}
               shoot={shoot} stock={stock} loadStock={loadStock} cards={cards}
               onSplit={toggleBreak} onSep={toggleSep} onUnused={f => setUnused(f, true)} onPreview={setPreview}
-              onDetail={(patch, o) => setDetail(g, patch, o)}
+              onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
               writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)}
@@ -725,6 +742,19 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
     return stock.filter(s => [s.material, s.shape, s.size, s.sku, s.location].some(v => String(v || "").toLowerCase().includes(t))).slice(0, 8);
   }, [q, stock]);
   const single = g.files.length === 1;
+  /* The photos in the order the listing will show them (the first is the
+     cover), then the videos. ◀ ★ ▶ under a photo change that order, on an
+     approved piece too until it is on a marketplace. */
+  const listing = orderedPhotos(g, d);
+  const shown = [...listing, ...g.files.filter(f => f.kind !== "photo")];
+  const asShot = shown.every((f, i) => f.id === g.files[i]?.id);   // splitting between two shots only means something in shooting order
+  const canOrder = open || (status === "approved" && !listed.length);
+  const move = (id, by) => {
+    const ids = listing.map(f => f.id), i = ids.indexOf(id), to = Math.max(0, Math.min(ids.length - 1, i + by));
+    if (i < 0 || to === i) return;
+    ids.splice(to, 0, ids.splice(i, 1)[0]);
+    onDetail({ photo_order: ids, cover_id: ids[0] });
+  };
 
   return (
     <div style={{ background: C.surface, border: `1px solid ${open && single ? C.amber : C.border}`, borderRadius: 12, padding: mob ? 10 : 14, marginBottom: 6, opacity: status === "skipped" && !reshot ? .7 : 1 }}>
@@ -737,20 +767,30 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
 
       <div style={{ display: "flex", flexDirection: mob ? "column" : "row", gap: 16 }}>
         <div style={{ flex: 1, display: "flex", flexWrap: "wrap", alignItems: "flex-start", rowGap: 8 }}>
-          {g.files.map((f, i) => (
+          {shown.map((f, i) => (
             <React.Fragment key={f.id}>
               <div style={{ width: TH }}>
-                <Thumb f={f} cover={f.id === coverId} onClick={() => onPreview(f)} />
-                {open && (
+                <div style={{ position: "relative" }}>
+                  <Thumb f={f} cover={f.id === coverId} onClick={() => onPreview(f)} />
+                  {f.kind === "photo" && photos.length > 1 && <span style={{ position: "absolute", left: 5, top: 5, minWidth: 18, textAlign: "center", fontSize: 11, fontWeight: 800, borderRadius: 9, padding: "1px 5px",
+                    background: i === 0 ? C.gold : "rgba(0,0,0,.6)", color: "#fff", pointerEvents: "none" }}>{i === 0 ? "Cover" : i + 1}</span>}
+                </div>
+                {canOrder && f.kind === "photo" && photos.length > 1 && (
                   <div style={{ display: "flex", justifyContent: "space-between", marginTop: 3 }}>
+                    <button title="Earlier in the listing" disabled={i === 0} onClick={() => move(f.id, -1)} style={{ ...mini, opacity: i === 0 ? .25 : 1 }}>◀</button>
+                    <button title="Make this the cover photo" onClick={() => move(f.id, -99)} style={{ ...mini, color: f.id === coverId ? C.gold : C.inkFaint }}>★</button>
+                    <button title="Later in the listing" disabled={i === listing.length - 1} onClick={() => move(f.id, 1)} style={{ ...mini, opacity: i === listing.length - 1 ? .25 : 1 }}>▶</button>
+                  </div>
+                )}
+                {open && (
+                  <div style={{ display: "flex", justifyContent: "space-between", marginTop: 1 }}>
                     <button title="Hand / empty shot: split here, leave it out" onClick={() => onSep(f.id)} style={mini}>✋</button>
-                    {f.kind === "photo" && <button title="Cover photo" onClick={() => onDetail({ cover_id: f.id })} style={{ ...mini, color: f.id === coverId ? C.gold : C.inkFaint }}>★</button>}
                     <button title="Leave this shot out" onClick={() => onUnused(f.id)} style={mini}>×</button>
                   </div>
                 )}
               </div>
-              {i < g.files.length - 1 && (
-                open
+              {i < shown.length - 1 && (
+                open && asShot
                   ? <div title="Split here: a new piece starts after this" onClick={() => onSplit(f.id)}
                       style={{ width: 14, alignSelf: "stretch", minHeight: TH, cursor: "col-resize", display: "flex", justifyContent: "center" }}
                       onMouseEnter={e => { e.currentTarget.firstChild.style.background = C.gold; }} onMouseLeave={e => { e.currentTarget.firstChild.style.background = "transparent"; }}>
@@ -772,7 +812,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
 
-          <StockStep d={d} open={open} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} />
+          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} />
 
           {(() => {
             const exact = (d.type || "unique") === "unique";

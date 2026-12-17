@@ -75,7 +75,32 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
   const run = async fn => { setBusy(true); setErr(""); try { await fn(); } catch (e) { setErr(e.message || String(e)); } finally { setBusy(false); } };
   const field = (obj, set, k, ph, extra = {}) => <input value={obj[k] ?? ""} placeholder={ph} onChange={e => set({ ...obj, [k]: e.target.value })} style={{ ...FI, padding: "6px 8px", ...extra }} inputMode={/cost|qty/i.test(k) ? "decimal" : undefined} />;
 
+  const makeForm = () => (
+    <div style={{ background: C.card, borderRadius: 8, padding: 8, display: "grid", gap: 6 }}>
+      <div style={{ display: "flex", gap: 6 }}>{field(making, setMaking, "material", "Stone (e.g. Green apophyllite)", { flex: 2, minWidth: 0 })}{field(making, setMaking, "shape", "Shape (specimen, sphere…)", { flex: 1, minWidth: 0 })}</div>
+      <div style={{ display: "flex", gap: 6 }}>{field(making, setMaking, "qty", "Qty", { width: 56 })}{field(making, setMaking, "location", "Box / shelf", { flex: 1, minWidth: 0 })}{field(making, setMaking, "costPrice", "Cost ₹", { width: 84 })}</div>
+      <div style={{ display: "flex", gap: 6 }}>
+        {field(making, setMaking, "vendor", "Vendor (optional)", { flex: 1, minWidth: 0 })}
+        <button disabled={busy || !stock} onClick={() => run(async () => { const saved = await onSaveStock(making, making._edit || ""); if (saved) { link(saved); setMaking(null); } })} style={solid(C.ink, { opacity: busy || !stock ? .5 : 1 })}>{busy ? "Saving…" : making._edit ? "Save card" : "Make card"}</button>
+        <button onClick={() => { setMaking(null); setErr(""); }} style={small()}>Cancel</button>
+      </div>
+    </div>
+  );
+
   if (d.stock_id) {
+    /* A box often holds more than the stone its card is named for: a white
+       scolecite kept in the green apophyllite's box was linked to that card,
+       and stock went on saying the box held apophyllite only (Sir, 17 Dec
+       2026). When the card's stone isn't in the piece's own line, say so and
+       offer the piece a card of its own in the same box. */
+    const words = v => String(v || "").toLowerCase().split(/[^a-z]+/).filter(w => w.length > 3 && !["mineral", "specimen", "cluster", "crystal", "natural", "with", "some"].includes(w));
+    const other = !!card && words(card.material || card.desc).length > 0 && words(d.note).length > 0 && !words(card.material || card.desc).some(w => words(d.note).includes(w));
+    const ownCard = () => {
+      const kg = (+d.weight_g || 0) / 1000, perKg = String(card?.unit || "").toLowerCase() === "kg" || String(card?.unit2 || "").toLowerCase() === "kg";
+      setMaking({ material: String(d.note || "").trim().replace(/^./, c => c.toUpperCase()).slice(0, 60), shape: "", qty: "1", location: card?.location || d.stock_location || "",
+        // The lot's rate, worked out for this piece's weight when the lot is costed by the kilo.
+        costPrice: +card?.costPrice > 0 ? (perKg && /kg/i.test(`${card.unit}`) ? (kg ? String(Math.round(+card.costPrice * kg)) : "") : "") : "", vendor: card?.vendor || "" });
+    };
     const gaps = card ? [["costPrice", "Cost price ₹"], ["vendor", "Vendor"], ["location", "Box / shelf"]].filter(([k]) => !String(card[k] ?? "").trim()) : [];
     const typed = gaps.some(([k]) => String(fill[k] ?? "").trim());
     return (
@@ -92,12 +117,25 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
               {" · "}{+card.costPrice > 0 ? `Cost ${inr(+card.costPrice)} per ${card.unit || "pcs"}` : "No cost price"}{card.vendor ? ` · ${card.vendor}` : ""}
             </div>}
           </div>
-          {open && <button onClick={() => { setFill({}); onDetail({ stock_id: "", stock_label: "", stock_location: "", stock_sku: "", stock_material: "", stock_size: "" }); }}
-            style={{ padding: "6px 11px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.red, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flex: "none" }}>Unlink</button>}
+          <div style={{ display: "flex", flexDirection: "column", gap: 5, flex: "none" }}>
+            {card && <button onClick={() => setMaking({ _edit: card.id, material: card.material || "", shape: card.shape || "", qty: String(card.qty ?? ""), location: card.location || "", costPrice: String(card.costPrice ?? ""), vendor: card.vendor || "" })}
+              style={{ padding: "6px 11px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Edit</button>}
+            {open && <button onClick={() => { setFill({}); setMaking(null); onDetail({ stock_id: "", stock_label: "", stock_location: "", stock_sku: "", stock_material: "", stock_size: "" }); }}
+              style={{ padding: "6px 11px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.red, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Unlink</button>}
+          </div>
         </div>
         {card && away(card) > 0 && <div style={{ marginTop: 6, border: `1.5px solid ${C.amber}`, background: C.amberBg, borderRadius: 10, padding: "7px 10px", fontSize: 12, color: C.ink }}>
           <b>🎪 This stock is at {card.showTag || "a show"}</b>: it isn't on the shelf. List it only once it's back.</div>}
-        {open && gaps.length > 0 && (
+        {open && !making && card && (other
+          ? <div style={{ marginTop: 6, border: `1.5px solid ${C.amber}`, background: C.amberBg, borderRadius: 10, padding: "8px 10px", fontSize: 12.5, color: C.ink, lineHeight: 1.45 }}>
+              <b>This card is {nameOf(card)}.</b> Linking this piece to it doesn't add the piece to the box: stock still shows only what the card says.
+              <div style={{ marginTop: 6 }}><button onClick={ownCard} style={solid(C.ink)}>Give it its own card{card.location ? ` in ${card.location}` : ""}</button></div>
+            </div>
+          : <button onClick={ownCard} style={{ marginTop: 5, background: "none", border: "none", padding: 0, fontSize: 12, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit" }}>A different stone in the same box? Give it its own card</button>)}
+        {making && (open || making._edit) && <div style={{ marginTop: 6 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 700, color: C.inkMid, marginBottom: 4 }}>{making._edit ? `Editing this stock card (${card?.sku || "no SKU"}): the change shows everywhere the card is used` : "A new card for this piece"}</div>
+          {makeForm()}</div>}
+        {open && !making && gaps.length > 0 && (
           <div style={{ marginTop: 8 }}>
             <div style={{ fontSize: 11.5, fontWeight: 700, color: C.amber, marginBottom: 5 }}>Missing on the card: {gaps.map(g => g[1].replace(" ₹", "").toLowerCase()).join(", ")}. Fill in what you know.</div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -151,15 +189,7 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
           {q.trim() && stock && !hits.length && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 5 }}>No stock matches “{q}”. Make a new card for it.</div>}
         </>
       ) : (
-        <div style={{ background: C.card, borderRadius: 8, padding: 8, display: "grid", gap: 6 }}>
-          <div style={{ display: "flex", gap: 6 }}>{field(making, setMaking, "material", "Stone (e.g. Green apophyllite)", { flex: 2, minWidth: 0 })}{field(making, setMaking, "shape", "Shape (specimen, sphere…)", { flex: 1, minWidth: 0 })}</div>
-          <div style={{ display: "flex", gap: 6 }}>{field(making, setMaking, "qty", "Qty", { width: 56 })}{field(making, setMaking, "location", "Box / shelf", { flex: 1, minWidth: 0 })}{field(making, setMaking, "costPrice", "Cost ₹", { width: 84 })}</div>
-          <div style={{ display: "flex", gap: 6 }}>
-            {field(making, setMaking, "vendor", "Vendor (optional)", { flex: 1, minWidth: 0 })}
-            <button disabled={busy || !stock} onClick={() => run(async () => { const saved = await onSaveStock(making, ""); if (saved) { link(saved); setMaking(null); } })} style={solid(C.ink, { opacity: busy || !stock ? .5 : 1 })}>{busy ? "Making…" : "Make card"}</button>
-            <button onClick={() => { setMaking(null); setErr(""); }} style={small()}>Cancel</button>
-          </div>
-        </div>
+        makeForm()
       )}
       {err && <div style={{ fontSize: 12, color: C.red, marginTop: 4 }}>{err}</div>}
     </div>
