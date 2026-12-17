@@ -52,7 +52,8 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
   const next = () => { if (busy || (exact && !sized)) return; onNew(m); };
   return (
     <div onMouseDown={e => e.target === e.currentTarget && !busy && onClose()} style={{ position: "fixed", inset: 0, zIndex: 400, background: "rgba(20,15,8,.5)", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Figtree',system-ui,sans-serif" }}>
-      <div style={{ background: C.bg, width: "100%", maxWidth: 560, maxHeight: "100%", height: innerWidth < 700 ? "100%" : "auto", overflowY: "auto", borderRadius: innerWidth < 700 ? 0 : 16, display: "flex", flexDirection: "column", boxShadow: "0 24px 70px rgba(0,0,0,.3)" }}>
+      <div style={{ background: C.bg, width: "100%", maxWidth: 560, maxHeight: "100%", height: innerWidth < 700 ? "100%" : "auto", overflowY: "auto", borderRadius: innerWidth < 700 ? 0 : 16, display: "flex", flexDirection: "column", boxShadow: "0 24px 70px rgba(0,0,0,.3)", animation: "ng-sheet .24s cubic-bezier(.2,.8,.2,1)" }}>
+        <style>{`@keyframes ng-sheet { from { opacity: 0; transform: translateY(24px) } to { opacity: 1; transform: none } }`}</style>
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "calc(14px + env(safe-area-inset-top)) 18px 12px", background: C.surface, borderBottom: `1px solid ${C.border}`, position: "sticky", top: 0, zIndex: 2 }}>
           {cover && <img src={cover} alt="" style={{ width: 34, height: 34, borderRadius: 7, objectFit: "cover" }} />}
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -68,7 +69,7 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
             <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6, lineHeight: 1.45 }}><b style={{ color: C.ink }}>{String(d.note || "").trim() || `Piece ${n}`}</b>. If we list this piece already, pick it: its photos are updated and no second listing is made.</div>
             <div style={{ position: "relative" }}>
               <input value={q} onChange={e => setQ(e.target.value)} placeholder="🔎 Search every listing: name, SKU, or paste an Etsy link"
-                style={{ width: "100%", boxSizing: "border-box", border: `1.5px solid ${C.ink}`, borderRadius: 22, padding: "10px 38px 10px 15px", fontSize: 14, background: C.surface, color: C.ink, fontFamily: "inherit" }} />
+                style={{ width: "100%", boxSizing: "border-box", border: `1.5px solid ${C.ink}`, borderRadius: 22, padding: "11px 40px 11px 15px", fontSize: 16, background: C.surface, color: C.ink, fontFamily: "inherit" }} />
               {q && <button type="button" onClick={() => setQ("")} title="Clear the search" style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", border: "none", background: "none", fontSize: 18, color: C.inkMid, cursor: "pointer" }}>×</button>}
             </div>
             {q.trim() && targets === null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>Reading the listings…</div>}

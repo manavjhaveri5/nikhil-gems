@@ -55,13 +55,14 @@ const shownUrl = (f, d) => d?.edits?.[f.id] || f.url;
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
 const BOARD_KEY = "ng-team-board-v1";
 const WORKERS = 2;
-const TH = mob ? 84 : 112;
+// On a phone three photos fill a row of the card (card padding 10 + page padding, two 14px split gaps between them).
+const TH = mob ? Math.max(84, Math.min(124, Math.floor((Math.min(window.innerWidth, 520) - 46 - 28) / 3))) : 112;
 
 const fmtDay = d => d ? new Date(d).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) : "";
 // The same typeface as Listing Manager (Sir, 17 Dec 2026): Photos is one flow with it now.
 const FONT = "'Figtree',system-ui,sans-serif";
-const btn = (bg, color, extra = {}) => ({ background: bg, color, border: "none", borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", ...extra });
-const ghost = (extra = {}) => ({ background: "transparent", color: C.inkMid, border: `1px solid ${C.border}`, borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...extra });
+const btn = (bg, color, extra = {}) => ({ background: bg, color, border: "none", borderRadius: mob ? 11 : 8, padding: mob ? "13px 16px" : "8px 14px", fontSize: mob ? 15 : 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", ...extra });
+const ghost = (extra = {}) => ({ background: "transparent", color: C.inkMid, border: `1px solid ${C.border}`, borderRadius: mob ? 11 : 8, padding: mob ? "11px 14px" : "6px 11px", fontSize: mob ? 14 : 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...extra });
 const STATUS = {
   suggested: ["To approve", C.amber, C.amberBg],
   approved: ["Approved · draft made", C.green, C.greenBg],
@@ -807,11 +808,29 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
 
         {!groups.length && !uploading && <div style={{ color: C.inkFaint, fontSize: 13, padding: 20, textAlign: "center" }}>No files in this shoot yet. Drop them here or use + Add files.</div>}
 
+        {/* Phone rules for the piece cards (iPhone-width screens): nothing under 16px in a
+            field (iOS zooms the page into anything smaller), thumb-sized buttons, the size
+            boxes share the row, taps answer at once, and room under the last card for the
+            floating notes button. */}
+        <style>{`
+          .ng-pc button, .ng-done button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: transform .12s ease, opacity .15s ease, background-color .15s ease; }
+          .ng-pc button:active:not(:disabled), .ng-done button:active { transform: scale(.96); }
+          .ng-pc { animation: ng-in .22s ease; }
+          @keyframes ng-in { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+          @media (max-width: 700px) {
+            .ng-pc input:not([type=checkbox]), .ng-pc select, .ng-pc textarea { font-size: 16px !important; min-height: 44px; }
+            .ng-pc button { min-height: 40px; }
+            .ng-pc .ng-size input { flex: 1 1 0; width: auto !important; min-width: 0; }
+            .ng-pc .ng-size select { flex: none; width: 70px !important; }
+            .ng-cards { padding-bottom: 96px; }
+          }
+          @media (prefers-reduced-motion: reduce) { .ng-pc, .ng-pc button, .ng-done button { animation: none; transition: none; } }
+        `}</style>
         {/* Finished pieces (on sale, queued for Etsy, or put onto a listing we had) fold
             into green squares, a grid that grows as the shoot gets done. A click opens the
             full card again, where it was. */}
         {!sort.active && groups.some(g => isDone(g) && !unfolded.has(g.id)) && (
-          <div style={{ marginBottom: 12 }}>
+          <div className="ng-done" style={{ marginBottom: 12 }}>
             <div style={{ fontSize: 11.5, fontWeight: 800, color: C.green, textTransform: "uppercase", letterSpacing: .6, marginBottom: 6 }}>
               ✓ Done · {groups.filter(isDone).length} of {groups.length}</div>
             <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${mob ? 84 : 104}px, 1fr))`, gap: 8 }}>
@@ -833,7 +852,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
           </div>
         )}
 
-        {!sort.active && groups.map((g, i) => isDone(g) && !unfolded.has(g.id) ? null : (
+        <div className="ng-cards">{!sort.active && groups.map((g, i) => isDone(g) && !unfolded.has(g.id) ? null : (
           <React.Fragment key={g.id}>
             {isDone(g) && <div id={`piece-${g.id}`} style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4 }}>
               <button onClick={() => unfold(g.id, false)} style={{ ...ghost({ padding: "3px 10px", fontSize: 11.5 }), color: C.green, borderColor: C.green }}>▣ Fold piece {g.n} back</button></div>}
@@ -845,7 +864,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
               writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)} onOpenMerged={() => openMerged(g)} onContinueMerge={() => continueMerge(g)}
               naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
-            {groups[i + 1] && (
+            {groups[i + 1] && !(isDone(groups[i + 1]) && !unfolded.has(groups[i + 1].id)) && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
                 <button onClick={() => joinNext(g, groups[i + 1])} style={ghost({ padding: "3px 10px", fontSize: 11 })}>⤒ Join piece {g.n} and {g.n + 1}</button>
@@ -853,7 +872,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               </div>
             )}
           </React.Fragment>
-        ))}
+        ))}</div>
 
         {!sort.active && tray.length > 0 && (
           <div style={{ marginTop: 22, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 12 }}>
@@ -1008,7 +1027,7 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
   };
 
   return (
-    <div style={{ background: done ? C.greenBg : C.surface, border: done ? `2px solid ${C.green}` : `1px solid ${open && single ? C.amber : C.border}`, borderRadius: 12, padding: mob ? 10 : 14, marginBottom: 6, opacity: status === "skipped" && !reshot ? .7 : 1 }}>
+    <div className="ng-pc" style={{ background: done ? C.greenBg : C.surface, border: done ? `2px solid ${C.green}` : `1px solid ${open && single ? C.amber : C.border}`, borderRadius: 12, padding: mob ? 10 : 14, marginBottom: 6, opacity: status === "skipped" && !reshot ? .7 : 1 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>Piece {g.n}</div>
         <div style={{ fontSize: 12, color: C.inkMid }}>{photos.length} photo{photos.length === 1 ? "" : "s"}{videos.length ? ` · ${videos.length} video${videos.length === 1 ? "" : "s"}` : ""}</div>
@@ -1085,7 +1104,7 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .6, marginBottom: 4 }}>
                   Size and weight
                 </div>
-                <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
+                <div className="ng-size" style={{ display: "flex", gap: 5, alignItems: "center" }}>
                   {/* A sphere: one box, its diameter, kept in all three sides. */}
                   {isSphere(d) && <>
                     <span style={{ fontSize: 12, color: C.inkMid, fontWeight: 700 }}>Ø</span>
@@ -1192,4 +1211,5 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
     </div>
   );
 }
-const mini = { background: "transparent", border: "none", cursor: "pointer", fontSize: 13, color: C.inkFaint, padding: "0 4px", fontFamily: "inherit" };
+// On a phone these are thumb-sized: a third of the photo's width each, 38px tall.
+const mini = { background: "transparent", border: "none", cursor: "pointer", fontSize: mob ? 17 : 13, color: C.inkFaint, padding: mob ? 0 : "0 4px", fontFamily: "inherit", ...(mob ? { flex: 1, minHeight: 38 } : {}) };
