@@ -85,7 +85,7 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
           <div style={{ fontSize: 16, fontWeight: 800, color: C.ink, marginTop: 6 }}>New shoot</div>
           <div style={{ fontSize: 13, color: C.inkMid, marginTop: 6, lineHeight: 1.5 }}>
             AirDrop the shoot to the Mac, then drop every file here, or click and press ⌘A in Downloads.<br />
-            HEIC, JPG and MOV are all fine. Shoot your hand (or an empty frame) between pieces so they're easy to split.
+            HEIC, JPG and MOV are all fine. Between pieces, take one photo of nothing (a blank wall, or with the lens covered): the shoot then splits itself there.
           </div>
           <input ref={fileRef} type="file" multiple accept="image/*,video/*,.heic,.heif,.mov" style={{ display: "none" }}
             onChange={e => { startNew(e.target.files); e.target.value = ""; }} />

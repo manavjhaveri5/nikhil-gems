@@ -28,15 +28,18 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
     running.current = true; setPhase("sorting"); setProgress(null);
     try {
       if (again) tried.current = new Set();
-      const todo = shown(shootRef.current).filter(f => !f.sig && !tried.current.has(f.id));
+      const todo = shown(shootRef.current).filter(f => (!f.sig || f.flat == null) && !tried.current.has(f.id));
       const sigs = todo.length ? await signFiles(todo, (done, total) => setProgress({ done, total })) : {};
       todo.forEach(f => tried.current.add(f.id));
       mutate(s => {
-        const next = { ...s, files: (s.files || []).map(f => sigs[f.id] ? { ...f, sig: sigs[f.id] } : f) };
+        const next = { ...s, files: (s.files || []).map(f => sigs[f.id] ? { ...f, ...sigs[f.id] } : f) };
         // Someone approved a piece while the shots were being read: its files stay where they are.
         if (Object.values(s.groupStatus || {}).some(v => v && v !== "suggested")) return next;
+        // The blank frames the last sort set aside are looked at afresh; a hand shot marked by a person stays.
+        const before = new Set(s.sorted?.blanks || []);
+        next.seps = (s.seps || []).filter(id => !before.has(id));
         const p = proposeSplits(next);
-        return { ...next, breaks: p.breaks, sort_ok: false, sorted: { at: new Date().toISOString(), how: p.how, doubt: p.doubt, n: p.pieces } };
+        return { ...next, seps: [...next.seps, ...p.seps], breaks: p.breaks, sort_ok: false, sorted: { at: new Date().toISOString(), how: p.how, doubt: p.doubt, n: p.pieces, blanks: p.seps } };
       }, { now: true });
     } finally { running.current = false; setPhase(""); setProgress(null); }
   }, [mutate, shootRef]);
@@ -44,7 +47,7 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
   useEffect(() => {
     if (!shoot || busy || running.current || !wantsSort(shoot)) return;
     // Sorted already: only again when shots have come in since.
-    if (shoot.sorted?.at && !shown(shoot).some(f => !f.sig && !tried.current.has(f.id))) return;
+    if (shoot.sorted?.at && !shown(shoot).some(f => (!f.sig || f.flat == null) && !tried.current.has(f.id))) return;
     run();
   }, [shoot, busy, run]);
 
@@ -53,6 +56,8 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
     active: !busy && (phase === "sorting" || reviewing), phase, progress,
     again: () => run({ again: true }),
     moveInto: (g, into) => mutate(s => movePiece(s, g.files.map(f => f.id), into.files.map(f => f.id))),
+    // Not a piece at all (a hand shot, a test frame): out of the strip and into "Left out", where it can be put back.
+    leaveOut: g => mutate(s => { const ids = new Set(g.files.map(f => f.id)); return { ...s, unused: [...new Set([...(s.unused || []), ...ids])], breaks: (s.breaks || []).filter(id => !ids.has(id)) }; }),
     approve: () => mutate(s => ({ ...s, sort_ok: true }), { now: true }),
     byHand: () => mutate(s => ({ ...s, breaks: [], sort_ok: true, sorted: { ...(s.sorted || {}), doubt: [] } }), { now: true }),
   };
@@ -124,6 +129,7 @@ export function SortReview({ shoot, groups, sort, onToggle, onJoin, onPreview })
         <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 5, lineHeight: 1.5 }}>
           {howSaid(shoot.sorted?.how)} Each row below is one piece.
           {" "}Press the <b>✂</b> between two shots to split a piece there. A piece shot in two goes: use <b>Same as another piece…</b> on its row. <b>Join</b> puts two pieces back together.
+          {!shoot.sorted?.how?.rule && <> <b>To have it split exactly:</b> between pieces take one photo of nothing (a blank wall, or with the lens covered).</>}
           {unsure > 0 && <> The <span style={{ background: C.amberBg, color: C.amber, fontWeight: 800, borderRadius: 4, padding: "0 5px" }}>?</span> marks {unsure === 1 ? "the one place" : `the ${unsure} places`} it wasn't sure of: look at {unsure === 1 ? "that" : "those"} first.</>}
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
@@ -141,6 +147,8 @@ export function SortReview({ shoot, groups, sort, onToggle, onJoin, onPreview })
             <div style={{ ...card, padding: mob ? 10 : 12, marginBottom: 0 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 7 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 800, color: C.ink }}>Piece {g.n} <span style={{ fontWeight: 500, color: C.inkFaint }}>· {count(g)}</span></div>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                {g.files.length <= 2 && <button onClick={() => sort.leaveOut(g)} title="A hand shot or a test frame: take it out of the shoot (it goes to Left out, below)" style={ghost({ padding: mob ? "7px 9px" : "3px 9px", fontSize: 11 })}>Not a piece · leave out</button>}
                 {groups.length > 1 && (
                   <select value="" onChange={e => { const into = groups.find(x => x.id === e.target.value); if (into) sort.moveInto(g, into); }}
                     title="These shots are of a piece that is further up or down: put them with it"
@@ -149,6 +157,7 @@ export function SortReview({ shoot, groups, sort, onToggle, onJoin, onPreview })
                     {groups.filter(x => x.id !== g.id).map(x => <option key={x.id} value={x.id}>Put with piece {x.n}</option>)}
                   </select>
                 )}
+                </div>
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", rowGap: 6, alignItems: "center" }}>
                 {g.files.map((f, i) => (

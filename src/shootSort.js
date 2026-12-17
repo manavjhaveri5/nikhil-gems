@@ -25,6 +25,14 @@ const HUES = 12, GREYS = 5;
 const BINS = HUES * 2 + GREYS;   // 12 hues × pale/strong, then five greys from black to white
 const RECENT = 4;                // a shot is compared with this many before it in the piece
 const DEFAULT_CUT = 0.3;
+const FLAT = 16;                 // below this a frame has nothing in it: a blank wall, or the lens covered
+
+/* The blank frame between pieces is the one sign that is certain. Where a
+   shoot has them (two or more), it is split there and nowhere else, and the
+   blank frames are left out by themselves; what the colours suggest is only
+   marked "?" for the person to accept with a tap. A shoot without them is
+   split on the colours as a first guess (Sir, 17 Dec 2026: no AI). */
+export const isBlank = f => f?.kind === "photo" && f.flat != null && f.flat < FLAT;
 
 /* What colours are in the middle of the picture, as 29 numbers. Square roots
    of the shares, so two signatures multiply into how alike they are. */
@@ -63,7 +71,22 @@ export async function signatureOf(blob) {
     for (const v of h) sum += v;
     const out = new Uint8Array(BINS);
     for (let i = 0; i < BINS; i++) out[i] = Math.round(Math.sqrt(h[i] / (sum || 1)) * 255);
-    return btoa(String.fromCharCode(...out));
+    /* How much is in the frame: it is cut into 6 × 6 blocks, and the biggest jump in colour
+       from one block to its neighbour is kept. A blank frame only shades gently from block to
+       block; a hand or a stone makes a jump, however smooth it is itself. */
+    const G = 6, cell = Math.floor(N / G), mean = new Float32Array(G * G * 3);
+    for (let by = 0; by < G; by++) for (let bx = 0; bx < G; bx++) for (let y = 0; y < cell; y++) for (let x = 0; x < cell; x++) {
+      const i = ((by * cell + y) * N + bx * cell + x) * 4, o = (by * G + bx) * 3;
+      mean[o] += px[i]; mean[o + 1] += px[i + 1]; mean[o + 2] += px[i + 2];
+    }
+    const jumpTo = (o, q) => Math.hypot(mean[o] - mean[q], mean[o + 1] - mean[q + 1], mean[o + 2] - mean[q + 2]) / (cell * cell);
+    let step = 0;
+    for (let by = 0; by < G; by++) for (let bx = 0; bx < G; bx++) {
+      const o = (by * G + bx) * 3;
+      if (bx + 1 < G) step = Math.max(step, jumpTo(o, o + 3));
+      if (by + 1 < G) step = Math.max(step, jumpTo(o, o + G * 3));
+    }
+    return { sig: btoa(String.fromCharCode(...out)), flat: Math.round(step * 10) / 10 };
   } finally { bmp.close?.(); }
 }
 
@@ -86,7 +109,7 @@ export async function signFiles(files, onProgress) {
       const f = files[next++];
       try {
         const src = f.thumb || (f.kind === "photo" ? f.url : "");
-        if (src) { const r = await fetch(src, { mode: "cors" }); if (r.ok) out[f.id] = await signatureOf(await r.blob()); }
+        if (src) { const r = await fetch(src, { mode: "cors" }); if (r.ok) out[f.id] = await signatureOf(await r.blob()); }   // { sig, flat }
       } catch { /* no signature for this one */ }
       onProgress?.(++done, files.length);
     }
@@ -95,9 +118,9 @@ export async function signFiles(files, onProgress) {
   return out;
 }
 
-// The files a sort looks at, in runs: a hand shot always splits, and a file left out isn't there.
-function runsOf(shoot) {
-  const seps = new Set(shoot?.seps || []), unused = new Set(shoot?.unused || []);
+// The files a sort looks at, in runs: a hand shot or blank frame always splits, and a file left out isn't there.
+function runsOf(shoot, blanks = []) {
+  const seps = new Set([...(shoot?.seps || []), ...blanks]), unused = new Set(shoot?.unused || []);
   const runs = [];
   let cur = [];
   for (const f of shoot?.files || []) {
@@ -136,7 +159,10 @@ const median = a => { const s = [...a].sort((x, y) => x - y); return s.length ? 
    piece but the last, as shoot.breaks holds them), the boundaries it is unsure
    of, and what it went by. */
 export function proposeSplits(shoot) {
-  const runs = runsOf(shoot);
+  const gone = new Set([...(shoot?.seps || []), ...(shoot?.unused || [])]);
+  const blanks = (shoot?.files || []).filter(f => isBlank(f) && !gone.has(f.id)).map(f => f.id);
+  const rule = blanks.length >= 2;   // shot with a blank frame between pieces
+  const runs = runsOf(shoot, blanks);
   const all = runs.flat();
   const sig = new Map(all.map(f => [f.id, bytesOf(f.sig)]));
   const dist = (a, b) => { const x = sig.get(a.id), y = sig.get(b.id); return x && y ? sigDistance(x, y) : null; };
@@ -189,6 +215,7 @@ export function proposeSplits(shoot) {
         }
       }
       // Unsure: a close call either way, or a video that would usually close a piece and here didn't.
+      if (rule) { if (split) doubt.push(a.id); continue; }   // only suggested: the blank frames are what split this shoot
       if (d != null) { const r = d / need; if (split ? r < 1.25 : (r > 0.8 || byVideo)) doubt.push(a.id); }
       else if (!split && a.kind !== b.kind) doubt.push(a.id);
       if (split) { breaks.push(a.id); start = i + 1; }
@@ -215,9 +242,10 @@ export function proposeSplits(shoot) {
   const kept = breaks.filter(id => cutSet.has(id));
   return {
     breaks: kept,
+    seps: blanks,
     doubt: doubt.filter(id => all.some(f => f.id === id)),
     pieces: runs.reduce((n, run) => n + 1 + run.filter(f => cutSet.has(f.id) && f !== run[run.length - 1]).length, 0),
-    how: { visual, learned, cut: Math.round(cut * 100) / 100, video, timed },
+    how: { visual, learned, cut: Math.round(cut * 100) / 100, video, timed, rule, blanks: blanks.length },
   };
 }
 
@@ -235,8 +263,10 @@ export function wantsSort(shoot) {
 // In words, for the review: what the sort went by.
 export function howSaid(how) {
   if (!how) return "";
+  if (how.rule) return `Split at the ${how.blanks} blank frames, which are left out.`;
   const by = [how.visual && "how different the shots look", how.video === "ends" && "the video that closes each piece", how.video === "starts" && "the video that opens each piece", how.timed && "the pauses between shots"].filter(Boolean);
-  return by.length ? `Split by ${by.length > 1 ? `${by.slice(0, -1).join(", ")} and ${by[by.length - 1]}` : by[0]}.` : "The shots couldn't be read, so nothing was split.";
+  const lead = how.blanks ? "One blank frame was left out. " : "";
+  return by.length ? `${lead}A first guess, split by ${by.length > 1 ? `${by.slice(0, -1).join(", ")} and ${by[by.length - 1]}` : by[0]}.` : "The shots couldn't be read, so nothing was split.";
 }
 
 /* A piece that was shot in two goes (some shots now, the rest later against
