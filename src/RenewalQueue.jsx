@@ -31,6 +31,8 @@ const reviewed = p => !!p && (p.verdict !== "later" || resting(p));
 /* What the team works on: only what Manav said to renew. A "don't renew" is
    a skip and nothing more; its note stays with it under Done. */
 const remark = p => p?.verdict === "renew";
+// Off Manav's list for now: with the team, or put off. Anything else still needs his call.
+const waiting = p => remark(p) || resting(p);
 /* The queue carries Etsy's small thumbnail; the review shows the photo at full
    quality, the file exactly as it was uploaded to Etsy. */
 const bigImg = u => String(u || "").replace(/\/il_(?:\d+x\d+|\d+xN)\./, "/il_fullxfull.");
@@ -340,7 +342,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
   const setMode = m => { pickedMode.current = true; setModeRaw(m); setShown(PAGE); setReview(null); };
   const [view, setView] = useState("expired");      // decide: expired | ending
   const [doneView, setDoneView] = useState("renewed");   // done: renewed | skipped
-  const [sort, setSort] = useState("first");        // first | recent | best
+  const [sort, setSort] = useState("first");        // first | recent | best | price
   const [only, setOnly] = useState("all");          // decide: all | renew | maybe | skip
   const [renewing, setRenewing] = useState("");     // the listing a one-click renew is running on
   const [shown, setShown] = useState(PAGE);
@@ -363,7 +365,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     if (!force && cached && Date.now() - cached.at < QUEUE_FRESH_MS) return;
     setLoading(true); setErr("");
     try {
-      const d = await etsyFetch(`/api/etsy?action=renewal_queue&_=${Date.now()}`);
+      const d = await etsyFetch(`/api/etsy?action=renewal_queue&back=1500&_=${Date.now()}`);
       const next = { at: Date.now(), data: d };
       if (alive.current) setQueue(next);
       store.set(QUEUE_CACHE, next);
@@ -635,7 +637,23 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     return { row, st, card, e, erp, sim, o, simIn, itemIn, plan: planById.get(row.id) || null, ...oddsNudge(nudge(verdict(row, st, card, nowMs, e, idx.fee), st, sim), st, o) };
   }), [work, stats, stock, listings, idx, coverFrom, soldYear, simReady, vocab, hist, odds, planById]); // eslint-disable-line react-hooks/exhaustive-deps
   const queueRows = useMemo(() => [...lists.expired, ...lists.ending], [lists]);
-  const toDecide = queueRows.filter(r => !reviewed(planById.get(r.id))).length;
+  /* Etsy's own count of expired listings, and where each one is here, so the
+     two add up: to decide, with the team, put off, not renewed, moved to the
+     other shop, renewed since the list was read, or expired too long ago to
+     be read (four years; the server stops at 1,200 listings). */
+  const tally = useMemo(() => {
+    const t = { decide: 0, team: 0, later: 0, skipped: 0, moved: 0, renewed: 0 };
+    for (const r of data?.expired || []) {
+      const pl = planById.get(r.id), d = decided.get(r.id);
+      if (open(r)) t[remark(pl) ? "team" : resting(pl) ? "later" : "decide"]++;
+      else if (d?.decision === "skip") t.skipped++;
+      else if (d?.decision === "renewed" || doneHere(r)) t.renewed++;
+      else t.moved++;
+    }
+    const etsy = +data?.counts?.expired || 0;
+    return { ...t, etsy, older: Math.max(0, etsy - (data?.expired || []).length) };
+  }, [data, decided, planById, listings]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toDecide = queueRows.filter(r => !waiting(planById.get(r.id))).length;
   const forTeam = queueRows.filter(r => remark(planById.get(r.id)));
   const stuck = forTeam.filter(r => planById.get(r.id)?.problem).length;
   /* An admin who isn't the one writing the remarks (they are all someone
@@ -644,7 +662,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     if (pickedMode.current || !admin || !forTeam.length) return;
     if (plans.some(p => remark(p) && p.by && p.by !== who) && !plans.some(p => remark(p) && p.by === who)) setModeRaw("todo");
   }, [plans, who, admin, forTeam.length]);
-  const undecided = judged.filter(j => !reviewed(j.plan));
+  const undecided = judged.filter(j => !waiting(j.plan));
   const counts = undecided.reduce((m, j) => (m[j.v] = (m[j.v] || 0) + 1, m), {});
   // Recent sales count most, but a listing that has sold for years isn't buried under one good month.
   const rank = j => (j.st?.u120 || 0) * 1000 + (j.st?.u365 || 0) * 100 + (j.st?.units || 0) * 10 + (j.row.favs || 0) / 10;
@@ -668,6 +686,7 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     .filter(j => hits(unescape(j.row.title || ""), j.row.id, j.row.sku, j.card?.sku, j.card?.material, j.card?.location, j.erp?.title, j.erp?.material))
     .sort(mode === "todo" ? byBox : sort === "first" ? doFirst
       : sort === "best" ? (a, b) => rank(b) - rank(a) || b.row.ends - a.row.ends
+      : sort === "price" ? (a, b) => (+b.row.price || 0) - (+a.row.price || 0) || rank(b) - rank(a) || b.row.ends - a.row.ends
       : view === "ending" ? (a, b) => a.row.ends - b.row.ends : (a, b) => b.row.ends - a.row.ends);
 
   const flight = useRef(false);
@@ -859,8 +878,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
 
         {mode === "decide" && !review && <>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, alignItems: "center" }}>
-            {chip(view === "expired", () => { setView("expired"); setShown(PAGE); setOnly("all"); }, `Expired · ${lists.expired.filter(r => !reviewed(planById.get(r.id))).length}`)}
-            {chip(view === "ending", () => { setView("ending"); setShown(PAGE); setOnly("all"); }, `Ending in ${data.days} days · ${lists.ending.filter(r => !reviewed(planById.get(r.id))).length}`)}
+            {chip(view === "expired", () => { setView("expired"); setShown(PAGE); setOnly("all"); }, `Expired · ${lists.expired.filter(r => !waiting(planById.get(r.id))).length}`)}
+            {chip(view === "ending", () => { setView("ending"); setShown(PAGE); setOnly("all"); }, `Ending in ${data.days} days · ${lists.ending.filter(r => !waiting(planById.get(r.id))).length}`)}
             <div style={{ flex: 1 }} />
             {search}
           </div>
@@ -875,11 +894,23 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
             {pill(sort === "first", () => setSort("first"), "Do first")}
             {pill(sort === "recent", () => setSort("recent"), view === "ending" ? "Ending soonest" : "Ended most recently")}
             {pill(sort === "best", () => setSort("best"), "Best sellers")}
+            {pill(sort === "price", () => setSort("price"), "Price high to low")}
             <button type="button" disabled={!visible.length} title="One listing at a time, full screen, with its photos"
               onClick={() => { const list = visible.filter(j => !resting(j.plan)); setReview({ list, i: 0 }); }}
               style={{ marginLeft: 6, padding: "6px 12px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 12, cursor: visible.length ? "pointer" : "default" }}>
               ▶ One by one</button>
           </div>
+          {view === "expired" && tally.etsy > 0 && <div style={{ ...small, marginBottom: 8, lineHeight: 1.5 }}>
+            Etsy counts <b style={{ color: C.inkMid }}>{tally.etsy} expired</b>: {[
+              `${tally.decide} to decide`,
+              tally.team && `${tally.team} with the team`,
+              tally.later && `${tally.later} put off`,
+              tally.skipped && `${tally.skipped} not renewed`,
+              tally.moved && `${tally.moved} moved to EarthEditions`,
+              tally.renewed && `${tally.renewed} renewed just now`,
+              tally.older && `${tally.older} expired over four years ago (not shown)`,
+            ].filter(Boolean).join(" · ")}
+          </div>}
           {sort === "first" && missing.length > 0 && !statsErr && <div style={{ ...small, marginBottom: 8 }}>Reading sales for {missing.length} more listing{missing.length === 1 ? "" : "s"}; the order settles as they come in.</div>}
           {statsErr && <div style={{ background: C.amberBg, color: C.amber, borderRadius: 10, padding: "8px 12px", fontSize: 12.5, marginBottom: 10 }}>
             ⚠ Sales stopped loading: {statsErr} <button type="button" onClick={() => setStatsErr("")} style={{ marginLeft: 6, border: "none", background: "none", color: C.ink, fontWeight: 800, cursor: "pointer", textDecoration: "underline" }}>Try again</button>
