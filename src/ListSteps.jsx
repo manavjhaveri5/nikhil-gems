@@ -62,6 +62,7 @@ const Box = ({ children, style }) => <div style={{ background: C.surface, border
 /* The cheapest carrier that has actually gone to that country, then to its
    region; null when there's only guesswork from other lanes. */
 const SHIP_PER_KG = 1000;   // rupees to send a kilo to the US, roughly
+const SHIP_MIN = 700;       // and the least any US parcel costs
 const laneBest = rec => !rec?.options?.length ? null
   : rec.options.find(o => o.exact && o.key !== "other") || rec.options.find(o => o.exact)
   || rec.options.find(o => /^\d+ to /.test(o.basis || "")) || null;
@@ -295,9 +296,10 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
        the US, billed by the half kilo, so 1.3 kg packed is ₹1,500. The past
        parcels are mostly light ones, and their middle cost put a 1.3 kg
        piece at ₹618. They still count when they come out higher. */
-    const rule = Math.ceil((weightKg + 0.3) * 2) / 2 * SHIP_PER_KG;
+    // No parcel to the US goes for under ₹700, however light.
+    const rule = Math.max(SHIP_MIN, Math.ceil((weightKg + 0.3) * 2) / 2 * SHIP_PER_KG);
     if (pick && pick.expected >= rule) return { cost: pick.expected, carrier: pick.label || carrierLabel(pick.key), basis: pick.basis };
-    return { cost: rule, carrier: "", basis: `₹${SHIP_PER_KG.toLocaleString("en-IN")} a kg, billed by the half kilo` };
+    return { cost: rule, carrier: "", basis: rule === SHIP_MIN ? `the least a US parcel costs` : `₹${SHIP_PER_KG.toLocaleString("en-IN")} a kg, billed by the half kilo` };
   }, [orders, stock, weightKg]);
   const [shipTyped, setShipTyped] = useState("");
   const ship = shipTyped !== "" ? +shipTyped || 0 : shipEst?.cost || 0;
