@@ -10787,7 +10787,7 @@ function DealsDuePopup() {
 /* ══════════════════════════════════════════════════════════════════════════
    MAIN
 ══════════════════════════════════════════════════════════════════════════ */
-export default function ListingManagerApp({ onHome, startTab = "listings", onOpenInvoice, onViewInvoicePdf, currentUser }) {
+export default function ListingManagerApp({ onHome, startTab = "listings", onOpenInvoice, onViewInvoicePdf, currentUser, embed = null }) {
   // Whose name goes on an edit. Several people work the same catalogue, and a
   // clip that was recut yesterday is worth attributing.
   const who = currentUser?.name || currentUser?.email || "";
@@ -10802,17 +10802,19 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
   const [editing,    setEditing]    = useState(null);
   const [formSteps,  setFormSteps]  = useState(null);   // open the form on its listing steps (a renewal)
   const [formPick,   setFormPick]   = useState(null);   // the places to start ticked there (Manav's choice in the Renew tab)
-  /* Photos hands a piece over to be posted ("Post it", src/PhotoShoots.jsx):
-     its listing opens on the "where" step with the places chosen there ticked. */
+  /* Opened from Photos as a popup ("Start listing", src/PhotoShoots.jsx):
+     embed = { id, pick, onClose }. Only the listing's own steps are drawn,
+     over the Photos screen, with the same save and publish as here; closing
+     them hands back to Photos. */
+  const embedOpened = useRef(false);
   useEffect(() => {
-    if (!loaded) return;
-    let want = null;
-    try { want = JSON.parse(sessionStorage.getItem("ng-lm-post") || "null"); sessionStorage.removeItem("ng-lm-post"); } catch { /* nothing handed over */ }
-    if (!want?.id || Date.now() - (want.at || 0) > 120000) return;
-    const l = listings.find(x => x.id === want.id);
-    if (!l) { showToast("That piece's listing isn't in Listing Manager yet: refresh and open it from the list.", 7000); return; }
-    setEditing(l); setFormSteps("where"); setFormPick(Array.isArray(want.pick) && want.pick.length ? want.pick : null); setShowForm(true); setTab("all");
+    if (!embed || !loaded || embedOpened.current) return;
+    const l = listings.find(x => x.id === embed.id);
+    if (!l) { embed.onClose?.("That piece's listing isn't saved yet: try again in a moment."); return; }
+    embedOpened.current = true;
+    setEditing(l); setFormSteps("where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
   }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (embed && embedOpened.current && !showForm) embed.onClose?.(); }, [showForm]); // eslint-disable-line react-hooks/exhaustive-deps
   // The usual Etsy sale, for the Renew sheet's "buyer pays": the store's setting, 25% until it is read.
   const [etsySalePct, setEtsySalePct] = useState(25);
   const [storeCfgQ, setStoreCfgQ] = useState({});
@@ -12375,13 +12377,19 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
   const activePlatform = PLATFORMS.find(p => p.key === tab);
 
   return (
-    <div style={{ fontFamily: "'Figtree',system-ui,sans-serif", background: C.bg, minHeight: "100vh", color: C.ink }}>
+    <div style={{ fontFamily: "'Figtree',system-ui,sans-serif", background: embed ? "transparent" : C.bg, minHeight: embed ? 0 : "100vh", color: C.ink }}>
       <style>{`@keyframes lm-spin { to { transform: rotate(360deg); } }`}</style>
+      {embed && !showForm && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
+          <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div>
+        </div>
+      )}
       <Toast msg={toast} />
       <DealsDuePopup />
       {campaignOpen && <CampaignComposer listings={listings} showToast={showToast} onClose={() => setCampaignOpen(false)} />}
       {descWriterOpen && <StoreDescWriter listings={listings} saveListingItem={saveListingItem} showToast={showToast} onClose={() => setDescWriterOpen(false)} />}
 
+      {!embed && <>
       {/* ── sticky header ── */}
       <div style={{ position: "sticky", top: 0, zIndex: 100, background: C.surface, borderBottom: `1px solid ${C.border}` }}>
         {/* top bar */}
@@ -12661,6 +12669,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           />
         )}
       </div>
+
+      </>}
 
       {/* ── modals ── */}
       {showForm && (

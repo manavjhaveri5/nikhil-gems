@@ -18,9 +18,10 @@
    The piece card now follows Listing Manager's order (Sir, 17 Dec 2026; the
    steps are in src/PiecePanel.jsx): AI says what the piece is and the person
    confirms it, its stock card is linked or made (and its gaps filled), size
-   and weight. Approve makes and writes the listing; "List it" then opens it
-   in Listing Manager's own steps (where, the piece, price, publish), so the
-   price and the places are set there and nowhere else.
+   and weight. One button, "Start listing", approves the piece, writes its
+   listing and opens Listing Manager's own steps (where, the piece, price,
+   publish) as a popup here, so the price and the places are set there and
+   nowhere else, and nobody leaves Photos.
    The Team Board card is no longer asked for.
 
    Each piece gets a note (what used to go in the folder name; it can be the
@@ -42,6 +43,8 @@ import { useShootSort, SortReview } from "./ShootSort.jsx";
 import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
 import { NameStep, StockStep, missingToList } from "./PiecePanel.jsx";
 import { aiNames } from "./shootAi.js";
+// Listing Manager's own form and steps, opened over Photos (its "embed" mode). Loaded only when first needed.
+const ListingPopup = React.lazy(() => import("./ListingManagerApp.jsx"));
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
 const BOARD_KEY = "ng-team-board-v1";
@@ -80,7 +83,7 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
 
   if (openId) return (
     <ShootView key={openId} id={openId} who={who} initialFiles={pendingFiles.current}
-      onBack={() => { pendingFiles.current = null; setOpenId(""); refresh(); }} onOpenModule={onOpenModule} />
+      onBack={() => { pendingFiles.current = null; setOpenId(""); refresh(); }} onOpenModule={onOpenModule} currentUser={currentUser} />
   );
 
   return (
@@ -145,7 +148,7 @@ function Header({ onHome, onBack, title, sub, right }) {
 }
 
 /* ── One shoot ────────────────────────────────────────────────────────────── */
-function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
+function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser }) {
   const isNew = id.startsWith("new-");
   const [shoot, setShootState] = useState(null);
   const shootRef = useRef(null);
@@ -375,12 +378,19 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
     nameThem();
   }, [shoot, sort.active, groups]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // On to posting: Listing Manager opens this piece's listing on the first of its own steps.
-  const postIt = g => {
-    const d = details[g.id] || {};
-    if (!d.listing_id) return;
-    try { sessionStorage.setItem("ng-lm-post", JSON.stringify({ id: d.listing_id, at: Date.now() })); } catch { /* opens Listing Manager all the same */ }
-    onOpenModule?.("etsy");
+  /* Start listing (Sir, 17 Dec 2026): one press. The piece is approved, its
+     listing written, and Listing Manager's own steps open here over Photos,
+     with the usual places ticked: an exact piece goes on Earth Editions and
+     the Atyahara Etsy shop; a repeatable one on Earth Editions, the
+     EarthEditions Etsy shop and wholesale. */
+  const [listingFor, setListingFor] = useState(null);   // { id, pick }
+  const startListing = async g => {
+    let d = detailsRef.current[g.id] || details[g.id] || {};
+    if (statusOf(g) !== "approved" || !d.listing_id) {
+      d = await approve(g);
+      if (!d?.listing_id) return;
+    }
+    setListingFor({ id: d.listing_id, pick: d.type === "repeatable" ? ["store", "etsy_ee", "trade"] : ["store", "etsy"] });
   };
 
   const loadStock = () => { if (!stock) loadK(KEYS.stock).then(s => setStock((Array.isArray(s) ? s : []).filter(x => x && !x.soldDate))).catch(() => setStock([])); };
@@ -420,8 +430,9 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
       mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: "approved" } }), { now: true });
       flash(`Piece ${g.n} approved: writing its listing…`);
       // With a note, the listing is written straight away, as the Telegram bot does with a caption.
-      if (String(d.note || "").trim() && !(prior && isPublished(prior))) writeListing(g, approved);
-    } catch (e) { setErr(`Couldn't approve piece ${g.n}: ${e.message}`); }
+      if (String(d.note || "").trim() && !(prior && isPublished(prior))) await writeListing(g, approved);
+      return approved;
+    } catch (e) { setErr(`Couldn't approve piece ${g.n}: ${e.message}`); return null; }
     finally { setBusyGroup(""); }
   };
   /* Step 2: the listing written from the note by the Telegram bot's brain
@@ -529,7 +540,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
               writing={writing === g.id} onWrite={() => writeListing(g)} who={who} onReshot={r => reshot(g, r)}
-              naming={naming} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => postIt(g)} />
+              naming={naming} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
@@ -561,6 +572,13 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
         {shoot.live_skipped > 0 && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 10 }}>{shoot.live_skipped} Live Photo clip{shoot.live_skipped === 1 ? " was" : "s were"} left out and not uploaded.</div>}
       </div>
 
+      {listingFor && (
+        <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
+          <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div></div>}>
+          <ListingPopup key={listingFor.id} currentUser={currentUser}
+            embed={{ ...listingFor, onClose: msg => { setListingFor(null); if (msg) flash(msg); } }} />
+        </React.Suspense>
+      )}
       {preview && (
         <div onClick={() => setPreview(null)} style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(20,15,8,.85)", display: "grid", placeItems: "center", padding: 20 }}>
           {preview.kind === "video"
@@ -726,15 +744,16 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {open ? <>
-              <button disabled={busy} onClick={onApprove} style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1 })}>{busy ? "Approving…" : "Approve → make the listing"}</button>
+              <button disabled={busy || writing} onClick={onPost} title="Writes the listing, then opens the listing steps here: where it goes, the piece, the price, publish"
+                style={btn(C.green, "#fff", { flex: 1, opacity: busy || writing ? .6 : 1 })}>{busy || writing ? "Writing the listing…" : "Start listing →"}</button>
               <button disabled={busy} onClick={() => setReshootOpen(v => !v)} title="New photos of a piece that is listed already: put them on that listing"
                 style={ghost(reshootOpen ? { borderColor: C.blue, color: C.blue } : {})}>Reshoot of…</button>
               <button disabled={busy} onClick={onSkip} style={ghost()}>Skip</button>
             </> : <>
               {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>
                 {writing ? "Writing…" : d.written_at ? "✍️ Write again" : "✍️ Write listing"}</button>}
-              {status === "approved" && <button disabled={writing || !d.written_at} onClick={onPost} title="Carry on in Listing Manager's steps: where it goes, the piece, the price, publish"
-                style={btn(C.green, "#fff", { flex: 1, opacity: writing || !d.written_at ? .5 : 1 })}>List it →</button>}
+              {status === "approved" && <button disabled={writing} onClick={onPost} title="Opens the listing steps here: where it goes, the piece, the price, publish"
+                style={btn(C.green, "#fff", { flex: 1, opacity: writing ? .5 : 1 })}>Continue listing →</button>}
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
@@ -756,7 +775,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               {d.written_price && <div style={{ color: C.inkMid }}>{d.written_price}{d.written_rate ? ` · converted at ₹${d.written_rate}/$ (live)` : ""}</div>}
               {d.write_note && <div style={{ color: C.inkMid }}>AI: {d.write_note}</div>}
               {d.write_ebay && <div style={{ color: C.inkMid }}>The note says eBay: publish it there from Listing Manager.</div>}
-              <div style={{ color: C.inkFaint }}>A draft so far. “List it” opens Listing Manager's steps: where it goes, the price, publish.</div>
+              <div style={{ color: C.inkFaint }}>A draft so far. “Continue listing” opens the steps again: where it goes, the price, publish.</div>
             </div>
           )}
           {status === "approved" && d.write_error && !writing && <div style={{ fontSize: 12, color: C.red }}>{d.write_error}</div>}
