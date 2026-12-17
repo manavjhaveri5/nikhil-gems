@@ -24,6 +24,7 @@ import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
   findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
+import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 
 const VideoEditor = React.lazy(() => import("./VideoEditor.jsx"));
 const BOARD_KEY = "ng-team-board-v1";
@@ -359,8 +360,18 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
   };
 
   const setStatus = (g, status) => {
-    setDetail(g, { status });
+    // Reopened: a piece that went onto a listing as a reshoot is an open piece again.
+    setDetail(g, { status, ...(status === "suggested" && details[g.id]?.reshoot_of ? { reshoot_of: "" } : {}) });
     mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: status } }), { now: true });
+  };
+  /* The piece is one we list already: the Reshoot panel (src/ReshootPanel.jsx)
+     has put its photos on that listing. It is set aside here, saying where they
+     went, so it isn't also approved into a new draft. */
+  const reshot = (g, r) => {
+    setDetail(g, { status: "skipped", reshoot_of: r.target.etsyId || r.target.listing?.id || "", reshoot_listing_id: r.target.listing?.id || "",
+      reshoot_title: r.target.title || "", reshoot_by: who, reshoot_at: new Date().toISOString(), file_ids: g.files.map(f => f.id) });
+    mutate(s => ({ ...s, groupStatus: { ...(s.groupStatus || {}), [g.id]: "skipped" } }), { now: true });
+    flash(reshootSaid(r, g.n));
   };
 
   if (err && !shoot) return <div style={{ padding: 30 }}><button onClick={onBack} style={ghost()}>← Shoots</button><div style={{ color: C.red, marginTop: 16 }}>{err}</div></div>;
@@ -409,7 +420,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
               onDetail={(patch, o) => setDetail(g, patch, o)}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g)} />
+              writing={writing === g.id} onWrite={() => writeListing(g)} who={who} onReshot={r => reshot(g, r)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
@@ -497,9 +508,12 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite }) {
+export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot }) {
   const open = status === "suggested";
-  const [label, col, bg] = STATUS[status] || STATUS.suggested;
+  // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
+  const reshot = status === "skipped" && !!d.reshoot_of;
+  const [reshootOpen, setReshootOpen] = useState(false);
+  const [label, col, bg] = reshot ? ["Reshoot · photos sent", C.blue, C.blueBg] : (STATUS[status] || STATUS.suggested);
   const photos = g.files.filter(f => f.kind === "photo");
   const videos = g.files.filter(f => f.kind === "video");
   const coverId = d.cover_id && photos.some(f => f.id === d.cover_id) ? d.cover_id : photos[0]?.id;
@@ -512,7 +526,7 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
   const single = g.files.length === 1;
 
   return (
-    <div style={{ background: C.surface, border: `1px solid ${open && single ? C.amber : C.border}`, borderRadius: 12, padding: mob ? 10 : 14, marginBottom: 6, opacity: status === "skipped" ? .7 : 1 }}>
+    <div style={{ background: C.surface, border: `1px solid ${open && single ? C.amber : C.border}`, borderRadius: 12, padding: mob ? 10 : 14, marginBottom: 6, opacity: status === "skipped" && !reshot ? .7 : 1 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>Piece {g.n}</div>
         <div style={{ fontSize: 12, color: C.inkMid }}>{photos.length} photo{photos.length === 1 ? "" : "s"}{videos.length ? ` · ${videos.length} video${videos.length === 1 ? "" : "s"}` : ""}</div>
@@ -642,6 +656,8 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
           <div style={{ display: "flex", gap: 8 }}>
             {open ? <>
               <button disabled={busy} onClick={onApprove} style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1 })}>{busy ? "Approving…" : "Approve → draft"}</button>
+              <button disabled={busy} onClick={() => setReshootOpen(v => !v)} title="New photos of a piece that is listed already: put them on that listing"
+                style={ghost(reshootOpen ? { borderColor: C.blue, color: C.blue } : {})}>Reshoot of…</button>
               <button disabled={busy} onClick={onSkip} style={ghost()}>Skip</button>
             </> : <>
               {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>
@@ -650,6 +666,18 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
+          {open && reshootOpen && <ReshootPanel g={g} d={d} who={who} photos={orderedPhotos(g, d)}
+            onClose={() => setReshootOpen(false)} onDone={r => { setReshootOpen(false); onReshot?.(r); }} />}
+          {reshot && (
+            <div style={{ fontSize: 12, color: C.ink, background: C.blueBg, borderRadius: 8, padding: "6px 9px", lineHeight: 1.45 }}>
+              <div style={{ fontWeight: 700 }}>✓ Its photos went onto “{d.reshoot_title || "another listing"}”</div>
+              <div style={{ color: C.inkMid }}>
+                {/^\d+$/.test(String(d.reshoot_of)) ? <a href={`https://www.etsy.com/listing/${d.reshoot_of}`} target="_blank" rel="noreferrer" style={{ color: C.blue }}>See it on Etsy</a> : "In Listing Manager"}
+                {d.reshoot_by ? ` · ${d.reshoot_by}` : ""}{d.reshoot_at ? ` · ${new Date(d.reshoot_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}
+              </div>
+              <div style={{ color: C.inkFaint }}>No new listing was made from this piece.</div>
+            </div>
+          )}
           {status === "approved" && d.written_at && !writing && (
             <div style={{ fontSize: 12, color: C.ink, background: C.greenBg, borderRadius: 8, padding: "6px 9px", lineHeight: 1.45 }}>
               <div style={{ fontWeight: 700 }}>✓ {d.written_title}</div>

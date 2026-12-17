@@ -17,15 +17,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { C, FI, mob } from "./lmTheme.js";
 import { loadK, loadKFresh, upsertItemK, upsertItemsK, deleteItemK, DEMO_MODE } from "./utils.js";
-import { uploadToStorage } from "./storageUtils.js";
 import { CHANNELS } from "./listingChannels.js";
+import { PLANS_KEY, QUEUE_CACHE, renewStore as store, mediaToEtsy } from "./reshoot.js";
 
 export const RENEWALS_KEY = "ng-etsy-renewals-v1";   // [{ id: Etsy listing id, decision: "skip" | "renewed", at, by, title, note? }]
 /* Manav's plan for a piece: what the team does before it is renewed (link its
    stock card, add its size, reshoot it) and a note. They see it on the piece's
    card. Older plans can also carry a price and the places to sell it; those
-   are set on the sheet in step 3 now. */
-export const PLANS_KEY = "ng-etsy-renew-plan-v1";    // [{ id, verdict: "renew" | "skip" | "later", price, reshoot, shootPhoto, shootVideo, link, dims, note, by, at, title, until? }]
+   are set on the sheet in step 3 now. The key itself is in src/reshoot.js,
+   which the Photos module's "Reshoot of…" shares:
+   [{ id, verdict: "renew" | "skip" | "later", price, reshoot, shootPhoto, shootVideo, link, dims, note, by, at, title, until? }] */
+export { PLANS_KEY };
 /* "Later" (from the old one-by-one screen): off Manav's list for LATER_DAYS,
    then back on it. The team's list leaves it alone (it isn't a renew). */
 const LATER_DAYS = 10;
@@ -58,8 +60,8 @@ const teamSteps = (plan, card) => {
       said: [plan.newPhotos && `${plan.newPhotos} photo${plan.newPhotos > 1 ? "s" : ""}`, plan.newVideo && "video"].filter(Boolean).join(" + ") },
   ].filter(Boolean);
 };
-// IndexedDB keys (see store below); the -v1 names were localStorage, and are cleared.
-const QUEUE_CACHE = "queue", STATS_CACHE = "stats", LEDGER_CACHE = "ledger-v2", BRIEFS_CACHE = "briefs";
+// IndexedDB keys (the store is in src/reshoot.js); the -v1 names were localStorage, and are cleared.
+const STATS_CACHE = "stats", LEDGER_CACHE = "ledger-v2", BRIEFS_CACHE = "briefs";
 const OLD_LS_KEYS = ["ng-renew-queue-v1", "ng-renew-stats-v1", "ng-renew-ledger-v1"];
 const RATES_KEY = "ng-fin-rates-v1";   // INR per unit of each currency, kept by Finance
 /* The ledger is read in 30-day windows counted from this date (the same count
@@ -77,29 +79,6 @@ const BATCH = 20;
 const PAGE = 30;
 const serif = "'Cormorant Garamond',Georgia,serif";
 
-/* The queue's caches — the listings, their sales, three years of ledger —
-   run to several hundred KB, so they live in IndexedDB. In localStorage they
-   would crowd out the app's own data snapshot, which is dropped when the quota
-   runs out, and every screen would lose its fast start. A browser that won't
-   open IndexedDB (some private windows) just reads Etsy again. */
-const store = (() => {
-  let db = null;
-  const open = () => db || (db = new Promise((res, rej) => {
-    const r = indexedDB.open("ng-renew", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("kv");
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  }));
-  const run = (mode, fn) => open().then(d => new Promise((res, rej) => {
-    const t = d.transaction("kv", mode), q = fn(t.objectStore("kv"));
-    t.oncomplete = () => res(q.result);
-    t.onerror = () => rej(t.error);
-  }));
-  return {
-    get: k => run("readonly", s => s.get(k)).catch(() => null),
-    set: (k, v) => run("readwrite", s => s.put(v, k)).catch(() => {}),
-  };
-})();
 const inr = v => `₹${Math.round(+v || 0).toLocaleString("en-IN")}`;
 // Short rupees for a stat box: ₹840, ₹4.5k, ₹19k, ₹1.2L.
 const inrK = v => {
@@ -551,49 +530,23 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
     if (!r.ok || d.error) throw new Error(d.error || `Etsy didn't answer (${r.status})`);
     return d;
   };
-  /* A reshoot straight onto the Etsy listing: the new photos go first, in the
-     order picked; "replace" takes the old ones off once the new are up (or
-     before, as many as Etsy's ten-photo limit needs). A new video replaces
-     the old one, since Etsy holds one. */
+  /* A reshoot straight onto the Etsy listing (src/reshoot.js: the new photos
+     first, the old ones off when asked, the video in place of the old one). */
   const uploadMedia = async (row, { photos = [], video = null, replace = false, piece = null }, step) => {
-    const d = await etsyFetch(`/api/etsy?action=renewal_listing&listing_id=${row.id}&_=${Date.now()}`);
-    let old = (d.listing?.images || []).slice().sort((a, b) => (a.rank || 0) - (b.rank || 0)).map(im => im.listing_image_id);
-    const over = old.length + photos.length - 10;
-    if (photos.length > 10) throw new Error("Etsy takes 10 photos at most");
-    if (over > 0 && !replace) throw new Error(`Etsy holds 10 photos and this listing has ${old.length}: tick "take the old photos off" or pick fewer`);
-    const del = id => etsyPost(`/api/etsy?action=delete_listing_image`, { listing_id: row.id, listing_image_id: id });
-    if (over > 0) { for (const id of old.slice(-over)) { step(`Making room…`); await del(id); } old = old.slice(0, -over); }
-    const up = [];
-    let clip = "";
-    for (let i = 0; i < photos.length; i++) {
-      step(`Photo ${i + 1} of ${photos.length}…`);
-      // One picked from a shoot is in storage already; a file from this device goes there first.
-      const url = photos[i].url || await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}-${i}.${(photos[i].name.split(".").pop() || "jpg").toLowerCase()}`, photos[i]);
-      await etsyPost(`/api/etsy?action=upload_listing_image&listing_id=${row.id}`, { image_url: url, rank: i + 1 });
-      up.push(url);
-    }
-    if (replace && photos.length) for (const id of old) { step("Taking the old photos off…"); await del(id); }
-    if (video) {
-      const url = clip = video.url || await uploadToStorage(`etsy-uploads/renew-${row.id}-${Date.now()}.${(video.name.split(".").pop() || "mp4").toLowerCase()}`, video,
-        { onProgress: p => step(`Video ${Math.round(p * 100)}%…`) });
-      const was = (d.listing?.videos || []).find(x => x.video_id && x.video_state !== "deleted");
-      if (was) { step("Taking the old video off…"); await etsyPost(`/api/etsy?action=delete_listing_video`, { listing_id: row.id, video_id: was.video_id }); }
-      step("Sending the video to Etsy…");
-      await etsyPost(`/api/etsy?action=upload_listing_video&listing_id=${row.id}`, { video_url: url, name: String(row.title || "video").slice(0, 60) });
-    }
+    const { images: up, video: clip } = await mediaToEtsy({ id: row.id, title: row.title, photos, video, replace, step, getToken });
     photoCache.current.delete(row.id);
     // The ERP's own copy takes the new photos too, so every other place the piece sells shows them, not only Etsy.
     if (up.length || clip) await Promise.resolve(onMedia?.(row, { images: up, video: clip, replace: replace && up.length > 0 })).catch(() => {});
     if (piece) await markPiece(row, piece);
   };
   /* A piece picked from a shoot in the Photos module has gone onto this
-     listing: it is marked there (set aside, with a note saying where it went),
+     listing: it is marked there (set aside, saying which listing it went to),
      so it isn't also approved into a new listing draft. */
   const markPiece = async (row, piece) => {
     try {
       const ps = await import("./photoShoots.js");
       const cur = (await ps.getGroups(piece.shootId)).find(g => g.id === piece.id) || { id: piece.id, shoot_id: piece.shootId, first: piece.first, type: "unique", qty: 1, note: "" };
-      await ps.saveGroup({ ...cur, status: "skipped", note: cur.note || `Reshoot of “${unescape(row.title).slice(0, 80)}”`, reshoot_of: row.id, reshoot_title: row.title, reshoot_by: who, reshoot_at: new Date().toISOString() });
+      await ps.saveGroup({ ...cur, status: "skipped", reshoot_of: row.id, reshoot_title: unescape(row.title), reshoot_by: who, reshoot_at: new Date().toISOString() });
       const s = await ps.getShoot(piece.shootId);
       if (s && s.status !== "uploading") await ps.saveShoot({ ...s, groupStatus: { ...(s.groupStatus || {}), [piece.id]: "skipped" } });
     } catch (e) { showToast?.(`⚠ The photos are on Etsy, but the piece couldn't be marked as used in Photos: ${e.message}`, 9000); }
@@ -830,6 +783,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           setStats(prev => {
             const next = { ...prev };
             for (const [id, st] of Object.entries(d.stats || {})) next[id] = { ...st, at };
+            // Asked for and not answered: filed as a failure, so it rests ten minutes rather than being asked again at once, without end.
+            for (const r of job.rows) if (!d.stats?.[r.id]) next[r.id] = { error: "Etsy gave no answer for it", at };
             // Only what this queue still holds is worth keeping on the device.
             store.set(STATS_CACHE, Object.fromEntries(Object.entries(next).filter(([id, st]) => rowById.has(id) && !st.error)));
             return next;
@@ -858,6 +813,8 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
           setLedger(prev => {
             const next = { ...prev };
             for (const w of d.windows || []) if (w && Number.isFinite(w.k)) next[w.k] = { ...w, at };
+            // The same for a window that didn't come back.
+            for (const k of job.ks) if (!(d.windows || []).some(w => w && +w.k === +k)) next[k] = { k, error: "no answer", at };
             for (const k of Object.keys(next)) if (+k < kFloor) delete next[k];
             store.set(LEDGER_CACHE, Object.fromEntries(Object.entries(next).filter(([, w]) => !w.error)));
             return next;
