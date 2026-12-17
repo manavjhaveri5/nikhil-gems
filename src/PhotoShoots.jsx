@@ -929,7 +929,6 @@ export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, g, d,
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
-  const [reshootOpen, setReshootOpen] = useState(false);
   // On sale somewhere, or sitting there as a draft: said on the card, with where.
   const listed = status === "approved" && Array.isArray(d.listed) ? d.listed : [];
   const liveOn = listed.filter(x => x.live), draftOn = listed.filter(x => !x.live);
@@ -1077,8 +1076,6 @@ export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, g, d,
             {open ? <>
               <button disabled={busy || writing} onClick={onPost} title="Writes the listing, then opens the listing steps here: where it goes, the piece, the price, publish"
                 style={btn(C.green, "#fff", { flex: 1, opacity: busy || writing ? .6 : 1 })}>{busy || writing ? "Writing the listing…" : "Start listing →"}</button>
-              <button disabled={busy} onClick={() => setReshootOpen(v => !v)} title="New photos of a piece that is listed already: put them on that listing"
-                style={ghost(reshootOpen ? { borderColor: C.blue, color: C.blue } : {})}>Reshoot of…</button>
               <button disabled={busy} onClick={onSkip} style={ghost()}>Skip</button>
             </> : <>
               {status === "approved" && <button disabled={writing} onClick={onWrite} style={btn(d.written_at ? C.card : C.ink, d.written_at ? C.ink : "#fff", { flex: 1, opacity: writing ? .6 : 1, border: d.written_at ? `1px solid ${C.border}` : "none" })}>
@@ -1090,8 +1087,6 @@ export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, g, d,
           </div>
           {status === "approved" && onLinkLater && <button onClick={onLinkLater} title="Found out this piece is one we list already? Put its photos on that listing instead"
             style={{ background: "none", border: "none", padding: 0, fontSize: 12, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>Already listed elsewhere? Link it to that listing…</button>}
-          {open && reshootOpen && <ReshootPanel g={g} d={d} who={who} photos={orderedPhotos(g, d)}
-            onClose={() => setReshootOpen(false)} onDone={r => { setReshootOpen(false); onReshot?.(r); }} />}
           {reshot && (
             <div style={{ fontSize: 12, color: C.ink, background: C.blueBg, borderRadius: 8, padding: "6px 9px", lineHeight: 1.45 }}>
               <div style={{ fontWeight: 700 }}>✓ Its photos went onto “{d.reshoot_title || "another listing"}”</div>

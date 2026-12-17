@@ -30,9 +30,6 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
   const box = String(card?.location || "").trim().toLowerCase();
   const near = useMemo(() => !Array.isArray(listings) ? null : listings.filter(l => l && !l.deleted && l.id !== d.listing_id
     && (card && l.linked_stock_id === card.id || !!box && [l.officeLocation, l.boxNumber].some(v => String(v || "").trim().toLowerCase() === box))).length, [listings, card, box, d.listing_id]);
-  // Nothing listed from its card or box: the question answers itself.
-  const decided = useRef(false);
-  useEffect(() => { if (near === 0 && !decided.current && !only) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near]); // eslint-disable-line react-hooks/exhaustive-deps
   /* The search goes over everything a piece could be: the ERP's listings and
      the Etsy listings the Renew tab last read (expired or ending soon) that
      the ERP holds no copy of. An Etsy link or number pasted in is found too. */
@@ -40,6 +37,11 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
   useEffect(() => { let on = true; reshootTargets().then(t => on && setTargets(t)).catch(() => on && setTargets([])); return () => { on = false; }; }, []);
   const found = useMemo(() => searchTargets((targets || []).filter(t => !t.listing || t.listing.id !== d.listing_id), q, 40), [targets, q, d.listing_id]);
   const pasted = etsyIdIn(q);
+  // Renew cards waiting for a reshoot: the listings a fresh shoot is most likely for.
+  const owed = useMemo(() => (targets || []).filter(t => t.owed).slice(0, 8), [targets]);
+  // Nothing listed from its card or box: the question answers itself.
+  const decided = useRef(false);
+  useEffect(() => { if (near === 0 && targets !== null && !owed.length && !decided.current && !only) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near, targets]); // eslint-disable-line react-hooks/exhaustive-deps
   const STEPS = [["exists", "Already listed?"], ["size", "Size and weight"]];
   const at = step === "size" ? 1 : 0;
   const num = { border: `1px solid ${C.border}`, borderRadius: 9, padding: "11px 8px", fontSize: 16, textAlign: "center", background: C.surface, color: C.ink, width: 74, fontFamily: "inherit" };
@@ -64,6 +66,18 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
             {near === null && <div style={{ fontSize: 13, color: C.inkFaint }}>Checking what is already listed…</div>}
             {card && near !== null && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} bare />}
             {!card && near !== null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>No stock card is linked, so nothing can be matched by card or box. Search below.</div>}
+            {owed.length > 0 && !q.trim() && (
+              <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>
+                <div style={{ padding: "7px 10px", fontSize: 11.5, fontWeight: 800, color: C.ink, background: C.card }}>Waiting for new photos (Renew tab) · {owed.length}</div>
+                {owed.map(t => (
+                  <div key={t.key} style={{ display: "flex", gap: 9, alignItems: "center", padding: "6px 10px", borderTop: `1px solid ${C.border}` }}>
+                    <div style={{ width: 40, height: 40, borderRadius: 6, overflow: "hidden", background: C.card, flex: "none", display: "grid", placeItems: "center" }}>{typeof t.img === "string" && t.img ? <img src={t.img} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "🏷️"}</div>
+                    <div style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 650, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.title}</div>
+                    <button type="button" onClick={() => onEtsyOnly?.(t)} style={{ flex: "none", padding: "5px 9px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 11.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>It's this one →</button>
+                  </div>
+                ))}
+              </div>
+            )}
             <input value={q} onChange={e => setQ(e.target.value)} placeholder="Or search every listing: name, SKU, or paste an Etsy link"
               style={{ border: `1px solid ${C.border}`, borderRadius: 22, padding: "10px 15px", fontSize: 14, background: C.surface, color: C.ink, fontFamily: "inherit" }} />
             {q.trim() && targets === null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>Reading the listings…</div>}
