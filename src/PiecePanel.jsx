@@ -42,6 +42,9 @@ const label = { fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransfor
 const small = (extra = {}) => ({ background: "transparent", color: C.inkMid, border: `1px solid ${C.border}`, borderRadius: 8, padding: mob ? "8px 11px" : "5px 10px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...extra });
 const solid = (bg, extra = {}) => ({ ...small(), background: bg, color: "#fff", borderColor: bg, fontWeight: 700, ...extra });
 const inr = n => `₹${Math.round(n).toLocaleString("en-IN")}`;
+const away = x => (x?.showId || x?.showTag) ? 1 : 0;   // out at a show, not on the shelf
+const nameOf = x => x?.desc || [x?.material, x?.shape].filter(Boolean).join(" ") || "Stock item";
+const photoOf = x => x?.photo || x?.photos?.[0] || "";
 const stockText = s => [s?.material, s?.shape, s?.size].filter(Boolean).join(" · ") || s?.sku || "Stock card";
 
 /* 1. What it is. */
@@ -70,10 +73,15 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
   const [err, setErr] = useState("");
   useEffect(() => { if (d.stock_id) loadStock(); }, [d.stock_id]); // eslint-disable-line react-hooks/exhaustive-deps
   const card = useMemo(() => d.stock_id && stock ? stock.find(s => s.id === d.stock_id) : null, [d.stock_id, stock]);
+  // The same search as Listing Manager's stock box: every word typed must be on the card; cards out at a show come last.
   const hits = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    if (!t || !stock) return [];
-    return stock.filter(s => [s.material, s.shape, s.size, s.sku, s.location].some(v => String(v || "").toLowerCase().includes(t))).slice(0, 8);
+    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length || !stock) return [];
+    return stock.filter(x => {
+      if (x.soldDate && !(+x.qty > 0)) return false;
+      const hay = [x.desc, x.material, x.shape, x.size, x.sku, x.location, x.showTag, x.grade, x.origin, x.notes].filter(Boolean).join(" ").toLowerCase();
+      return terms.every(t => hay.includes(t));
+    }).sort((a, b) => away(a) - away(b)).slice(0, 8);
   }, [q, stock]);
   const link = s => onDetail({ stock_id: s.id, stock_label: stockText(s), stock_location: s.location || "", stock_sku: s.sku || "", stock_material: s.material || "", stock_size: s.size || "",
     ...(s.unit === "pcs" && +s.qty > 1 && d.type === "repeatable" ? { qty: +s.qty } : {}) });
@@ -85,20 +93,30 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
     const typed = gaps.some(([k]) => String(fill[k] ?? "").trim());
     return (
       <div>
-        <div style={label}>Stock card</div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: C.ink, background: C.card, borderRadius: 8, padding: "6px 9px" }}>
-          <span style={{ flex: 1, minWidth: 0 }}>📦 {card ? stockText(card) : d.stock_label}
-            <span style={{ color: C.inkFaint }}>{[card?.sku || d.stock_sku, card?.location || d.stock_location, card && +card.costPrice > 0 ? `cost ${inr(+card.costPrice)}` : "", card?.vendor].filter(Boolean).map(v => ` · ${v}`).join("")}</span>
-          </span>
-          {open && <button onClick={() => { setFill({}); onDetail({ stock_id: "", stock_label: "", stock_location: "", stock_sku: "", stock_material: "", stock_size: "" }); }} title="Unlink this card"
-            style={{ background: "transparent", border: "none", cursor: "pointer", fontSize: 13, color: C.inkFaint, fontFamily: "inherit" }}>×</button>}
+        <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: 9, background: C.bg, display: "flex", gap: 10, alignItems: "flex-start" }}>
+          {photoOf(card) ? <img src={photoOf(card)} alt="" style={{ width: 48, height: 48, borderRadius: 8, objectFit: "cover", flex: "none" }} />
+            : <div style={{ width: 48, height: 48, borderRadius: 8, background: C.card, display: "grid", placeItems: "center", flex: "none" }}>💎</div>}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 10.5, fontWeight: 800, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .5 }}>Linked stock card{(card?.sku || d.stock_sku) ? ` · ${card?.sku || d.stock_sku}` : ""}</div>
+            <div style={{ fontSize: 13.5, fontWeight: 800, color: C.ink }}>{card ? nameOf(card) : d.stock_label}</div>
+            <div style={{ fontSize: 12.5, fontWeight: 700, color: (card?.location || d.stock_location) ? C.ink : C.red, marginTop: 2 }}>{(card?.location || d.stock_location) ? `📍 ${card?.location || d.stock_location}` : "📍 No location on this card"}</div>
+            {card && <div style={{ fontSize: 12, color: C.inkMid, marginTop: 2, lineHeight: 1.45 }}>
+              {card.qty} {card.unit || "pcs"}{String(card.qty2 ?? "").trim() ? ` · ${card.qty2} ${card.unit2 || ""}` : ""}
+              {" · "}{+card.costPrice > 0 ? `Cost ${inr(+card.costPrice)} per ${card.unit || "pcs"}` : "No cost price"}{card.vendor ? ` · ${card.vendor}` : ""}
+            </div>}
+          </div>
+          {open && <button onClick={() => { setFill({}); onDetail({ stock_id: "", stock_label: "", stock_location: "", stock_sku: "", stock_material: "", stock_size: "" }); }}
+            style={{ padding: "6px 11px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.red, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flex: "none" }}>Unlink</button>}
         </div>
+        {card && away(card) > 0 && <div style={{ marginTop: 6, border: `1.5px solid ${C.amber}`, background: C.amberBg, borderRadius: 10, padding: "7px 10px", fontSize: 12, color: C.ink }}>
+          <b>🎪 This stock is at {card.showTag || "a show"}</b>: it isn't on the shelf. List it only once it's back.</div>}
         {open && gaps.length > 0 && (
-          <div style={{ marginTop: 6, background: C.amberBg, borderRadius: 8, padding: "7px 9px" }}>
-            <div style={{ fontSize: 11.5, fontWeight: 700, color: C.amber, marginBottom: 5 }}>The card is missing {gaps.map(g => g[1].replace(" ₹", "").toLowerCase()).join(", ")}: fill in what you know</div>
+          <div style={{ marginTop: 8 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: C.amber, marginBottom: 5 }}>Missing on the card: {gaps.map(g => g[1].replace(" ₹", "").toLowerCase()).join(", ")}. Fill in what you know.</div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              {gaps.map(([k, ph]) => <React.Fragment key={k}>{field(fill, setFill, k, ph, { flex: "1 1 90px", minWidth: 0 })}</React.Fragment>)}
-              <button disabled={busy || !typed} onClick={() => run(async () => { const saved = await onSaveStock(fill, card.id); setFill({}); if (saved) link(saved); })} style={solid(C.ink, { opacity: busy || !typed ? .5 : 1 })}>{busy ? "Saving…" : "Save to card"}</button>
+              {gaps.map(([k, ph]) => <React.Fragment key={k}>{field(fill, setFill, k, ph, { flex: "1 1 90px", minWidth: 0, padding: "8px 10px" })}</React.Fragment>)}
+              <button disabled={busy || !typed} onClick={() => run(async () => { const saved = await onSaveStock(fill, card.id); setFill({}); if (saved) link(saved); })}
+                style={{ padding: "8px 14px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 12.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", opacity: busy || !typed ? .5 : 1, flex: "none" }}>{busy ? "Saving…" : "Save to card"}</button>
             </div>
           </div>
         )}
@@ -111,24 +129,40 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
     <div>
       <div style={label}>Stock card{exact ? <span style={{ color: C.red }}> · needed for exact</span> : " (optional)"}</div>
       {!making ? (
-        <div style={{ display: "flex", gap: 6 }}>
-          <div style={{ position: "relative", flex: 1 }}>
-            <input value={q} onFocus={loadStock} onChange={e => setQ(e.target.value)} placeholder="Find its card: stone, SKU or box"
-              style={{ ...FI, ...(exact && d.show_missing ? { borderColor: C.red, background: C.redBg } : {}) }} />
-            {q && (
-              <div style={{ position: "absolute", left: 0, right: 0, top: "100%", zIndex: 10, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 8, boxShadow: "0 8px 24px rgba(0,0,0,.12)", maxHeight: 240, overflow: "auto" }}>
-                {!stock && <div style={{ padding: 8, fontSize: 12, color: C.inkFaint }}>Loading stock…</div>}
-                {stock && !hits.length && <div style={{ padding: 8, fontSize: 12, color: C.inkFaint }}>No card matches. Make a new one →</div>}
-                {hits.map(s => (
-                  <div key={s.id} onClick={() => { link(s); setQ(""); }} style={{ padding: "7px 9px", fontSize: 12.5, cursor: "pointer", borderBottom: `1px solid ${C.border}` }}>
-                    {stockText(s)} <span style={{ color: C.inkFaint }}>{[s.location, s.sku, s.qty ? `${s.qty} ${s.unit || ""}` : ""].filter(Boolean).join(" · ")}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+        <>
+          <div style={{ display: "flex", gap: 6 }}>
+            <input value={q} onFocus={loadStock} onChange={e => setQ(e.target.value)} placeholder="🔎 Find its stock card: stone, SKU, box…"
+              style={{ ...FI, flex: 1, minWidth: 0, borderRadius: 20, padding: "8px 12px", ...(exact && d.show_missing ? { borderColor: C.red, background: C.redBg } : {}) }} />
+            <button onClick={() => { loadStock(); setMaking({ material: String(d.note || "").trim().slice(0, 60), shape: "", qty: String(d.type === "repeatable" ? d.qty || 1 : 1), location: "", costPrice: "", vendor: "" }); }} style={small({ flex: "none", borderRadius: 20 })}>+ New card</button>
           </div>
-          <button onClick={() => { loadStock(); setMaking({ material: String(d.note || "").trim().slice(0, 60), shape: "", qty: String(d.type === "repeatable" ? d.qty || 1 : 1), location: "", costPrice: "", vendor: "" }); }} style={small({ flex: "none" })}>+ New card</button>
-        </div>
+          {q && !stock && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 5 }}>Loading stock…</div>}
+          {hits.length > 0 && (
+            <div style={{ marginTop: 6, border: `1px solid ${C.border}`, borderRadius: 10, overflow: "hidden", background: C.surface }}>
+              {hits.map((x, i) => {
+                const out = away(x) > 0;
+                return (
+                  <button key={x.id} type="button" onClick={() => {
+                      if (out && !window.confirm(`${x.sku || "This stock"} is at ${x.showTag || "a show"}, not on the shelf. Link it anyway?`)) return;
+                      link(x); setQ(""); }}
+                    style={{ display: "flex", gap: 10, alignItems: "center", width: "100%", textAlign: "left", padding: "7px 10px", border: "none", borderBottom: i < hits.length - 1 ? `1px solid ${C.border}` : "none",
+                      background: out ? C.bg : "transparent", cursor: "pointer", opacity: out ? .75 : 1, fontFamily: "inherit" }}>
+                    <div style={{ width: 36, height: 36, borderRadius: 6, overflow: "hidden", background: C.card, flex: "none", display: "grid", placeItems: "center", fontSize: 14 }}>
+                      {photoOf(x) ? <img src={photoOf(x)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", filter: out ? "grayscale(.6)" : "none" }} /> : "💎"}</div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 650, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{nameOf(x)}</div>
+                      <div style={{ fontSize: 11, color: C.inkFaint, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {[x.sku, `${x.qty ?? "?"} ${x.unit || "pcs"}`, String(x.qty2 ?? "").trim() && `${x.qty2} ${x.unit2 || ""}`, x.weightGm && `${x.weightGm}g`, x.size].filter(Boolean).join(" · ")}</div>
+                    </div>
+                    {out
+                      ? <span style={{ fontSize: 11.5, fontWeight: 800, color: C.amber, background: C.amberBg, border: `1px solid ${C.amber}60`, borderRadius: 8, padding: "3px 8px", whiteSpace: "nowrap", maxWidth: 130, overflow: "hidden", textOverflow: "ellipsis" }} title={x.showTag || ""}>🎪 At {x.showTag || "a show"}</span>
+                      : <span style={{ fontSize: 12, fontWeight: 700, color: x.location ? C.ink : C.inkFaint, whiteSpace: "nowrap", maxWidth: 110, overflow: "hidden", textOverflow: "ellipsis" }}>{x.location ? `📍 ${x.location}` : "no location"}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {q.trim() && stock && !hits.length && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 5 }}>No stock matches “{q}”. Make a new card for it.</div>}
+        </>
       ) : (
         <div style={{ background: C.card, borderRadius: 8, padding: 8, display: "grid", gap: 6 }}>
           <div style={{ display: "flex", gap: 6 }}>{field(making, setMaking, "material", "Stone (e.g. Green apophyllite)", { flex: 2, minWidth: 0 })}{field(making, setMaking, "shape", "Shape (specimen, sphere…)", { flex: 1, minWidth: 0 })}</div>
