@@ -293,3 +293,33 @@ export function movePiece(shoot, ids, intoIds) {
   if (was > 0 && !moving.has(files[was - 1].id) && files[was - 1].id !== lastInto) breaks.add(files[was - 1].id);
   return { ...shoot, files: [...rest.slice(0, at + 1), ...moved, ...rest.slice(at + 1)], breaks: [...breaks] };
 }
+
+/* ── Pieces as the person arranges them (the grid in src/ShootSort.jsx) ─────
+   On the grid a piece is any set of shots, wherever they sit in the shoot, and
+   the pieces have an order of their own. The rest of Photos knows a piece as a
+   run of neighbours in the strip. So the strip is laid out to match: each
+   piece's shots together, pieces in their order, everything without a number
+   after them and left out. Where a shot stood by file name is kept (o0), so
+   the grid can always show the shoot in that order. */
+export const byName = files => [...(files || [])].map((f, i) => [f, f.o0 ?? i]).sort((a, b) => a[1] - b[1]).map(x => x[0]);
+
+export function applyPieces(shoot, pieces) {
+  const files = (shoot.files || []).map((f, i) => f.o0 != null ? f : { ...f, o0: i, seq0: f.seq ?? null });
+  const by = new Map(files.map(f => [f.id, f]));
+  const sets = pieces.map(ids => byName([...new Set(ids)].map(id => by.get(id)).filter(Boolean))).filter(p => p.length);
+  const numbered = new Set(sets.flat().map(f => f.id));
+  const rest = byName(files.filter(f => !numbered.has(f.id)));
+  const seps = (shoot.seps || []).filter(id => !numbered.has(id));
+  return {
+    ...shoot,
+    files: [...sets.flat(), ...rest].map((f, i) => ({ ...f, seq: i })),
+    breaks: sets.map(p => p[p.length - 1].id),
+    seps,
+    unused: rest.filter(f => f.kind !== "live" && !seps.includes(f.id)).map(f => f.id),
+  };
+}
+
+// Back to how it came in: file-name order, nothing split, nothing left out. What "Sort again" starts from.
+export function asUploaded(shoot) {
+  return { ...shoot, files: byName(shoot.files).map(f => f.o0 != null ? { ...f, seq: f.seq0 } : f), breaks: [], seps: [], unused: [] };
+}

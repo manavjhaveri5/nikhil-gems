@@ -1,19 +1,22 @@
-/* Photos, the step between the upload and the pieces: the shoot is sorted into
-   pieces by itself (src/shootSort.js), the sort is shown as rows of small
-   shots, and the person approves it or changes it. Only then do the piece
-   cards (note, stock card, Approve → draft) appear.
+/* Photos, the step between the upload and the piece cards: every shot of the
+   shoot in one grid, in file-name order, each with the number of the piece it
+   belongs to. A blank frame, or anything left out, has no number.
 
-   Upload → sort → show the sort → approve or change (Sir, 17 Dec 2026).
+   Beside the grid is the list of pieces. Select a piece there, then click
+   shots to put them in it or take them out, wherever they are in the shoot;
+   the arrows reorder the pieces. Any shot opens full screen. When the numbers
+   are right the person approves, and only then do the piece cards (note,
+   stock card, Approve → draft) appear.
 
-   A split made here is an ordinary break, the same one a click on a gap makes
-   in a piece card, so nothing is lost by approving: it can still be changed
-   after. */
-import React, { useState, useEffect, useRef, useCallback } from "react";
+   The numbers the grid opens with are a first guess (src/shootSort.js: blank
+   frames split, then how the shots look). No AI (Sir, 17 Dec 2026). */
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { C } from "./ui.jsx";
 import { mob } from "./utils.js";
-import { signFiles, proposeSplits, wantsSort, howSaid, movePiece } from "./shootSort.js";
+import { signFiles, proposeSplits, wantsSort, howSaid, applyPieces, asUploaded, byName } from "./shootSort.js";
 
 const shown = s => { const out = new Set([...(s?.seps || []), ...(s?.unused || [])]); return (s?.files || []).filter(f => f.kind !== "live" && !out.has(f.id)); };
+const unread = f => !f.sig || f.flat == null;
 
 /* Runs the sort when a shoot wants one: after its upload, or when a shoot that
    was never sorted is opened. `busy` holds it back while files are uploading. */
@@ -28,18 +31,16 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
     running.current = true; setPhase("sorting"); setProgress(null);
     try {
       if (again) tried.current = new Set();
-      const todo = shown(shootRef.current).filter(f => (!f.sig || f.flat == null) && !tried.current.has(f.id));
+      const todo = (shootRef.current.files || []).filter(f => f.kind !== "live" && unread(f) && !tried.current.has(f.id));
       const sigs = todo.length ? await signFiles(todo, (done, total) => setProgress({ done, total })) : {};
       todo.forEach(f => tried.current.add(f.id));
       mutate(s => {
-        const next = { ...s, files: (s.files || []).map(f => sigs[f.id] ? { ...f, ...sigs[f.id] } : f) };
+        const read = { ...s, files: (s.files || []).map(f => sigs[f.id] ? { ...f, ...sigs[f.id] } : f) };
         // Someone approved a piece while the shots were being read: its files stay where they are.
-        if (Object.values(s.groupStatus || {}).some(v => v && v !== "suggested")) return next;
-        // The blank frames the last sort set aside are looked at afresh; a hand shot marked by a person stays.
-        const before = new Set(s.sorted?.blanks || []);
-        next.seps = (s.seps || []).filter(id => !before.has(id));
+        if (Object.values(s.groupStatus || {}).some(v => v && v !== "suggested")) return read;
+        const next = asUploaded(read);
         const p = proposeSplits(next);
-        return { ...next, seps: [...next.seps, ...p.seps], breaks: p.breaks, sort_ok: false, sorted: { at: new Date().toISOString(), how: p.how, doubt: p.doubt, n: p.pieces, blanks: p.seps } };
+        return { ...next, seps: p.seps, breaks: p.breaks, sort_ok: false, sorted: { at: new Date().toISOString(), how: p.how, n: p.pieces } };
       }, { now: true });
     } finally { running.current = false; setPhase(""); setProgress(null); }
   }, [mutate, shootRef]);
@@ -47,7 +48,7 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
   useEffect(() => {
     if (!shoot || busy || running.current || !wantsSort(shoot)) return;
     // Sorted already: only again when shots have come in since.
-    if (shoot.sorted?.at && !shown(shoot).some(f => (!f.sig || f.flat == null) && !tried.current.has(f.id))) return;
+    if (shoot.sorted?.at && !shown(shoot).some(f => unread(f) && !tried.current.has(f.id))) return;
     run();
   }, [shoot, busy, run]);
 
@@ -55,17 +56,16 @@ export function useShootSort({ shoot, shootRef, mutate, busy }) {
   return {
     active: !busy && (phase === "sorting" || reviewing), phase, progress,
     again: () => run({ again: true }),
-    moveInto: (g, into) => mutate(s => movePiece(s, g.files.map(f => f.id), into.files.map(f => f.id))),
-    // Not a piece at all (a hand shot, a test frame): out of the strip and into "Left out", where it can be put back.
-    leaveOut: g => mutate(s => { const ids = new Set(g.files.map(f => f.id)); return { ...s, unused: [...new Set([...(s.unused || []), ...ids])], breaks: (s.breaks || []).filter(id => !ids.has(id)) }; }),
+    setPieces: pieces => mutate(s => applyPieces(s, pieces)),
     approve: () => mutate(s => ({ ...s, sort_ok: true }), { now: true }),
-    byHand: () => mutate(s => ({ ...s, breaks: [], sort_ok: true, sorted: { ...(s.sorted || {}), doubt: [] } }), { now: true }),
   };
 }
 
 const btn = (bg, color, extra = {}) => ({ background: bg, color, border: "none", borderRadius: 8, padding: mob ? "11px 14px" : "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", ...extra });
-const ghost = (extra = {}) => ({ background: "transparent", color: C.inkMid, border: `1px solid ${C.border}`, borderRadius: 8, padding: mob ? "10px 12px" : "7px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...extra });
-const SZ = mob ? 54 : 68;
+const ghost = (extra = {}) => ({ background: "transparent", color: C.inkMid, border: `1px solid ${C.border}`, borderRadius: 8, padding: mob ? "9px 11px" : "6px 11px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...extra });
+const TONES = ["#B4532A", "#1F6F8B", "#5B7F2B", "#8E3B8A", "#B8860B", "#2B5FA8", "#A63D4A", "#3E7D6A", "#6B4FB0", "#7A5A2E"];
+const tone = i => TONES[i % TONES.length];
+const CELL = mob ? 74 : 104;
 
 function Steps() {
   const step = (n, text, state) => (
@@ -77,118 +77,158 @@ function Steps() {
   return (
     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: mob ? 8 : 12, marginBottom: 10 }}>
       {step(1, "Upload", "done")}<span style={{ color: C.inkFaint }}>→</span>
-      {step(2, "Check the sort", "now")}<span style={{ color: C.inkFaint }}>→</span>
+      {step(2, "Number the pieces", "now")}<span style={{ color: C.inkFaint }}>→</span>
       {step(3, "Notes and drafts", "next")}
     </div>
   );
 }
 
-// The gap between two shots of a piece: a click splits the piece there. It says so, so nobody has to guess.
-function Gap({ doubt, onClick, title }) {
-  const [hover, setHover] = useState(false);
-  const on = doubt || hover;
+// One shot, as large as the screen allows, with the arrows (and the arrow keys) to walk the shoot in file-name order.
+function Viewer({ files, at, pieceOf, onMove, onClose }) {
+  const f = files[at];
+  useEffect(() => {
+    const key = e => { if (e.key === "Escape") onClose(); else if (e.key === "ArrowRight") onMove(1); else if (e.key === "ArrowLeft") onMove(-1); };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onMove, onClose]);
+  if (!f) return null;
+  const n = pieceOf.get(f.id);
+  const arrow = side => ({ position: "fixed", top: "50%", [side]: mob ? 6 : 18, transform: "translateY(-50%)", width: mob ? 40 : 52, height: mob ? 56 : 72, borderRadius: 10, border: "none", background: "rgba(255,255,255,.16)", color: "#fff", fontSize: 26, cursor: "pointer", fontFamily: "inherit" });
   return (
-    <button onClick={onClick} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} title={title}
-      style={{ width: doubt ? 44 : mob ? 26 : 22, height: SZ, padding: 0, border: "none", background: "transparent", cursor: "pointer", display: "grid", placeItems: "center", flex: "none", fontFamily: "inherit" }}>
-      <span style={{ display: "grid", placeItems: "center", gap: 1, width: doubt ? 40 : mob ? 22 : 18, height: doubt ? SZ - 6 : hover ? SZ - 10 : 30, borderRadius: 6,
-        background: doubt ? C.amberBg : hover ? C.card : "transparent", color: doubt ? C.amber : hover ? C.ink : C.inkFaint,
-        border: `1px ${on ? "solid" : "dashed"} ${doubt ? C.amber : C.border}`, fontSize: 12, fontWeight: 800, lineHeight: 1.1 }}>
-        {doubt && <span>?</span>}
-        <span>✂</span>
-        {doubt && <span style={{ fontSize: 9.5 }}>split</span>}
-      </span>
-    </button>
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 2000, background: "rgba(20,15,8,.92)", display: "grid", placeItems: "center", padding: mob ? 8 : 24 }}>
+      {f.kind === "video"
+        ? <video key={f.id} src={f.url} controls autoPlay muted playsInline style={{ maxWidth: "94vw", maxHeight: "86vh", borderRadius: 8 }} onClick={e => e.stopPropagation()} />
+        : <img key={f.id} src={f.url || f.thumb} alt="" style={{ maxWidth: "94vw", maxHeight: "86vh", borderRadius: 8 }} onClick={e => e.stopPropagation()} />}
+      <button onClick={e => { e.stopPropagation(); onMove(-1); }} disabled={at === 0} aria-label="Previous shot" style={{ ...arrow("left"), opacity: at === 0 ? .3 : 1 }}>‹</button>
+      <button onClick={e => { e.stopPropagation(); onMove(1); }} disabled={at === files.length - 1} aria-label="Next shot" style={{ ...arrow("right"), opacity: at === files.length - 1 ? .3 : 1 }}>›</button>
+      <button onClick={onClose} aria-label="Close" style={{ position: "fixed", top: 12, right: 14, width: 40, height: 40, borderRadius: 20, border: "none", background: "rgba(255,255,255,.16)", color: "#fff", fontSize: 20, cursor: "pointer", fontFamily: "inherit" }}>×</button>
+      <div style={{ position: "fixed", bottom: 12, left: 0, right: 0, textAlign: "center", color: "#FAF0DC", fontSize: 12.5 }}>
+        {n != null ? <b style={{ background: tone(n), borderRadius: 5, padding: "1px 8px", marginRight: 8 }}>Piece {n + 1}</b> : <span style={{ opacity: .7, marginRight: 8 }}>No piece</span>}
+        {f.name} · {at + 1} of {files.length}
+      </div>
+    </div>
   );
 }
 
-export function SortReview({ shoot, groups, sort, onToggle, onJoin, onPreview }) {
+export function SortReview({ shoot, groups, sort }) {
+  const [sel, setSel] = useState(null);      // the piece being filled: its place in the list, or pieces.length for a new one
+  const [view, setView] = useState(null);    // the shot open full screen: its place in file-name order
+  const files = useMemo(() => byName((shoot.files || []).filter(f => f.kind !== "live")), [shoot.files]);
+  const pieces = useMemo(() => groups.map(g => g.files.map(f => f.id)), [groups]);
+  const pieceOf = useMemo(() => { const m = new Map(); pieces.forEach((p, i) => p.forEach(id => m.set(id, i))); return m; }, [pieces]);
+  const move = useCallback(d => setView(v => v == null ? v : Math.max(0, Math.min(files.length - 1, v + d))), [files.length]);
+  const close = useCallback(() => setView(null), []);
   const card = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: mob ? 12 : 16, marginBottom: 12 };
+
   if (sort.phase === "sorting") {
     const p = sort.progress;
     return (
       <div style={card}>
         <Steps />
-        <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>Sorting the shoot into pieces…</div>
+        <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>Numbering the pieces…</div>
         <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 4 }}>{p ? `Looking at shot ${Math.min(p.done + 1, p.total)} of ${p.total}` : "Working out where each piece ends"}. Nothing to do yet.</div>
         {p && <div style={{ height: 6, background: C.card, borderRadius: 3, marginTop: 10, overflow: "hidden" }}><div style={{ width: `${Math.round(p.done / p.total * 100)}%`, height: "100%", background: C.green, transition: "width .2s" }} /></div>}
       </div>
     );
   }
-  const breaks = new Set(shoot.breaks || []);
-  const doubt = new Set(shoot.sorted?.doubt || []);
-  const unsure = groups.reduce((n, g) => n + g.files.filter((f, i) => doubt.has(f.id) && (i < g.files.length - 1 || breaks.has(f.id))).length, 0);
-  const one = groups.length === 1;
+
+  const picked = sel != null;
+  const isNew = picked && sel >= pieces.length;
+  // A click on a shot while a piece is selected: into that piece, or out of it if it is in it already.
+  const toggle = id => {
+    const cur = pieceOf.get(id);
+    const next = pieces.map(p => p.filter(x => x !== id));
+    if (cur !== sel) { if (isNew) next.push([id]); else next[sel] = [...next[sel], id]; }
+    let at = isNew ? next.length - 1 : sel;
+    // A piece left with nothing in it is gone, and the ones after it move up.
+    const empty = next.findIndex(p => !p.length);
+    if (empty >= 0) { if (empty === at) at = null; else if (empty < at) at -= 1; }
+    setSel(at);
+    sort.setPieces(next);
+  };
+  const shift = (i, d) => {
+    const j = i + d; if (j < 0 || j >= pieces.length) return;
+    const next = [...pieces]; [next[i], next[j]] = [next[j], next[i]];
+    if (sel === i) setSel(j); else if (sel === j) setSel(i);
+    sort.setPieces(next);
+  };
+  const drop = i => {
+    if (!window.confirm(`Take the number off all ${pieces[i].length} shot${pieces[i].length === 1 ? "" : "s"} of piece ${i + 1}? They stay in the grid with no number, and are left out unless you put them in a piece.`)) return;
+    setSel(s => s == null ? s : s === i ? null : s > i ? s - 1 : s);
+    sort.setPieces(pieces.filter((_, k) => k !== i));
+  };
   const count = g => { const v = g.files.filter(f => f.kind === "video").length, ph = g.files.length - v; return [ph && `${ph} photo${ph === 1 ? "" : "s"}`, v && `${v} video${v === 1 ? "" : "s"}`].filter(Boolean).join(" · "); };
+  const loose = files.length - pieceOf.size;
+
+  const list = (
+    <div style={mob ? { ...card, padding: 10, position: "sticky", top: 0, zIndex: 20, marginBottom: 10 } : { ...card, position: "sticky", top: 12, width: 270, flex: "none", maxHeight: "calc(100vh - 24px)", overflowY: "auto", marginBottom: 0 }}>
+      <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 2 }}>Pieces · {pieces.length}</div>
+      <div style={{ fontSize: 11.5, color: picked ? C.amber : C.inkFaint, fontWeight: picked ? 700 : 500, marginBottom: 8, lineHeight: 1.4 }}>
+        {picked ? `Now click shots to put them in ${isNew ? "the new piece" : `piece ${sel + 1}`}, or take them out. Click the piece again when done.` : "Select a piece, then click shots to add or remove them."}
+      </div>
+      <div style={mob ? { display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4 } : { display: "grid", gap: 5 }}>
+        {groups.map((g, i) => {
+          const on = sel === i, cover = g.files.find(f => f.kind === "photo") || g.files[0];
+          return (
+            <div key={g.id} onClick={() => setSel(on ? null : i)} role="button" aria-pressed={on}
+              style={{ display: "flex", alignItems: "center", gap: 7, flex: "none", padding: "5px 6px", borderRadius: 9, cursor: "pointer", border: `2px solid ${on ? tone(i) : "transparent"}`, background: on ? C.card : "transparent" }}>
+              <span style={{ width: 24, height: 24, borderRadius: 6, background: tone(i), color: "#fff", fontSize: 12.5, fontWeight: 800, display: "grid", placeItems: "center", flex: "none" }}>{i + 1}</span>
+              {cover?.thumb && <img src={cover.thumb} alt="" style={{ width: 30, height: 30, borderRadius: 5, objectFit: "cover", flex: "none" }} />}
+              {!mob && <span style={{ fontSize: 11.5, color: C.inkMid, flex: 1, minWidth: 0 }}>{count(g)}</span>}
+              {(!mob || on) && <span style={{ display: "flex", gap: 2, flex: "none" }} onClick={e => e.stopPropagation()}>
+                <button onClick={() => shift(i, -1)} disabled={i === 0} title="Move this piece earlier" style={ghost({ padding: "2px 6px", opacity: i === 0 ? .3 : 1 })}>{mob ? "◀" : "▲"}</button>
+                <button onClick={() => shift(i, 1)} disabled={i === pieces.length - 1} title="Move this piece later" style={ghost({ padding: "2px 6px", opacity: i === pieces.length - 1 ? .3 : 1 })}>{mob ? "▶" : "▼"}</button>
+                <button onClick={() => drop(i)} title="Not a piece: take the number off its shots" style={ghost({ padding: "2px 6px" })}>×</button>
+              </span>}
+            </div>
+          );
+        })}
+        <div onClick={() => setSel(isNew ? null : pieces.length)} role="button" aria-pressed={isNew}
+          style={{ display: "flex", alignItems: "center", gap: 7, flex: "none", padding: "5px 6px", borderRadius: 9, cursor: "pointer", border: `2px ${isNew ? "solid" : "dashed"} ${isNew ? tone(pieces.length) : C.border}`, fontSize: 12, fontWeight: 700, color: C.inkMid }}>
+          <span style={{ width: 24, height: 24, borderRadius: 6, background: C.card, display: "grid", placeItems: "center", flex: "none" }}>+</span>New piece
+        </div>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+        <button onClick={sort.approve} disabled={!pieces.length} style={btn(C.green, "#fff", { flex: "1 1 100%", opacity: pieces.length ? 1 : .5 })}>✓ Numbers are right · {pieces.length} piece{pieces.length === 1 ? "" : "s"}</button>
+        <button onClick={() => { if (window.confirm("Number the whole shoot afresh? The changes made here are replaced.")) { setSel(null); sort.again(); } }} style={ghost({ flex: 1 })}>Number again</button>
+      </div>
+    </div>
+  );
+
   return (
     <div>
       <div style={card}>
         <Steps />
-        <div style={{ fontSize: 15, fontWeight: 800, color: C.ink }}>
-          {one ? "This looks like one piece" : `Sorted into ${groups.length} pieces. Is this right?`}
-        </div>
+        <div style={{ fontSize: 15, fontWeight: 800, color: C.ink }}>Every shot, with its piece number</div>
         <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 5, lineHeight: 1.5 }}>
-          {howSaid(shoot.sorted?.how)} Each row below is one piece.
-          {" "}Press the <b>✂</b> between two shots to split a piece there. A piece shot in two goes: use <b>Same as another piece…</b> on its row. <b>Join</b> puts two pieces back together.
-          {!shoot.sorted?.how?.rule && <> <b>To have it split exactly:</b> between pieces take one photo of nothing (a blank wall, or with the lens covered).</>}
-          {unsure > 0 && <> The <span style={{ background: C.amberBg, color: C.amber, fontWeight: 800, borderRadius: 4, padding: "0 5px" }}>?</span> marks {unsure === 1 ? "the one place" : `the ${unsure} places`} it wasn't sure of: look at {unsure === 1 ? "that" : "those"} first.</>}
-        </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-          <button onClick={sort.approve} style={btn(C.green, "#fff", mob ? { flex: "1 1 100%" } : {})}>✓ The sort is right · {groups.length} piece{one ? "" : "s"}</button>
-          <button onClick={sort.again} title="Throw away the changes made here and sort the shoot afresh" style={ghost()}>Sort again</button>
-          {!one && <button onClick={sort.byHand} title="Put everything back in one piece and split it yourself" style={ghost()}>Don't sort, I'll split it</button>}
+          The shots are in file-name order. {howSaid(shoot.sorted?.how)} {loose > 0 && <>{loose} shot{loose === 1 ? " has" : "s have"} no number and {loose === 1 ? "is" : "are"} left out. </>}
+          <b>To change a piece:</b> select it in the list, then click the shots that belong to it. <b>⤢</b> opens a shot full screen.
         </div>
       </div>
 
-      {groups.map((g, gi) => {
-        const last = g.files[g.files.length - 1], nextG = groups[gi + 1];
-        const joinable = nextG && breaks.has(last.id);
-        return (
-          <React.Fragment key={g.id}>
-            <div style={{ ...card, padding: mob ? 10 : 12, marginBottom: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 7 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 800, color: C.ink }}>Piece {g.n} <span style={{ fontWeight: 500, color: C.inkFaint }}>· {count(g)}</span></div>
-                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                {g.files.length <= 2 && <button onClick={() => sort.leaveOut(g)} title="A hand shot or a test frame: take it out of the shoot (it goes to Left out, below)" style={ghost({ padding: mob ? "7px 9px" : "3px 9px", fontSize: 11 })}>Not a piece · leave out</button>}
-                {groups.length > 1 && (
-                  <select value="" onChange={e => { const into = groups.find(x => x.id === e.target.value); if (into) sort.moveInto(g, into); }}
-                    title="These shots are of a piece that is further up or down: put them with it"
-                    style={{ fontSize: mob ? 16 : 12, fontFamily: "inherit", color: C.inkMid, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 7, padding: mob ? "7px 8px" : "4px 6px", maxWidth: 170 }}>
-                    <option value="">Same as another piece…</option>
-                    {groups.filter(x => x.id !== g.id).map(x => <option key={x.id} value={x.id}>Put with piece {x.n}</option>)}
-                  </select>
-                )}
-                </div>
+      <div style={mob ? {} : { display: "flex", gap: 14, alignItems: "flex-start" }}>
+        {mob && list}
+        <div style={{ ...card, flex: 1, minWidth: 0, marginBottom: 12, display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${CELL}px, 1fr))`, gap: mob ? 6 : 8 }}>
+          {files.map((f, k) => {
+            const n = pieceOf.get(f.id), inSel = picked && n === sel;
+            return (
+              <div key={f.id} onClick={() => picked ? toggle(f.id) : setView(k)} title={picked ? (inSel ? "Take it out of this piece" : "Put it in this piece") : f.name}
+                style={{ position: "relative", aspectRatio: "1", borderRadius: 8, overflow: "hidden", background: C.card, cursor: "pointer",
+                  outline: inSel ? `3px solid ${tone(n)}` : "none", outlineOffset: -3, opacity: picked && !inSel ? .5 : n == null ? .6 : 1 }}>
+                {f.thumb ? <img src={f.thumb} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                  : <div style={{ display: "grid", placeItems: "center", height: "100%", fontSize: 22 }}>{f.kind === "video" ? "🎬" : "🖼"}</div>}
+                {n != null && <span style={{ position: "absolute", left: 4, top: 4, minWidth: 22, height: 22, padding: "0 5px", borderRadius: 6, background: tone(n), color: "#fff", fontSize: 13, fontWeight: 800, display: "grid", placeItems: "center", boxShadow: "0 1px 4px rgba(0,0,0,.4)" }}>{n + 1}</span>}
+                {f.kind === "video" && <span style={{ position: "absolute", left: 4, bottom: 4, background: "rgba(0,0,0,.65)", color: "#fff", fontSize: 10, fontWeight: 700, borderRadius: 4, padding: "0 5px" }}>▶{f.dur ? ` ${Math.round(f.dur)}s` : ""}</span>}
+                <button onClick={e => { e.stopPropagation(); setView(k); }} title="Open full screen" aria-label="Open full screen"
+                  style={{ position: "absolute", right: 3, top: 3, width: mob ? 28 : 24, height: mob ? 28 : 24, borderRadius: 6, border: "none", background: "rgba(0,0,0,.55)", color: "#fff", fontSize: 13, cursor: "pointer", fontFamily: "inherit", padding: 0 }}>⤢</button>
               </div>
-              <div style={{ display: "flex", flexWrap: "wrap", rowGap: 6, alignItems: "center" }}>
-                {g.files.map((f, i) => (
-                  <React.Fragment key={f.id}>
-                    <div onClick={() => onPreview(f)} title={f.name} style={{ position: "relative", width: SZ, height: SZ, borderRadius: 7, overflow: "hidden", background: C.card, cursor: "pointer", flex: "none" }}>
-                      {f.thumb ? <img src={f.thumb} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
-                        : <div style={{ display: "grid", placeItems: "center", height: "100%", fontSize: 20 }}>{f.kind === "video" ? "🎬" : "🖼"}</div>}
-                      {f.kind === "video" && <div style={{ position: "absolute", left: 3, bottom: 3, background: "rgba(0,0,0,.65)", color: "#fff", fontSize: 9.5, fontWeight: 700, borderRadius: 4, padding: "0 4px" }}>▶{f.dur ? ` ${Math.round(f.dur)}s` : ""}</div>}
-                    </div>
-                    {i < g.files.length - 1 && <Gap doubt={doubt.has(f.id)} onClick={() => onToggle(f.id)} title={doubt.has(f.id) ? "Not sure these two are the same piece. Click to split here" : "Split the piece here"} />}
-                  </React.Fragment>
-                ))}
-              </div>
-            </div>
-            {nextG ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "5px 0" }}>
-                <div style={{ flex: 1, height: 1, background: C.border }} />
-                {joinable && doubt.has(last.id) && <span style={{ background: C.amberBg, color: C.amber, fontSize: 11, fontWeight: 800, borderRadius: 5, padding: "2px 7px" }}>? not sure these are two pieces</span>}
-                <button onClick={() => onJoin(g, nextG)} style={ghost({ padding: mob ? "8px 12px" : "3px 10px", fontSize: 11 })}>⤒ Join {g.n} and {nextG.n}{joinable ? "" : " (hand shot between)"}</button>
-                <div style={{ flex: 1, height: 1, background: C.border }} />
-              </div>
-            ) : <div style={{ height: 12 }} />}
-          </React.Fragment>
-        );
-      })}
-
-      {groups.length > 6 && (
-        <div style={{ display: "flex", justifyContent: mob ? "stretch" : "flex-end", marginBottom: 12 }}>
-          <button onClick={sort.approve} style={btn(C.green, "#fff", mob ? { flex: 1 } : {})}>✓ The sort is right · {groups.length} pieces</button>
+            );
+          })}
         </div>
-      )}
+        {!mob && list}
+      </div>
+
+      {view != null && <Viewer files={files} at={view} pieceOf={pieceOf} onMove={move} onClose={close} />}
     </div>
   );
 }

@@ -419,8 +419,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
           <b>✋</b> on a photo marks the hand (or empty) shot: the strip splits there and it stays out of the listing.
           Click the <b>gap</b> between two photos to split a piece; <b>Join</b> puts two back together.
           <b> ★</b> sets the cover, <b>×</b> leaves a shot out.
-          {left === groups.length && groups.length > 0 && shoot.status !== "done" && <> <button onClick={() => { if (window.confirm("Sort the whole shoot into pieces again? The splits made by hand so far are replaced, and you check the new sort before anything else.")) { mutate(s => ({ ...s, sort_ok: false, sorted: { again: true }, breaks: [] })); } }}
-            style={{ background: "none", border: "none", padding: 0, color: C.blue, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Sort the shoot again</button></>}
+          {left === groups.length && groups.length > 0 && shoot.status !== "done" && <> <button onClick={() => mutate(s => ({ ...s, sort_ok: false, sorted: s.sorted?.at ? s.sorted : { again: true } }), { now: true })}
+            style={{ background: "none", border: "none", padding: 0, color: C.blue, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Back to the numbered grid</button></>}
         </div>}
 
         {!groups.length && !uploading && <div style={{ color: C.inkFaint, fontSize: 13, padding: 20, textAlign: "center" }}>No files in this shoot yet. Drop them here or use + Add files.</div>}
@@ -444,7 +444,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule }) {
           </React.Fragment>
         ))}
 
-        {tray.length > 0 && (
+        {!sort.active && tray.length > 0 && (
           <div style={{ marginTop: 22, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 12 }}>
             <div style={{ fontSize: 13, fontWeight: 700, color: C.ink, marginBottom: 8 }}>Left out <span style={{ fontWeight: 500, color: C.inkFaint }}>· hand shots and removed files, never in a listing</span></div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
