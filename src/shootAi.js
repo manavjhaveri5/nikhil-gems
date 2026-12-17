@@ -6,7 +6,7 @@
    at and counting colours is not.
 
    What is sent is small: the thumbnails, tiled into a few contact sheets with
-   each shot's number drawn on it (12 a sheet), in one request to the ERP's own AI route
+   each shot's number drawn on it (30 a sheet), in one request to the ERP's own AI route
    (/api/claude, which the meter counts under this file's name). Never the full
    photos. It answers with which numbers are the same piece and which are blank
    frames. The person still checks the grid: this only saves the first pass.
@@ -14,7 +14,7 @@
 import { fetchWithRetry } from "./aiClient.js";
 import { DEMO_MODE } from "./utils.js";
 
-const COLS = 4, ROWS = 3, TILE = 380, PER = COLS * ROWS;   // 12 a sheet: large enough to tell two similar stones apart
+const COLS = 6, ROWS = 5, TILE = 236, PER = COLS * ROWS;   // 30 a sheet: about a rupee for a shoot of 120 (Sir, 17 Dec 2026: why spend more)
 const MODEL = "gpt-4.1";
 
 const SYSTEM = `You sort a product photo shoot of crystals, minerals and carvings into pieces.
@@ -34,7 +34,7 @@ async function tileOf(f) {
   try { const r = await fetch(src, { mode: "cors" }); return r.ok ? await createImageBitmap(await r.blob()) : null; } catch { return null; }
 }
 
-// The shoot as contact sheets: 12 shots a sheet, each with its number on it.
+// The shoot as contact sheets: 30 shots a sheet, each with its number on it.
 export async function contactSheets(files, onProgress) {
   const sheets = [];
   let done = 0;
@@ -50,9 +50,9 @@ export async function contactSheets(files, onProgress) {
       if (b) { const side = Math.min(b.width, b.height); x.drawImage(b, (b.width - side) / 2, (b.height - side) / 2, side, side, px + 2, py + 2, TILE - 4, TILE - 4); b.close?.(); }
       else { x.fillStyle = "#ddd"; x.fillRect(px + 2, py + 2, TILE - 4, TILE - 4); }
       const label = `${at + i + 1}${f.kind === "video" ? " ▶" : ""}`;
-      x.font = "bold 34px sans-serif"; x.textBaseline = "top";
+      x.font = "bold 30px sans-serif"; x.textBaseline = "top";
       const w = x.measureText(label).width + 14;
-      x.fillStyle = "#000"; x.fillRect(px + 2, py + 2, w, 44);
+      x.fillStyle = "#000"; x.fillRect(px + 2, py + 2, w, 38);
       x.fillStyle = "#fff"; x.fillText(label, px + 9, py + 6);
     });
     sheets.push(cv.toDataURL("image/jpeg", 0.82).split(",")[1]);
