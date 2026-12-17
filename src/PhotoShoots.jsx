@@ -32,7 +32,7 @@
    media: src/photoShoots.js. */
 import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from "react";
 import { C, FI } from "./ui.jsx";
-import { mob, uid, loadK, upsertItemK } from "./utils.js";
+import { mob, uid, loadK, upsertItemK, DEMO_MODE } from "./utils.js";
 import { KEYS } from "./constants.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
@@ -383,15 +383,30 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      with the usual places ticked: an exact piece goes on Earth Editions and
      the Atyahara Etsy shop; a repeatable one on Earth Editions, the
      EarthEditions Etsy shop and wholesale. */
-  const [listingFor, setListingFor] = useState(null);   // { id, pick }
+  const [listingFor, setListingFor] = useState(null);   // { id, pick, n, gid }: stays mounted, id "" while closed
   const startListing = async g => {
     let d = detailsRef.current[g.id] || details[g.id] || {};
     if (statusOf(g) !== "approved" || !d.listing_id) {
       d = await approve(g);
-      if (!d?.listing_id) return;
+      if (!d?.listing_id) return false;
     }
-    setListingFor({ id: d.listing_id, pick: d.type === "repeatable" ? ["store", "etsy_ee", "trade"] : ["store", "etsy"] });
+    setListingFor(x => ({ id: d.listing_id, gid: g.id, n: (x?.n || 0) + 1, pick: d.type === "repeatable" ? ["store", "etsy_ee", "trade"] : ["store", "etsy"] }));
+    return true;
   };
+  // The steps box closed: back to the shoot, or straight on to the next piece still to list.
+  const listingClosed = reason => {
+    const from = listingFor?.gid;
+    setListingFor(x => x ? { ...x, id: "" } : x);
+    if (reason === "missing") { flash("That piece's listing isn't saved yet: try again in a moment."); return; }
+    if (reason !== "next") return;
+    const i = groups.findIndex(g => g.id === from);
+    const next = groups.slice(i + 1).find(g => statusOf(g) === "suggested");
+    if (!next) { flash("That was the last piece still to list."); return; }
+    startListing(next);
+  };
+  // Every AI line is right: one press instead of one a piece.
+  const guessed = () => groups.filter(g => statusOf(g) === "suggested" && details[g.id]?.note_ai && !details[g.id]?.note_ok && String(details[g.id]?.note || "").trim());
+  const allNamesRight = () => { const todo = guessed(); for (const g of todo) setDetail(g, { note_ok: true }); flash(`${todo.length} name${todo.length === 1 ? "" : "s"} confirmed.`); };
 
   const loadStock = () => { if (!stock) loadK(KEYS.stock).then(s => setStock((Array.isArray(s) ? s : []).filter(x => x && !x.soldDate))).catch(() => setStock([])); };
 
@@ -439,7 +454,38 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      (lib/listingDraft.js through /api/listing-manager "draft_from_note"):
      title, description, tags, material, size and both prices (the second at
      the live USD/INR rate). Into the ERP draft only; nothing is published. */
-  const writeListing = async (g, detail) => {
+  /* The written listing for a piece, asked for once: as soon as the piece has
+     its confirmed line (and, for an exact piece, its card, sides and weight)
+     it is written in the background, so "Start listing" opens at once. Kept
+     by what went into it; a change to any of that asks again. */
+  const drafts = useRef({});
+  const draftKey = (g, d) => JSON.stringify([String(d.note || "").trim(), d.type || "unique", d.qty || 1, measuresOf(d), orderedPhotos(g, d).slice(0, 4).map(f => f.id)]);
+  const askDraft = (g, d, { fresh = false } = {}) => {
+    const key = draftKey(g, d), hit = drafts.current[g.id];
+    if (hit && hit.key === key && !fresh) return hit.promise;
+    const m = measuresOf(d);
+    const promise = fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "draft_from_note", note: d.note, images: orderedPhotos(g, d).slice(0, 4).map(f => f.url), type: d.type || "unique", qty: d.qty || 1,
+        weight: m.weight, dimensions: m.dimensions, size: m.size }) })
+      .then(async r => { const out = await r.json().catch(() => ({})); if (!r.ok || !out.ok) throw new Error(out.error || `the server answered ${r.status}`); return out; });
+    drafts.current[g.id] = { key, promise };
+    promise.catch(() => { if (drafts.current[g.id]?.promise === promise) delete drafts.current[g.id]; });
+    return promise;
+  };
+  const readyToWrite = d => !!String(d?.note || "").trim() && !(d.note_ai && !d.note_ok) && ((d.type || "unique") !== "unique" || !missingForExact(d).length);
+  useEffect(() => {
+    if (!shoot || sort.active || shoot.status === "done" || (DEMO_MODE && !window.__allowAiInDemo)) return;
+    const t = setTimeout(() => {
+      for (const g of groups) {
+        const d = details[g.id];
+        // Only a line that has been confirmed: one still being typed would be written at every pause.
+        if (statusOf(g) === "suggested" && d?.note_ok && readyToWrite(d) && drafts.current[g.id]?.key !== draftKey(g, d)) askDraft(g, d).catch(() => {});
+      }
+    }, 2500);   // after the typing stops
+    return () => clearTimeout(t);
+  }, [details, groups, sort.active]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const writeListing = async (g, detail, opts) => {
     const d = detail || details[g.id] || {};
     if (!d.listing_id) { flash("Approve the piece first."); return false; }
     if (!String(d.note || "").trim()) { flash("Say what it is first."); return false; }
@@ -448,11 +494,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       const prior = await getListingRow(d.listing_id);
       if (!prior) throw new Error("its listing draft isn't in Listing Manager any more");
       if (isPublished(prior)) { flash(`Piece ${g.n} is already on a marketplace: edit it in Listing Manager.`); return false; }
-      const r = await fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "draft_from_note", note: d.note, images: (prior.images || []).slice(0, 4), type: d.type || "unique", qty: d.qty || 1,
-          weight: measuresOf(d).weight, dimensions: measuresOf(d).dimensions, size: measuresOf(d).size }) });
-      const out = await r.json().catch(() => ({}));
-      if (!r.ok || !out.ok) throw new Error(out.error || `the server answered ${r.status}`);
+      const out = await askDraft(g, d, opts);
       const next = mergeWritten(prior, out.listing, d);
       await upsertItemK(LISTINGS_KEY, next);
       const price = [out.priceUsd != null ? `$${out.priceUsd}` : "", out.priceInr != null ? `₹${Math.round(out.priceInr).toLocaleString("en-IN")}` : ""].filter(Boolean).join(" · ");
@@ -506,6 +548,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
           {(() => { const n = groups.filter(g => statusOf(g) === "approved" && !details[g.id]?.written_at && String(details[g.id]?.note || "").trim()).length;
             return (n > 0 || writeAll) && <button disabled={!!writeAll || !!writing} onClick={writeAllApproved} style={ghost({ opacity: writeAll ? .6 : 1 })}>
               {writeAll ? `Writing ${Math.min(writeAll.done + 1, writeAll.total)} of ${writeAll.total}…` : `✍️ Write all (${n})`}</button>; })()}
+          {!sort.active && guessed().length > 1 && shoot.status !== "done" && <button onClick={allNamesRight} title="Confirm every AI line that is still waiting. Correct the wrong ones first, or after."
+            style={ghost({ borderColor: C.green, color: C.green })}>✓ All names right ({guessed().length})</button>}
           {!sort.active && unnamed().length > 0 && shoot.status !== "done" && <button disabled={naming} onClick={nameThem} style={ghost({ opacity: naming ? .6 : 1 })}>{naming ? "Naming…" : `✨ Name the pieces (${unnamed().length})`}</button>}
           <button disabled={uploading} onClick={() => addRef.current?.click()} style={ghost({ opacity: uploading ? .5 : 1 })}>+ Add files</button>
           {shoot.status !== "done"
@@ -539,7 +583,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               onDetail={(patch, o) => setDetail(g, patch, o)}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
-              writing={writing === g.id} onWrite={() => writeListing(g)} who={who} onReshot={r => reshot(g, r)}
+              writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)}
               naming={naming} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
             {groups[i + 1] && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
@@ -575,8 +619,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
           <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div></div>}>
-          <ListingPopup key={listingFor.id} currentUser={currentUser}
-            embed={{ ...listingFor, onClose: msg => { setListingFor(null); if (msg) flash(msg); } }} />
+          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed }} />
         </React.Suspense>
       )}
       {preview && (

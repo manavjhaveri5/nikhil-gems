@@ -2140,7 +2140,7 @@ export function EeSectionPicker({ value, onChange, form }) {
   </div>;
 }
 
-function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null, startPick = null }) {
+function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null, startPick = null, quick = false, onWantNext = null }) {
   const editing = !!initial?.id;
   const [dlProg, setDlProg] = useState("");   // "3/11" while media is being saved
 
@@ -3500,7 +3500,9 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
   const adds = CHANNELS.concat(OTHER_CHANNELS).filter(c => plan(c.key).action === "add");
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.5)", zIndex: 200,
+    /* Opened from Photos (quick): only the steps box shows; this form does
+       its saving and publishing underneath, out of sight. */
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.5)", zIndex: 200, visibility: quick ? "hidden" : "visible",
       display: "flex", alignItems: phone ? "stretch" : "center", justifyContent: "center", padding: phone ? 0 : 16 }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={sheetRef} style={{ background: C.bg, borderRadius: phone ? 0 : 14, width: "100%", maxWidth: 880,
@@ -3926,9 +3928,10 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
             // Our two sites hide it (a draft); the marketplaces end it.
             setForm(f => ({ ...f, platforms: { ...f.platforms, [pkey]: pkey === "store" || pkey === "trade" ? { ...f.platforms?.[pkey], status: "draft" } : { status: "deleted" } } }));
           } : null}
-          onClose={() => setSteps(null)}
+          quick={quick} onNext={onWantNext}
+          onClose={() => { setSteps(null); if (quick) onClose(); }}
           onDone={() => { setSteps(null); onClose(); }}
-          onApply={(patch, to, opts) => { setForm(f => ({ ...f, ...patch })); setPublishTo(p => ({ ...p, ...to })); setSteps(null); handleSave(patch, { ...publishTo, ...to }, opts); }} />
+          onApply={(patch, to, opts) => { setForm(f => ({ ...f, ...patch })); setPublishTo(p => ({ ...p, ...to })); if (!quick) setSteps(null); handleSave(patch, { ...publishTo, ...to }, opts); }} />
       )}
     </div>
   );
@@ -10803,18 +10806,30 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
   const [formSteps,  setFormSteps]  = useState(null);   // open the form on its listing steps (a renewal)
   const [formPick,   setFormPick]   = useState(null);   // the places to start ticked there (Manav's choice in the Renew tab)
   /* Opened from Photos as a popup ("Start listing", src/PhotoShoots.jsx):
-     embed = { id, pick, onClose }. Only the listing's own steps are drawn,
-     over the Photos screen, with the same save and publish as here; closing
-     them hands back to Photos. */
-  const embedOpened = useRef(false);
+     embed = { id, pick, n, onClose }. Only the listing's own steps are drawn,
+     over the Photos screen, with the same save and publish as here. Photos
+     keeps this mounted between pieces (n counts the openings), so a publish
+     that is still running, its message and its result sheet outlive the box.
+     Closing hands back to Photos, with "next" when the next piece was asked for. */
+  const embedN = useRef(0), embedOpen = useRef(false), wantNext = useRef(false);
   useEffect(() => {
-    if (!embed || !loaded || embedOpened.current) return;
-    const l = listings.find(x => x.id === embed.id);
-    if (!l) { embed.onClose?.("That piece's listing isn't saved yet: try again in a moment."); return; }
-    embedOpened.current = true;
-    setEditing(l); setFormSteps("where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
-  }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (embed && embedOpened.current && !showForm) embed.onClose?.(); }, [showForm]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!embed?.id || !loaded || embedN.current === embed.n) return;
+    embedN.current = embed.n;
+    (async () => {
+      // The copy Photos has just written, not the one read when this was first opened.
+      const all = await loadK(LIST_KEY).catch(() => null);
+      const l = (Array.isArray(all) ? all : []).find(x => x.id === embed.id) || listings.find(x => x.id === embed.id);
+      if (!l) { embed.onClose?.("missing"); return; }
+      setListings(prev => prev.some(x => x.id === l.id) ? prev.map(x => x.id === l.id ? l : x) : [l, ...prev]);
+      wantNext.current = false; embedOpen.current = true;
+      setEditing(l); setFormSteps("where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
+    })();
+  }, [loaded, embed?.n, embed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!embed || !embedOpen.current || showForm) return;
+    embedOpen.current = false;
+    embed.onClose?.(wantNext.current ? "next" : "");
+  }, [showForm]); // eslint-disable-line react-hooks/exhaustive-deps
   // The usual Etsy sale, for the Renew sheet's "buyer pays": the store's setting, 25% until it is read.
   const [etsySalePct, setEtsySalePct] = useState(25);
   const [storeCfgQ, setStoreCfgQ] = useState({});
@@ -12379,7 +12394,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
   return (
     <div style={{ fontFamily: "'Figtree',system-ui,sans-serif", background: embed ? "transparent" : C.bg, minHeight: embed ? 0 : "100vh", color: C.ink }}>
       <style>{`@keyframes lm-spin { to { transform: rotate(360deg); } }`}</style>
-      {embed && !showForm && (
+      {embed?.id && !showForm && (
         <div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
           <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div>
         </div>
@@ -12684,6 +12699,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           admin={currentUser?.role === "admin"}
           startSteps={formSteps}
           startPick={formPick}
+          quick={!!embed} onWantNext={embed ? () => { wantNext.current = true; } : null}
           onSave={handleSave}
           onUnpublish={handleUnpublish}
           onPublishOne={async (listing, pkey, opts = {}) => {

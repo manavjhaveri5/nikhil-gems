@@ -189,10 +189,15 @@ function PriceByWeight({ form, weightKg: givenKg, onWeight, costPerKg, costPerPi
   );
 }
 
-export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", pickFirst = null, renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false }) {
+export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", pickFirst = null, renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false, quick = false, onNext = null }) {
   const [removing, setRemoving] = useState("");
   const [linking, setLinking] = useState("");
-  const [step, setStep] = useState(start);
+  /* The short way through, for a piece coming from Photos (quick): its stock
+     card, place and the usual shops are already set there, so it opens on the
+     price and goes straight to Publish. "All steps" brings the rest back, and
+     anything missing puts them back by itself. */
+  const [allSteps, setAllSteps] = useState(false);
+  const [step, setStep] = useState(quick ? (form._loc && form.linked_stock_id ? "price" : "piece") : start);
   // The piece's weight, as corrected on the Price by weight card: the cost,
   // shipping and rates below follow it before it's saved.
   const [weightKg, setWeightKg] = useState(weightKgIn);
@@ -378,7 +383,10 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   // Does any of them already hold this piece — live or as a draft?
   const anyLinked = chosen.some(c => linkOf(form, c.key).linked);
   // Where → the piece → prices → a page for each platform picked → publish.
-  const STEPS = [["where", "Where"], ["piece", "The piece"], ...(research ? [["research", "Research"]] : []), ["price", "Price"],
+  const pieceReady = !(chosen.some(c => c.key !== "trade") && !noStock && (!form._loc || !form.linked_stock_id));
+  const short = quick && !allSteps && chosen.length > 0 && pieceReady;
+  const STEPS = short ? [["price", "Price"], ["list", "Publish"]]
+    : [["where", "Where"], ["piece", "The piece"], ...(research ? [["research", "Research"]] : []), ["price", "Price"],
     ...(renderPlatform ? chosen.map(c => [c.key, c.key === "store" ? "Retail" : c.label]) : []), ["list", "Publish"]];
   const at = Math.max(0, STEPS.findIndex(x => x[0] === step));
   /* Etsy, eBay and Earth Editions sell the actual piece, so it has to be
@@ -532,7 +540,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   );
 
   return (
-    <div onMouseDown={e => e.target === e.currentTarget && onClose()} style={{ position: "fixed", inset: 0, zIndex: 400, background: "rgba(20,15,8,.5)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+    <div onMouseDown={e => e.target === e.currentTarget && onClose()} style={{ position: "fixed", inset: 0, zIndex: 400, background: "rgba(20,15,8,.5)", display: "flex", alignItems: "center", justifyContent: "center", visibility: "visible" }}>
       <div id="ls-box" style={{ background: C.bg, width: "100%", maxWidth: 560, maxHeight: "100%", height: innerWidth < 700 ? "100%" : "auto", overflowY: "auto", borderRadius: innerWidth < 700 ? 0 : 16, display: "flex", flexDirection: "column", boxShadow: "0 24px 80px rgba(0,0,0,.3)" }}>
         {/* steps */}
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "calc(14px + env(safe-area-inset-top)) 18px 12px", background: C.surface, borderBottom: `1px solid ${C.border}`, position: "sticky", top: 0, zIndex: 2 }}>
@@ -696,6 +704,17 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
           </>}
           {step === "price" && <>
             <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Prices</div>
+            {quick && !allSteps && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: C.inkMid }}>Goes on</span>
+                {CHANNELS.map(c => {
+                  const on = !!pick[c.key];
+                  return <button key={c.key} type="button" aria-pressed={on} onClick={() => setPick(x => ({ ...x, [c.key]: !x[c.key] }))}
+                    style={{ fontSize: 12.5, fontWeight: 700, borderRadius: 20, padding: "5px 11px", cursor: "pointer", border: `1.5px solid ${on ? c.color : C.border}`, background: on ? c.color : C.surface, color: on ? "#fff" : C.inkMid }}>{on ? "✓ " : ""}{c.key === "etsy_ee" ? "Etsy · EE" : c.label}</button>;
+                })}
+                <button type="button" onClick={() => { setAllSteps(true); setStep("where"); }} style={{ marginLeft: "auto", fontSize: 12, background: "none", border: "none", color: C.inkMid, textDecoration: "underline", cursor: "pointer", padding: 0 }}>All steps</button>
+              </div>
+            )}
             {!chosen.length && <div style={{ color: C.inkMid, fontSize: 14 }}>Pick where it goes first.</div>}
             {chosen.length > 0 && vi < 0 && (pickEtsy || pick.store) && (
               <PriceByWeight form={form} weightKg={weightKgIn} onWeight={setWeightKg} sale={sale} fx={fx} settings={s} pick={pick}
@@ -1024,11 +1043,11 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
             : Object.values(one).some(x => x?.busy)
             /* Something is publishing: it carries on without this window, so
                the way out is the next piece, not a wait. */
-            ? <button type="button" onClick={() => (onDone || onClose)()}
-                style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer" }}>Close — it carries on</button>
+            ? <button type="button" onClick={() => { onNext?.(); (onDone || onClose)(); }}
+                style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer" }}>{onNext ? "Next piece → it carries on" : "Close — it carries on"}</button>
             : allLive
-            ? <button type="button" onClick={() => (onDone || onClose)()}
-                style={{ padding: "13px 30px", borderRadius: 10, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 15, cursor: "pointer" }}>✓ Done</button>
+            ? <button type="button" onClick={() => { onNext?.(); (onDone || onClose)(); }}
+                style={{ padding: "13px 30px", borderRadius: 10, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 15, cursor: "pointer" }}>{onNext ? "✓ Done · next piece →" : "✓ Done"}</button>
             : <>
                 <button type="button" disabled={!chosen.length} onClick={() => apply(false)} style={{ padding: "13px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Save as drafts</button>
                 <button type="button" disabled={!chosen.length || pieceMissing.length > 0} onClick={() => setPubSheet({})} style={{ padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer", opacity: chosen.length && !pieceMissing.length ? 1 : .4 }}>Publish…</button>
@@ -1068,9 +1087,11 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                   </label>
                 ))}
               </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
+              <div style={{ display: "flex", gap: 8, marginTop: 16, flexWrap: "wrap" }}>
                 <button type="button" onClick={() => setPubSheet(null)} style={{ padding: "11px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Cancel</button>
                 <div style={{ flex: 1 }} />
+                {onNext && <button type="button" disabled={!ticked.length} onClick={() => { setPubSheet(null); onNext(); apply(true, ticked); }}
+                  style={{ padding: "11px 16px", borderRadius: 10, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 14, cursor: ticked.length ? "pointer" : "not-allowed", opacity: ticked.length ? 1 : .4 }}>Publish & next piece →</button>}
                 <button type="button" disabled={!ticked.length} onClick={() => { setPubSheet(null); apply(true, ticked); }}
                   style={{ padding: "11px 18px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 14, cursor: ticked.length ? "pointer" : "not-allowed", opacity: ticked.length ? 1 : .4 }}>
                   {ticked.length ? `Publish on ${ticked.length === 1 ? rows.find(r => r.c.key === ticked[0]).c.label : `${ticked.length} platforms`}` : "Tick where to publish"}</button>
