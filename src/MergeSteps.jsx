@@ -6,6 +6,7 @@
    and each is kept or left out, and Update, which says what will change. The
    price, title and description are not touched; the size, weight, stock card
    and shelf place are filled in only where the listing has none. */
+import { useEffect, useState } from "react";
 import { C } from "./lmTheme.js";
 
 const serif = "'Cormorant Garamond',Georgia,serif";
@@ -51,22 +52,52 @@ export function mergePatch(form, merge, mg) {
 
 const chip = on => ({ padding: "6px 11px", borderRadius: 20, border: `1px solid ${on ? C.ink : C.border}`, background: on ? C.ink : C.surface, color: on ? "#FAF0DC" : C.ink, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" });
 
-function Tile({ src, n, video, onTap, onCover, label }) {
+/* A click on the picture opens it full screen (Sir, 17 Dec 2026); the round
+   badge in its corner is the tick that keeps it or leaves it out. */
+function Tile({ src, n, video, onTap, onCover, onZoom, label }) {
   const on = n > 0;
   return (
     <div style={{ position: "relative" }}>
-      <button type="button" onClick={onTap} title={on ? "Tap to leave it out" : "Tap to keep it"}
-        style={{ display: "block", width: "100%", aspectRatio: "1", padding: 0, borderRadius: 10, overflow: "hidden", cursor: "pointer", background: C.card,
+      <button type="button" onClick={onZoom || onTap} title="Open it full screen"
+        style={{ display: "block", width: "100%", aspectRatio: "1", padding: 0, borderRadius: 10, overflow: "hidden", cursor: "zoom-in", background: C.card,
           border: `2.5px solid ${on ? C.green : C.border}`, opacity: on ? 1 : .42 }}>
         {video
           ? <video src={src} muted playsInline preload="metadata" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
           : <img src={src} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}
       </button>
-      <span style={{ position: "absolute", top: 6, left: 6, minWidth: 22, height: 22, padding: "0 6px", borderRadius: 11, display: "grid", placeItems: "center", fontSize: 11.5, fontWeight: 800, pointerEvents: "none",
-        background: on ? C.green : "rgba(0,0,0,.55)", color: "#fff" }}>{on ? (label || n) : "×"}</span>
+      <button type="button" onClick={onTap} title={on ? "Tap to leave it out" : "Tap to keep it"}
+        style={{ position: "absolute", top: 5, left: 5, minWidth: 28, height: 28, padding: "0 8px", borderRadius: 14, display: "grid", placeItems: "center", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "inherit",
+          border: "2px solid #fff", background: on ? C.green : "rgba(0,0,0,.6)", color: "#fff" }}>{on ? (label || n) : "+"}</button>
       {video && <span style={{ position: "absolute", bottom: 6, left: 6, fontSize: 11, fontWeight: 800, color: "#fff", background: "rgba(0,0,0,.6)", borderRadius: 6, padding: "1px 6px", pointerEvents: "none" }}>▶ video</span>}
       {on && !video && n > 1 && onCover && <button type="button" onClick={onCover} title="Make this the cover photo"
         style={{ position: "absolute", top: 4, right: 4, width: 26, height: 26, borderRadius: 13, border: "none", background: "rgba(255,255,255,.92)", color: C.gold, fontSize: 14, cursor: "pointer", lineHeight: 1 }}>★</button>}
+    </div>
+  );
+}
+
+// One photo or video, as large as the screen allows, with the same choices and arrows to the next.
+function Viewer({ items, at, setAt, placeOf, onTap, onCover }) {
+  const it = items[at];
+  useEffect(() => {
+    const key = e => { if (e.key === "Escape") setAt(-1); else if (e.key === "ArrowRight") setAt(i => Math.min(items.length - 1, i + 1)); else if (e.key === "ArrowLeft") setAt(i => Math.max(0, i - 1)); };
+    window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key);
+  }, [items.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!it) return null;
+  const n = placeOf(it), on = n > 0;
+  const pill = (bg, col) => ({ padding: "10px 16px", borderRadius: 22, border: "none", background: bg, color: col, fontSize: 14, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" });
+  const arrow = side => ({ position: "fixed", top: "50%", [side]: 12, transform: "translateY(-50%)", width: 46, height: 46, borderRadius: 23, border: "none", background: "rgba(255,255,255,.18)", color: "#fff", fontSize: 22, cursor: "pointer" });
+  return (
+    <div onMouseDown={e => e.target === e.currentTarget && setAt(-1)} style={{ position: "fixed", inset: 0, zIndex: 5000, background: "rgba(12,9,4,.94)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12, padding: "14px 64px" }}>
+      {it.video ? <video key={it.u} src={it.u} controls autoPlay muted playsInline style={{ maxWidth: "100%", maxHeight: "calc(100vh - 110px)", borderRadius: 8 }} />
+        : <img src={it.u} alt="" style={{ maxWidth: "100%", maxHeight: "calc(100vh - 110px)", borderRadius: 8, objectFit: "contain" }} />}
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "center" }}>
+        <span style={{ color: "#FAF0DC", fontSize: 13 }}>{it.from} · {at + 1} of {items.length}</span>
+        <button type="button" onClick={() => onTap(it)} style={pill(on ? C.green : "#FAF0DC", on ? "#fff" : "#1a1408")}>{on ? (it.video ? "✓ Kept · tap to take off" : `✓ Kept${n === 1 ? " · cover" : ` · place ${n}`} · tap to leave out`) : "+ Keep it"}</button>
+        {on && !it.video && n > 1 && <button type="button" onClick={() => onCover(it)} style={pill("#FAF0DC", "#1a1408")}>★ Make cover</button>}
+      </div>
+      {at > 0 && <button type="button" onClick={() => setAt(at - 1)} style={arrow("left")}>‹</button>}
+      {at < items.length - 1 && <button type="button" onClick={() => setAt(at + 1)} style={arrow("right")}>›</button>}
+      <button type="button" onClick={() => setAt(-1)} style={{ position: "fixed", top: 12, right: 14, width: 42, height: 42, borderRadius: 21, border: "none", background: "rgba(255,255,255,.18)", color: "#fff", fontSize: 22, cursor: "pointer" }}>×</button>
     </div>
   );
 }
@@ -86,10 +117,16 @@ export function MergePhotos({ form, merge, mg, setMg }) {
   const set = keep => setMg(x => ({ ...x, keep }));
   const vids = [...new Set([form.video, ...(merge.videos || [])].filter(Boolean))];
   const gone = old.filter(u => !mg.keep.includes(u)).length, added = fresh.filter(u => mg.keep.includes(u)).length;
+  const tapVideo = u => setMg(x => ({ ...x, video: x.video === u ? "" : u }));
+  // Everything in the grid, in the order it is drawn, for the full-screen view.
+  const items = [...old.map(u => ({ u, from: "On the listing now" })), ...fresh.map(u => ({ u, from: "From this shoot" })), ...vids.map(u => ({ u, video: true, from: u === form.video ? "Its own video" : "New video" }))];
+  const [zoom, setZoom] = useState(-1);
+  const open = u => setZoom(items.findIndex(i => i.u === u));
   return <>
+    {zoom >= 0 && <Viewer items={items} at={zoom} setAt={setZoom} placeOf={i => (i.video ? (mg.video === i.u ? 1 : 0) : place(i.u))} onTap={i => (i.video ? tapVideo(i.u) : tap(i.u))} onCover={i => cover(i.u)} />}
     <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Which photos stay?</div>
     <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6, lineHeight: 1.45 }}>
-      Piece {merge.n} goes onto <b style={{ color: C.ink }}>{form.title || "this listing"}</b>, not a new listing. Tap a photo to keep it or leave it out. The number is its place; ★ makes it the cover.
+      Piece {merge.n} goes onto <b style={{ color: C.ink }}>{form.title || "this listing"}</b>, not a new listing. Tap a photo to see it full screen. The round badge keeps it or leaves it out, the number is its place, and ★ makes it the cover.
     </div>
     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
       <button type="button" onClick={() => set([...fresh, ...old].slice(0, ETSY_MAX))} style={chip(false)}>New first, then the old</button>
@@ -97,17 +134,17 @@ export function MergePhotos({ form, merge, mg, setMg }) {
       <button type="button" onClick={() => set(old)} style={chip(false)}>Only what it has</button>
     </div>
     <div style={head}>On the listing now <span style={{ fontWeight: 500, color: C.inkMid }}>· {old.length}{gone ? ` · ${gone} coming off` : ""}</span></div>
-    {old.length ? <div style={grid}>{old.map(u => <Tile key={u} src={u} n={place(u)} label={place(u) === 1 ? "Cover" : ""} onTap={() => tap(u)} onCover={() => cover(u)} />)}</div>
+    {old.length ? <div style={grid}>{old.map(u => <Tile key={u} src={u} n={place(u)} label={place(u) === 1 ? "Cover" : ""} onTap={() => tap(u)} onCover={() => cover(u)} onZoom={() => open(u)} />)}</div>
       : <div style={{ fontSize: 12.5, color: C.inkFaint }}>It has no photos yet.</div>}
     <div style={head}>From this shoot <span style={{ fontWeight: 500, color: C.inkMid }}>· {fresh.length}{added ? ` · ${added} going on` : ""}</span></div>
-    {fresh.length ? <div style={grid}>{fresh.map(u => <Tile key={u} src={u} n={place(u)} label={place(u) === 1 ? "Cover" : ""} onTap={() => tap(u)} onCover={() => cover(u)} />)}</div>
+    {fresh.length ? <div style={grid}>{fresh.map(u => <Tile key={u} src={u} n={place(u)} label={place(u) === 1 ? "Cover" : ""} onTap={() => tap(u)} onCover={() => cover(u)} onZoom={() => open(u)} />)}</div>
       : <div style={{ fontSize: 12.5, color: C.inkFaint }}>These photos are already on it.</div>}
     {mg.keep.length > ETSY_MAX && <div style={{ fontSize: 12.5, color: C.amber, fontWeight: 700 }}>{mg.keep.length} photos chosen: Etsy shows only the first {ETSY_MAX}.</div>}
     {mg.keep.length === 0 && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 700 }}>Keep at least one photo.</div>}
     {vids.length > 0 && <>
       <div style={head}>Video <span style={{ fontWeight: 500, color: C.inkMid }}>· a listing holds one</span></div>
       <div style={grid}>
-        {vids.map(u => <Tile key={u} video src={u} n={mg.video === u ? 1 : 0} label={u === form.video ? "Its own" : "New"} onTap={() => setMg(x => ({ ...x, video: x.video === u ? "" : u }))} />)}
+        {vids.map(u => <Tile key={u} video src={u} n={mg.video === u ? 1 : 0} label={u === form.video ? "Its own" : "New"} onTap={() => tapVideo(u)} onZoom={() => open(u)} />)}
       </div>
       {!mg.video && <div style={{ fontSize: 12, color: C.inkFaint }}>No video ticked: the listing will have none.</div>}
     </>}

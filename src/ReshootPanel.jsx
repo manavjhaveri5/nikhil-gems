@@ -24,7 +24,7 @@ const elsewhere = l => Object.entries(l?.platforms || {})
   .map(([k]) => channel(k)?.label || k);
 const list = names => names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0] || "";
 
-export default function ReshootPanel({ g, d = {}, who = "", photos = [], onDone, onClose }) {
+export default function ReshootPanel({ g, d = {}, who = "", photos = [], onDone, onClose, initial = null }) {
   const [targets, setTargets] = useState(null);
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState(null);
@@ -62,6 +62,8 @@ export default function ReshootPanel({ g, d = {}, who = "", photos = [], onDone,
       setPicked(p => p && p.key === t.key ? { ...p, state: n.state || p.state, title: p.title || n.title, img: p.img || n.img } : p);
     } catch (e) { if (live.current) setNow({ error: e.message || "Couldn't read it from Etsy" }); }
   };
+  // Opened on a listing already chosen (the "already listed?" step): straight to it.
+  useEffect(() => { if (initial) pick(initial, !initial.lookup); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // A number or link that matches nothing we hold: ask Etsy for it.
   const lookUp = async () => {
     setErr(""); setLook(true);

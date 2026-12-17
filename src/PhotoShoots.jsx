@@ -411,6 +411,20 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   };
   // Found out later that an approved or listed piece is one we list already: the same first step, by itself.
   const linkLater = g => { loadStock(); loadListings(); setPre({ gid: g.id, busy: false, only: true }); };
+  /* It is an Etsy listing the ERP holds no copy of (an expired one, usually):
+     there is no listing here to open the steps on, so its photos go straight
+     to Etsy through the Reshoot panel, opened on that listing. */
+  const [reshootFor, setReshootFor] = useState(null);   // { gid, target }
+  const reshotLater = async (g, r) => {
+    const d = detailsRef.current[g.id] || {};
+    let dropped = false;
+    if (d.listing_id && d.listing_id !== r.target.listing?.id) {
+      const own = await getListingRow(d.listing_id).catch(() => null);
+      if (own && !isPublished(own)) { await deleteItemK(LISTINGS_KEY, d.listing_id).catch(() => {}); dropped = true; }
+    }
+    reshot(g, r);
+    setDetail(g, { merged: true, ...(dropped ? { listing_id: "", written_at: "" } : {}) });
+  };
   const startNew = async (g, patch) => {
     if (Object.keys(patch || {}).length) setDetail(g, patch);
     setPre(p => p && { ...p, busy: true });
@@ -804,12 +818,25 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
           </Suspense>
         );
       })()}
+      {reshootFor && (() => {
+        const g = groups.find(x => x.id === reshootFor.gid); if (!g) return null;
+        const d = details[g.id] || {};
+        return (
+          <div onMouseDown={e => e.target === e.currentTarget && setReshootFor(null)} style={{ position: "fixed", inset: 0, zIndex: 400, background: "rgba(20,15,8,.5)", display: "flex", alignItems: "center", justifyContent: "center", padding: 12 }}>
+            <div style={{ background: C.bg, borderRadius: 14, padding: 16, width: "100%", maxWidth: 560, maxHeight: "92vh", overflowY: "auto", boxShadow: "0 24px 70px rgba(0,0,0,.3)" }}>
+              <div style={{ fontSize: 14, fontWeight: 800, color: C.ink, marginBottom: 8 }}>Piece {g.n} onto its Etsy listing</div>
+              <ReshootPanel g={g} d={d} who={who} photos={orderedPhotos(g, d).map(f => ({ ...f, url: shownUrl(f, d) }))} initial={reshootFor.target}
+                onClose={() => setReshootFor(null)} onDone={r => { setReshootFor(null); reshotLater(g, r); }} />
+            </div>
+          </div>
+        );
+      })()}
       {pre && (() => {
         const g = groups.find(x => x.id === pre.gid); if (!g) return null;
         const d = details[g.id] || {};
         return <StartSteps key={g.id} n={g.n} d={d} busy={pre.busy} only={!!pre.only} cover={orderedPhotos(g, d)[0]?.thumb || orderedPhotos(g, d)[0]?.url || ""}
           card={d.stock_id && stock ? stock.find(x => x.id === d.stock_id) || null : null} listings={allListings}
-          onSame={l => { setPre(null); mergeInto(g, l); }} onNew={patch => startNew(g, patch)} onClose={() => setPre(null)} />;
+          onSame={l => { setPre(null); mergeInto(g, l); }} onEtsyOnly={t => { setPre(null); setReshootFor({ gid: g.id, target: t }); }} onNew={patch => startNew(g, patch)} onClose={() => setPre(null)} />;
       })()}
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>

@@ -11,11 +11,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { C } from "./lmTheme.js";
 import { AlreadyListed, ListingRow, listedOn } from "./PiecePanel.jsx";
+import { reshootTargets, searchTargets, etsyIdIn } from "./reshoot.js";
+
+const ETSY_STATE = { active: "On sale on Etsy", expired: "Expired on Etsy", draft: "A draft on Etsy", inactive: "Switched off on Etsy", sold_out: "Sold out on Etsy" };
 
 const serif = "'Cormorant Garamond',Georgia,serif";
 const sidesIn = d => [d.dim_l, d.dim_w, d.dim_h].every(v => +v > 0);
 
-export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onNew, onClose, only = false }) {
+export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onEtsyOnly, onNew, onClose, only = false }) {
   const exact = (d.type || "unique") === "unique";
   const [step, setStep] = useState("exists");
   const [q, setQ] = useState("");
@@ -30,11 +33,13 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
   // Nothing listed from its card or box: the question answers itself.
   const decided = useRef(false);
   useEffect(() => { if (near === 0 && !decided.current && !only) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near]); // eslint-disable-line react-hooks/exhaustive-deps
-  const found = useMemo(() => {
-    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!terms.length || !Array.isArray(listings)) return [];
-    return listings.filter(l => l && !l.deleted && l.id !== d.listing_id && terms.every(t => [l.title, l.sku, l.material, l.officeLocation].filter(Boolean).join(" ").toLowerCase().includes(t))).slice(0, 8);
-  }, [q, listings, d.listing_id]);
+  /* The search goes over everything a piece could be: the ERP's listings and
+     the Etsy listings the Renew tab last read (expired or ending soon) that
+     the ERP holds no copy of. An Etsy link or number pasted in is found too. */
+  const [targets, setTargets] = useState(null);
+  useEffect(() => { let on = true; reshootTargets().then(t => on && setTargets(t)).catch(() => on && setTargets([])); return () => { on = false; }; }, []);
+  const found = useMemo(() => searchTargets((targets || []).filter(t => !t.listing || t.listing.id !== d.listing_id), q, 40), [targets, q, d.listing_id]);
+  const pasted = etsyIdIn(q);
   const STEPS = [["exists", "Already listed?"], ["size", "Size and weight"]];
   const at = step === "size" ? 1 : 0;
   const num = { border: `1px solid ${C.border}`, borderRadius: 9, padding: "11px 8px", fontSize: 16, textAlign: "center", background: C.surface, color: C.ink, width: 74, fontFamily: "inherit" };
@@ -59,11 +64,25 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
             {near === null && <div style={{ fontSize: 13, color: C.inkFaint }}>Checking what is already listed…</div>}
             {card && near !== null && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} bare />}
             {!card && near !== null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>No stock card is linked, so nothing can be matched by card or box. Search below.</div>}
-            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Or search every listing: name, SKU, box…"
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Or search every listing: name, SKU, or paste an Etsy link"
               style={{ border: `1px solid ${C.border}`, borderRadius: 22, padding: "10px 15px", fontSize: 14, background: C.surface, color: C.ink, fontFamily: "inherit" }} />
-            {q.trim() && (found.length
-              ? <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>{found.map((l, i) => <ListingRow key={l.id} l={l} first={i === 0} note="" onSame={onSame} {...listedOn(l)} />)}</div>
-              : <div style={{ fontSize: 12.5, color: C.inkFaint }}>No listing matches that.</div>)}
+            {q.trim() && targets === null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>Reading the listings…</div>}
+            {q.trim() && targets !== null && (found.length
+              ? <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>{found.map((t, i) => t.listing
+                  ? <ListingRow key={t.key} l={t.listing} first={i === 0} note={t.state === "expired" ? "expired on Etsy" : ""} onSame={onSame} {...listedOn(t.listing)} />
+                  : <div key={t.key} style={{ display: "flex", gap: 9, alignItems: "center", padding: "6px 10px", borderTop: i ? `1px solid ${C.border}` : "none" }}>
+                      <div style={{ width: 40, height: 40, borderRadius: 6, overflow: "hidden", background: C.card, flex: "none", display: "grid", placeItems: "center" }}>{t.img ? <img src={t.img} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "🏷️"}</div>
+                      <a href={`https://www.etsy.com/listing/${t.etsyId}`} target="_blank" rel="noreferrer" style={{ flex: 1, minWidth: 0, textDecoration: "none", color: "inherit" }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 650, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.title}</div>
+                        <div style={{ fontSize: 11, color: C.inkFaint }}>Etsy only, no ERP copy{t.sku ? ` · ${t.sku}` : ""}</div>
+                      </a>
+                      <span style={{ fontSize: 11, fontWeight: 800, whiteSpace: "nowrap", borderRadius: 8, padding: "2px 7px", flex: "none", color: C.inkMid, background: C.card }}>{ETSY_STATE[t.state] || "On Etsy"}</span>
+                      <button type="button" onClick={() => onEtsyOnly?.(t)} style={{ flex: "none", padding: "5px 9px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 11.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>It's this one →</button>
+                    </div>)}</div>
+              : pasted
+              ? <button type="button" onClick={() => onEtsyOnly?.({ key: `e:${pasted}`, listing: null, etsyId: pasted, title: `Etsy listing ${pasted}`, img: "", sku: "", ref: "", state: "", plan: null, owed: false, lookup: true })}
+                  style={{ alignSelf: "flex-start", padding: "9px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Find Etsy listing {pasted} →</button>
+              : <div style={{ fontSize: 12.5, color: C.inkFaint, lineHeight: 1.45 }}>No listing matches that. An expired Etsy listing we hold no copy of may not be here: paste its Etsy link or number and it is looked up.</div>)}
           </>}
 
           {step === "size" && <>
