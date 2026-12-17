@@ -808,7 +808,17 @@ export function PieceCard({ g, d, status, busy, stock, loadStock, cards, onSplit
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>Piece {g.n}</div>
         <div style={{ fontSize: 12, color: C.inkMid }}>{photos.length} photo{photos.length === 1 ? "" : "s"}{videos.length ? ` · ${videos.length} video${videos.length === 1 ? "" : "s"}` : ""}</div>
-        <span style={{ fontSize: 11, fontWeight: 700, color: col, background: bg, borderRadius: 20, padding: "2px 9px" }}>{label}</span>
+        {listed.length
+          /* Every place it is on, each one a link: on sale in green, uploaded but not yet on sale (an Etsy draft waiting in the queue) in amber. */
+          ? <>
+              <span style={{ fontSize: 11, fontWeight: 800, color: liveOn.length ? C.green : C.amber }}>{liveOn.length ? "✓ Listed on" : "Uploaded to"}</span>
+              {listed.map(x => {
+                const st = { fontSize: 11, fontWeight: 700, borderRadius: 20, padding: "2px 9px", textDecoration: "none", color: x.live ? "#fff" : C.amber, background: x.live ? C.green : C.amberBg, border: x.live ? "none" : `1px solid ${C.amber}60` };
+                const text = `${x.label}${x.live ? "" : " · draft"}${x.url ? " ↗" : ""}`;
+                return x.url ? <a key={x.key} href={x.url} target="_blank" rel="noreferrer" style={st} title={x.live ? `See it on ${x.label}` : `Not on sale on ${x.label} yet`}>{text}</a> : <span key={x.key} style={st}>{text}</span>;
+              })}
+            </>
+          : <span style={{ fontSize: 11, fontWeight: 700, color: col, background: bg, borderRadius: 20, padding: "2px 9px" }}>{label}</span>}
         {open && single && <span style={{ fontSize: 11, color: C.amber }}>Only one file: a missed split?</span>}
       </div>
 
