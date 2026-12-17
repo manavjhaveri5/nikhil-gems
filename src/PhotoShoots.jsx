@@ -627,6 +627,12 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   // The ERP's listings, read once, for "already listed from this card" on the piece cards.
   const [allListings, setAllListings] = useState(null);
   const listingsAsked = useRef(false);
+  // Done with: on sale or queued somewhere, or its photos went onto a listing we already had.
+  const isDone = g => { const d = details[g.id] || {}, st = statusOf(g);
+    return (st === "approved" && (d.listed || []).some(x => x.live || x.queued)) || (st === "skipped" && !!d.merged); };
+  const [unfolded, setUnfolded] = useState(() => new Set());
+  const unfold = (id, on) => { setUnfolded(s => { const n = new Set(s); on ? n.add(id) : n.delete(id); return n; });
+    if (on) setTimeout(() => document.getElementById(`piece-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60); };
   const loadListings = () => { if (listingsAsked.current) return; listingsAsked.current = true; loadK(LISTINGS_KEY).then(l => setAllListings(Array.isArray(l) ? l : [])).catch(() => setAllListings([])); };
   const loadStock = () => { if (!stock) loadK(KEYS.stock).then(s => setStock((Array.isArray(s) ? s : []).filter(x => x && !x.soldDate))).catch(() => setStock([])); };
 
@@ -801,9 +807,37 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
 
         {!groups.length && !uploading && <div style={{ color: C.inkFaint, fontSize: 13, padding: 20, textAlign: "center" }}>No files in this shoot yet. Drop them here or use + Add files.</div>}
 
-        {!sort.active && groups.map((g, i) => (
+        {/* Finished pieces (on sale, queued for Etsy, or put onto a listing we had) fold
+            into green squares, a grid that grows as the shoot gets done. A click opens the
+            full card again, where it was. */}
+        {!sort.active && groups.some(g => isDone(g) && !unfolded.has(g.id)) && (
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 800, color: C.green, textTransform: "uppercase", letterSpacing: .6, marginBottom: 6 }}>
+              ✓ Done · {groups.filter(isDone).length} of {groups.length}</div>
+            <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${mob ? 84 : 104}px, 1fr))`, gap: 8 }}>
+              {groups.filter(g => isDone(g) && !unfolded.has(g.id)).map(g => {
+                const d = details[g.id] || {}, f = orderedPhotos(g, d)[0];
+                const on = d.merged ? (d.merged_on || []).filter(x => x.live).map(x => x.label) : (d.listed || []).filter(x => x.live || x.queued).map(x => x.label);
+                return (
+                  <button key={g.id} onClick={() => unfold(g.id, true)} title={`Piece ${g.n}: ${d.reshoot_title || d.note || ""}${on.length ? ` · ${on.join(", ")}` : ""}. Click to open it`}
+                    style={{ position: "relative", aspectRatio: "1 / 1", padding: 0, border: `2.5px solid ${C.green}`, borderRadius: 12, overflow: "hidden", background: C.greenBg, cursor: "pointer", fontFamily: "inherit", animation: "ng-fold .35s ease" }}>
+                    {f && <img src={f.thumb || shownUrl(f, d)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}
+                    <span style={{ position: "absolute", top: 5, left: 5, background: C.green, color: "#fff", borderRadius: 10, padding: "1px 7px", fontSize: 11, fontWeight: 800 }}>✓ {g.n}</span>
+                    <span style={{ position: "absolute", left: 0, right: 0, bottom: 0, background: "rgba(20,60,35,.82)", color: "#fff", fontSize: 10, fontWeight: 700, padding: "3px 5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {d.merged ? "Updated" : on.join(", ") || "Listed"}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <style>{`@keyframes ng-fold { from { transform: scale(1.5); opacity: 0 } to { transform: scale(1); opacity: 1 } }`}</style>
+          </div>
+        )}
+
+        {!sort.active && groups.map((g, i) => isDone(g) && !unfolded.has(g.id) ? null : (
           <React.Fragment key={g.id}>
-            <PieceCard g={g} d={details[g.id] || {}} status={statusOf(g)} busy={busyGroup === g.id}
+            {isDone(g) && <div id={`piece-${g.id}`} style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4 }}>
+              <button onClick={() => unfold(g.id, false)} style={{ ...ghost({ padding: "3px 10px", fontSize: 11.5 }), color: C.green, borderColor: C.green }}>▣ Fold piece {g.n} back</button></div>}
+            <PieceCard done={isDone(g)} g={g} d={details[g.id] || {}} status={statusOf(g)} busy={busyGroup === g.id}
               shoot={shoot} stock={stock} loadStock={loadStock} cards={cards}
               onSplit={toggleBreak} onSep={toggleSep} onUnused={f => setUnused(f, true)} onPreview={setPreview}
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
@@ -938,7 +972,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -974,7 +1008,7 @@ export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, onCon
   };
 
   return (
-    <div style={{ background: C.surface, border: `1px solid ${open && single ? C.amber : C.border}`, borderRadius: 12, padding: mob ? 10 : 14, marginBottom: 6, opacity: status === "skipped" && !reshot ? .7 : 1 }}>
+    <div style={{ background: done ? C.greenBg : C.surface, border: done ? `2px solid ${C.green}` : `1px solid ${open && single ? C.amber : C.border}`, borderRadius: 12, padding: mob ? 10 : 14, marginBottom: 6, opacity: status === "skipped" && !reshot ? .7 : 1 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>Piece {g.n}</div>
         <div style={{ fontSize: 12, color: C.inkMid }}>{photos.length} photo{photos.length === 1 ? "" : "s"}{videos.length ? ` · ${videos.length} video${videos.length === 1 ? "" : "s"}` : ""}</div>
