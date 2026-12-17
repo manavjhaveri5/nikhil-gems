@@ -15,8 +15,9 @@
    Nothing here publishes anything. */
 import React, { useState, useMemo, useEffect } from "react";
 import { C, FI } from "./ui.jsx";
-import { mob } from "./utils.js";
-import { CHANNELS, linkOf } from "./listingChannels.js";
+import { mob, uid, loadK, upsertItemK } from "./utils.js";
+import { CHANNELS, linkOf, nextLocation, knownLocations } from "./listingChannels.js";
+import { SHAPES } from "../lib/listingCategories.js";
 
 // What still stands between a piece and its listing, in words; nothing when it is ready.
 export function missingToList(d = {}) {
@@ -107,7 +108,16 @@ export function AlreadyListed({ card, listings, mine, onSame, bare = false }) {
   );
 }
 
-export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveStock }) {
+/* Stock keeps its cost per its first unit. Bought by the kilo, the price per
+   kilo × the kilos, shared over the pieces, is that price (as Listing Manager). */
+export const stockTotal = ns => !+ns.price ? 0 : ns.per === "unit2" ? +ns.price * (+ns.qty2 || 0) : +ns.price * (+ns.qty || 1);
+export const stockCostPerUnit = ns => { const t = stockTotal(ns); return t ? Math.round(t / Math.max(1, +ns.qty || 1) * 100) / 100 : 0; };
+// A new card's form, opened for a piece: its weight goes in as the kilos, so a per-kilo cost works straight away.
+const blankCard = (d, over = {}) => { const kg = +d.weight_g > 0 ? Math.round(+d.weight_g) / 1000 : 0;
+  return { material: String(d.note || "").trim().replace(/^./, c => c.toUpperCase()).slice(0, 60), shape: "", vendor: "", vendorId: "", qty: String(d.type === "repeatable" ? d.qty || 1 : 1), unit: "pcs",
+    qty2: kg ? String(kg) : "", unit2: "kg", price: "", per: kg ? "unit2" : "unit", sku: "", location: "", ...over }; };
+
+export function StockStep({ d, open, exact, stock, listings = [], loadStock, onDetail, onSaveStock }) {
   const [q, setQ] = useState("");
   const [making, setMaking] = useState(null);   // the new card being typed
   const [fill, setFill] = useState({});          // values typed for a linked card's gaps
@@ -130,17 +140,81 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
   const run = async fn => { setBusy(true); setErr(""); try { await fn(); } catch (e) { setErr(e.message || String(e)); } finally { setBusy(false); } };
   const field = (obj, set, k, ph, extra = {}) => <input value={obj[k] ?? ""} placeholder={ph} onChange={e => set({ ...obj, [k]: e.target.value })} style={{ ...FI, padding: "6px 8px", ...extra }} inputMode={/cost|qty/i.test(k) ? "decimal" : undefined} />;
 
-  const makeForm = () => (
-    <div style={{ background: C.card, borderRadius: 8, padding: 8, display: "grid", gap: 6 }}>
-      <div style={{ display: "flex", gap: 6 }}>{field(making, setMaking, "material", "Stone (e.g. Green apophyllite)", { flex: 2, minWidth: 0 })}{field(making, setMaking, "shape", "Shape (specimen, sphere…)", { flex: 1, minWidth: 0 })}</div>
-      <div style={{ display: "flex", gap: 6 }}>{field(making, setMaking, "qty", "Qty", { width: 56 })}{field(making, setMaking, "location", "Box / shelf", { flex: 1, minWidth: 0 })}{field(making, setMaking, "costPrice", "Cost ₹", { width: 84 })}</div>
-      <div style={{ display: "flex", gap: 6 }}>
-        {field(making, setMaking, "vendor", "Vendor (optional)", { flex: 1, minWidth: 0 })}
-        <button disabled={busy || !stock} onClick={() => run(async () => { const saved = await onSaveStock(making, making._edit || ""); if (saved) { link(saved); setMaking(null); } })} style={solid(C.ink, { opacity: busy || !stock ? .5 : 1 })}>{busy ? "Saving…" : making._edit ? "Save card" : "Make card"}</button>
-        <button onClick={() => { setMaking(null); setErr(""); }} style={small()}>Cancel</button>
+  /* The stock card form: the same fields as Listing Manager's "New stock card"
+     (src/ListingManagerApp.jsx newStockForm): stone and shape from lists, our
+     vendors to pick from, two units, cost per unit or per kilo, the next free
+     box, SKU. */
+  const [vendors, setVendors] = useState(null);
+  const [vendorOpen, setVendorOpen] = useState(false);
+  useEffect(() => {
+    if (!making || vendors) return;
+    loadK("ng-vendors-v5").then(v => setVendors((Array.isArray(v) ? v : []).filter(x => x?.name).map(x => ({ id: x.id, name: String(x.name).trim() })).sort((x, y) => x.name.localeCompare(y.name)))).catch(() => setVendors([]));
+  }, [making, vendors]);
+  const addVendor = name => run(async () => {
+    const v = { id: uid(), name: name.trim(), companyName: "", gstin: "", pan: "", location: "", country: "India", contact: "", email: "", notes: "", files: [], addedFrom: "photos" };
+    await upsertItemK("ng-vendors-v5", v, { prepend: true });
+    setVendors(list => [...(list || []), { id: v.id, name: v.name }].sort((x, y) => x.name.localeCompare(y.name)));
+    setMaking(x => ({ ...x, vendor: v.name, vendorId: v.id })); setVendorOpen(false);
+  });
+  const stones = useMemo(() => [...new Set((stock || []).map(x => String(x.material || "").trim()).filter(Boolean))].sort().slice(0, 400), [stock]);
+  const places = useMemo(() => (making ? knownLocations(listings || [], stock || []) : []), [making, listings, stock]);
+  const makeForm = () => {
+    const ns = making, upd = patch => setMaking(x => ({ ...x, ...patch }));
+    const fi = (extra = {}) => ({ ...FI, padding: "7px 9px", ...extra });
+    const L = ({ children }) => <div style={{ fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .5, marginBottom: 3 }}>{children}</div>;
+    const total = stockTotal(ns), each = stockCostPerUnit(ns);
+    const three = v => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3).padEnd(3, "X");
+    const prefix = `${three(ns.material)}-${three(ns.shape)}`;
+    const autoSku = `${prefix}-${String((stock || []).filter(x => String(x.sku || "").startsWith(prefix)).length + 1).padStart(3, "0")}`;
+    const vq = String(ns.vendor || "").trim().toLowerCase();
+    const vhits = (vendors || []).filter(v => !vq || v.name.toLowerCase().includes(vq)).slice(0, 8);
+    return (
+      <div style={{ background: C.card, borderRadius: 10, padding: 10, border: `1.5px solid ${C.ink}` }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          <div><L>Stone</L><input value={ns.material || ""} onChange={e => upd({ material: e.target.value })} list="pp-stones" placeholder="Ruby in Zoisite" style={fi()} /><datalist id="pp-stones">{stones.map(x => <option key={x} value={x} />)}</datalist></div>
+          <div><L>Shape</L><input value={ns.shape || ""} onChange={e => upd({ shape: e.target.value })} list="pp-shapes" placeholder="Pick or type, e.g. Specimen" style={fi()} /><datalist id="pp-shapes">{SHAPES.map(x => <option key={x} value={x} />)}</datalist></div>
+          <div style={{ gridColumn: "1 / -1", position: "relative" }}><L>Vendor</L>
+            <input value={ns.vendor || ""} onFocus={() => setVendorOpen(true)} onBlur={() => setTimeout(() => setVendorOpen(false), 150)}
+              onChange={e => { upd({ vendor: e.target.value, vendorId: "" }); setVendorOpen(true); }} placeholder="Type to search our vendors" style={fi()} />
+            {vendorOpen && (
+              <div style={{ position: "absolute", left: 0, right: 0, top: "100%", zIndex: 5, marginTop: 4, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.12)", overflow: "hidden" }}>
+                {vhits.map(v => <button key={v.id} type="button" onMouseDown={e => e.preventDefault()} onClick={() => { upd({ vendor: v.name, vendorId: v.id }); setVendorOpen(false); }}
+                  style={{ display: "block", width: "100%", textAlign: "left", padding: "8px 11px", border: "none", borderBottom: `1px solid ${C.border}`, background: v.id === ns.vendorId ? C.amberBg : "transparent", cursor: "pointer", fontSize: 13.5, color: C.ink, fontFamily: "inherit" }}>{v.name}</button>)}
+                {vq && !(vendors || []).some(v => v.name.toLowerCase() === vq) && <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => addVendor(ns.vendor)}
+                  style={{ display: "block", width: "100%", textAlign: "left", padding: "9px 11px", border: "none", background: "transparent", cursor: "pointer", fontSize: 13.5, fontWeight: 800, color: C.ink, fontFamily: "inherit" }}>+ Add “{ns.vendor.trim()}” as a new vendor</button>}
+                {!vhits.length && !vq && <div style={{ padding: "8px 11px", fontSize: 12.5, color: C.inkFaint }}>{vendors ? "No vendors yet: type a name to add one" : "Loading vendors…"}</div>}
+              </div>
+            )}
+          </div>
+          <div><L>Quantity</L><div style={{ display: "flex", gap: 5 }}>
+            <input type="number" inputMode="decimal" value={ns.qty ?? ""} onChange={e => upd({ qty: e.target.value })} style={fi({ flex: 1, minWidth: 0 })} />
+            <select value={ns.unit || "pcs"} onChange={e => upd({ unit: e.target.value })} style={fi({ width: 70 })}>{["pcs", "kg", "gm", "ct", "lot"].map(u => <option key={u} value={u}>{u}</option>)}</select></div></div>
+          <div><L>Second unit</L><div style={{ display: "flex", gap: 5 }}>
+            <input type="number" inputMode="decimal" value={ns.qty2 ?? ""} onChange={e => upd({ qty2: e.target.value })} placeholder="e.g. 3.9" style={fi({ flex: 1, minWidth: 0 })} />
+            <select value={ns.unit2 || "kg"} onChange={e => upd({ unit2: e.target.value })} style={fi({ width: 70 })}>{["kg", "gm", "ct", "pcs"].map(u => <option key={u} value={u}>{u}</option>)}</select></div></div>
+          <div><L>Cost price</L><input type="number" inputMode="decimal" value={ns.price ?? ""} onChange={e => upd({ price: e.target.value })} placeholder="₹" style={fi()} /></div>
+          <div><L>Per</L><select value={ns.per || "unit"} onChange={e => upd({ per: e.target.value })} style={fi()}>
+            <option value="unit">{ns.unit || "pcs"}</option>{ns.qty2 && <option value="unit2">{ns.unit2 || "kg"}</option>}</select></div>
+          {total > 0 && <div style={{ gridColumn: "1 / -1", fontSize: 12.5, color: C.ink }}>Total cost <b>{inr(Math.round(total))}</b>{+ns.qty > 1 ? ` · ${inr(each)} per ${ns.unit || "pcs"}` : ""}</div>}
+          <div style={{ gridColumn: "1 / -1" }}><L>Stored at</L>
+            <div style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: "wrap" }}>
+              <input value={ns.location || ""} onChange={e => upd({ location: e.target.value })} list="pp-places" placeholder="Shelf, box, drawer…" style={fi({ flex: 1, minWidth: 110 })} />
+              <datalist id="pp-places">{places.map(l => <option key={l.label} value={l.label} />)}</datalist>
+              {[["box", "Next free box number"], ["stk", "Next free STK shelf"]].map(([series, title]) => {
+                const next = nextLocation([...(stock || []), ...(listings || []).map(l => ({ location: l.officeLocation }))], series);
+                return <button key={series} type="button" title={title} onClick={() => upd({ location: next })} style={small({ flex: "none", whiteSpace: "nowrap" })}>{series === "box" ? `Next box ${next}` : `+ ${next}`}</button>;
+              })}
+            </div></div>
+          <div style={{ gridColumn: "1 / -1" }}><L>SKU</L><input value={ns.sku || ""} onChange={e => upd({ sku: e.target.value.toUpperCase() })} placeholder={autoSku} style={fi({ fontFamily: "monospace" })} /></div>
+        </div>
+        <div style={{ display: "flex", gap: 6, marginTop: 9 }}>
+          <button onClick={() => { setMaking(null); setErr(""); }} style={small()}>Cancel</button>
+          <button disabled={busy || !stock || !String(ns.material || "").trim()} onClick={() => run(async () => { const saved = await onSaveStock(making, making._edit || ""); if (saved) { link(saved); setMaking(null); } })}
+            style={solid(C.ink, { flex: 1, opacity: busy || !stock || !String(ns.material || "").trim() ? .5 : 1 })}>{busy ? "Saving…" : making._edit ? "Save card" : "Make card & link"}</button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   if (d.stock_id) {
     /* A box often holds more than the stone its card is named for: a white
@@ -152,9 +226,9 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
     const other = !!card && words(card.material || card.desc).length > 0 && words(d.note).length > 0 && !words(card.material || card.desc).some(w => words(d.note).includes(w));
     const ownCard = () => {
       const kg = (+d.weight_g || 0) / 1000, perKg = String(card?.unit || "").toLowerCase() === "kg" || String(card?.unit2 || "").toLowerCase() === "kg";
-      setMaking({ material: String(d.note || "").trim().replace(/^./, c => c.toUpperCase()).slice(0, 60), shape: "", qty: "1", location: card?.location || d.stock_location || "",
-        // The lot's rate, worked out for this piece's weight when the lot is costed by the kilo.
-        costPrice: +card?.costPrice > 0 ? (perKg && /kg/i.test(`${card.unit}`) ? (kg ? String(Math.round(+card.costPrice * kg)) : "") : "") : "", vendor: card?.vendor || "" });
+      // The lot's rate carries over when the lot is costed by the kilo: the piece's own kilos × that rate.
+      setMaking(blankCard(d, { qty: "1", location: card?.location || d.stock_location || "", vendor: card?.vendor || "", vendorId: card?.vendorId || "",
+        ...(+card?.costPrice > 0 && perKg && /kg/i.test(`${card.unit}`) && kg ? { price: String(+card.costPrice), per: "unit2" } : {}) }));
     };
     const gaps = card ? [["costPrice", "Cost price ₹"], ["vendor", "Vendor"], ["location", "Box / shelf"]].filter(([k]) => !String(card[k] ?? "").trim()) : [];
     const typed = gaps.some(([k]) => String(fill[k] ?? "").trim());
@@ -173,7 +247,8 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
             </div>}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 5, flex: "none" }}>
-            {card && <button onClick={() => setMaking({ _edit: card.id, material: card.material || "", shape: card.shape || "", qty: String(card.qty ?? ""), location: card.location || "", costPrice: String(card.costPrice ?? ""), vendor: card.vendor || "" })}
+            {card && <button onClick={() => setMaking({ _edit: card.id, material: card.material || "", shape: card.shape || "", vendor: card.vendor || "", vendorId: card.vendorId || "", qty: String(card.qty ?? ""), unit: card.unit || "pcs",
+              qty2: String(card.qty2 ?? ""), unit2: card.unit2 || "kg", price: card.costPrice ? String(card.costPrice) : "", per: "unit", sku: card.sku || "", location: card.location || "" })}
               style={{ padding: "6px 11px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Edit</button>}
             {open && <button onClick={() => { setFill({}); setMaking(null); onDetail({ stock_id: "", stock_label: "", stock_location: "", stock_sku: "", stock_material: "", stock_size: "" }); }}
               style={{ padding: "6px 11px", borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.red, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>Unlink</button>}
@@ -213,7 +288,7 @@ export function StockStep({ d, open, exact, stock, loadStock, onDetail, onSaveSt
           <div style={{ display: "flex", gap: 6 }}>
             <input value={q} onFocus={loadStock} onChange={e => setQ(e.target.value)} placeholder="🔎 Find its stock card: stone, SKU, box…"
               style={{ ...FI, flex: 1, minWidth: 0, borderRadius: 20, padding: "8px 12px", ...(exact && d.show_missing ? { borderColor: C.red, background: C.redBg } : {}) }} />
-            <button onClick={() => { loadStock(); setMaking({ material: String(d.note || "").trim().slice(0, 60), shape: "", qty: String(d.type === "repeatable" ? d.qty || 1 : 1), location: "", costPrice: "", vendor: "" }); }} style={small({ flex: "none", borderRadius: 20 })}>+ New card</button>
+            <button onClick={() => { loadStock(); setMaking(blankCard(d)); }} style={small({ flex: "none", borderRadius: 20 })}>+ New card</button>
           </div>
           {q && !stock && <div style={{ fontSize: 11.5, color: C.inkFaint, marginTop: 5 }}>Loading stock…</div>}
           {hits.length > 0 && (

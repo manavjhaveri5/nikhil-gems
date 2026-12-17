@@ -41,7 +41,7 @@ import {
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
 import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
-import { NameStep, StockStep, missingToList } from "./PiecePanel.jsx";
+import { NameStep, StockStep, missingToList, stockCostPerUnit } from "./PiecePanel.jsx";
 import { aiNames } from "./shootAi.js";
 import { CHANNELS, linkOf } from "./listingChannels.js";
 import { captionFor, stampPhoto } from "./autoCaption.js";
@@ -332,14 +332,17 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
      makes them this way from the Renew tab. */
   const saveStock = async (g, f, editId) => {
     const list = stock || [], at = new Date().toISOString(), clean = v => String(v ?? "").trim();
+    // The form is Listing Manager's (src/PiecePanel.jsx): a price per unit or per kilo, kept on the card per its first unit.
+    const cost = f => { const c = stockCostPerUnit(f); return c ? String(c) : ""; };
     let card;
     if (editId) {
       const was = list.find(x => x.id === editId);
       if (!was) throw new Error("that stock card no longer exists");
       card = { ...was, updatedAt: at };
       // The card itself edited from the piece (its Edit button): what was typed replaces what was there.
-      if (f._edit) Object.assign(card, { material: clean(f.material) || was.material, shape: clean(f.shape), qty: clean(f.qty) || was.qty, location: clean(f.location),
-        costPrice: clean(f.costPrice).replace(/[^\d.]/g, ""), vendor: clean(f.vendor) });
+      if (f._edit) Object.assign(card, { material: clean(f.material) || was.material, shape: clean(f.shape), qty: clean(f.qty) || was.qty, unit: f.unit || was.unit || "pcs",
+        qty2: clean(f.qty2), unit2: f.unit2 || was.unit2 || "kg", location: clean(f.location), costPrice: cost(f), vendor: clean(f.vendor), vendorId: f.vendorId || (clean(f.vendor) === clean(was.vendor) ? was.vendorId || "" : ""),
+        sku: clean(f.sku) || was.sku || "" });
       else for (const k of ["costPrice", "vendor", "location"]) if (clean(f[k]) && !clean(was[k])) card[k] = k === "costPrice" ? clean(f[k]).replace(/[^\d.]/g, "") : clean(f[k]);
     } else {
       if (!clean(f.material)) throw new Error("type the stone's name");
@@ -348,11 +351,11 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       const d = details[g.id] || {}, photo = orderedPhotos(g, d)[0]?.url || "";
       card = {
         id: uid(), material: clean(f.material), shape: clean(f.shape), origin: "", size: measuresOf(d).size || "", grade: "", hsn: "7103",
-        qty: clean(f.qty) || "1", unit: "pcs", qty2: "", unit2: "kg", weightGm: clean(d.weight_g), costPrice: clean(f.costPrice).replace(/[^\d.]/g, ""), listPrice: "",
+        qty: clean(f.qty) || "1", unit: f.unit || "pcs", qty2: clean(f.qty2), unit2: f.unit2 || "kg", weightGm: clean(d.weight_g), costPrice: cost(f), listPrice: "",
         location: clean(f.location), market: [], productType: "", photographed: !!photo, postedShopify: false, postedWix: false, postedEtsy: false,
-        photo, photos: photo ? [photo] : [], video: "", notes: `Made in Photos from shoot ${shoot.title}, piece ${g.n}`, addedDate: at.slice(0, 10), source: "photo-shoot",
-        sku: `${prefix}-${String(list.filter(x => String(x.sku || "").startsWith(prefix)).length + 1).padStart(3, "0")}`,
-        vendor: clean(f.vendor), vendorId: "", region: "India", files: [], createdAt: at, updatedAt: at,
+        photo, photos: photo ? [photo] : [], video: "", notes: [`Made in Photos from shoot ${shoot.title}, piece ${g.n}`, +f.price && f.per === "unit2" && f.qty2 ? `Bought at ₹${f.price}/${f.unit2 || "kg"}` : ""].filter(Boolean).join(" · "), addedDate: at.slice(0, 10), source: "photo-shoot",
+        sku: clean(f.sku) || `${prefix}-${String(list.filter(x => String(x.sku || "").startsWith(prefix)).length + 1).padStart(3, "0")}`,
+        vendor: clean(f.vendor), vendorId: f.vendorId || "", region: "India", files: [], createdAt: at, updatedAt: at,
       };
     }
     const next = await upsertItemK(KEYS.stock, card, { prepend: !editId });
@@ -1036,14 +1039,13 @@ export function PieceCard({ onSame, onLinkLater, onTakeDown, onOpenMerged, onCon
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
 
-          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} loadStock={loadStock} onDetail={onDetail} onSaveStock={onSaveStock} />
+          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} listings={listings} loadStock={() => { loadStock(); loadListings?.(); }} onDetail={onDetail} onSaveStock={onSaveStock} />
 
           {(() => {
             const exact = (d.type || "unique") === "unique";
             const flag = v => exact && d.show_missing && !(+v > 0);
             const box = v => ({ ...FI, padding: "6px 7px", textAlign: "center", ...(flag(v) ? { borderColor: C.red, background: C.redBg } : {}) });
-            // Asked for in the listing steps now (src/StartSteps.jsx): shown here once there is something to show.
-            if (![d.dim_l, d.dim_w, d.dim_h, d.weight_g].some(v => +v > 0)) return null;
+            // Always on the card, so a whole shoot can be measured and filled in one pass; the listing steps ask only for what is still missing.
             return (
               <div>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .6, marginBottom: 4 }}>
