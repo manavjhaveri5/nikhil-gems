@@ -179,7 +179,26 @@ export async function fitVideoForStorage(file, { onProgress } = {}) {
   }
   throw new Error(`Even at 540p this video is ${Math.round(last / 1048576)} MB — trim it shorter in the editor.`);
 }
-async function fitOnce(file, edge, floorBits, onProgress) {
+/* A 4K take from the Photos module is always brought down to 1080 on the long
+   edge, whatever its size: marketplaces show 1080, and a 4K original is three to
+   five times the storage. Capped at 10 Mbit/s (30 fps) or 14 (60 fps), so a
+   15-second clip is about 20 MB. A clip already at 1080 or smaller goes up as it
+   is. */
+export async function videoTo1080(file, { onProgress } = {}) {
+  if (!file) return file;
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
+  let w = 0, h = 0;
+  try {
+    const v = await input.getPrimaryVideoTrack();
+    if (v) [w, h] = await Promise.all([v.getDisplayWidth(), v.getDisplayHeight()]);
+  } finally { try { input.dispose(); } catch {} }
+  if (Math.max(w, h) <= MAX_RENDER_EDGE) return fitVideoForStorage(file, { onProgress });
+  const blob = await fitOnce(file, MAX_RENDER_EDGE, 2_000_000, p => onProgress?.(p, MAX_RENDER_EDGE), 10_000_000);
+  const base = (file.name || "video").replace(/\.[^.]+$/, "");
+  const out = new File([blob], `${base}-1080p.mp4`, { type: "video/mp4" });
+  return out.size <= STORAGE_MAX_BYTES ? out : fitVideoForStorage(out, { onProgress });
+}
+async function fitOnce(file, edge, floorBits, onProgress, cap30 = 16_000_000) {
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
   try {
     const video = await input.getPrimaryVideoTrack();
@@ -193,7 +212,7 @@ async function fitOnce(file, edge, floorBits, onProgress) {
     const audioBits = edge >= MAX_RENDER_EDGE ? 192_000 : 128_000;
     // Frame rate is kept (up to 60) so slow turns shot at 60 stay smooth.
     const outFps = Math.min(60, Math.round(fps));
-    const ceiling = outFps > 30 ? 20_000_000 : 16_000_000;
+    const ceiling = outFps > 30 ? (cap30 === 16_000_000 ? 20_000_000 : Math.round(cap30 * 1.4)) : cap30;
     const bitrate = Math.max(floorBits, Math.min(ceiling, Math.floor((FIT_TARGET_BYTES * 8) / Math.max(1, duration)) - audioBits));
     const codec = await getFirstEncodableVideoCodec(["avc", "hevc", "vp9", "av1"], { width: even(w), height: even(h), bitrate });
     if (!codec) throw new Error("This browser can't encode video. Chrome, Edge or Safari 17+ can.");

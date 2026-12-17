@@ -59,6 +59,7 @@ const LabelsApp         = React.lazy(() => import("./src/LabelsApp.jsx"));
 const ShowLabelImport=React.lazy(()=>import("./src/LabelsApp.jsx").then(m=>({default:m.ShowLabelImport})));
 const StockLabelView=React.lazy(()=>import("./src/LabelsApp.jsx").then(m=>({default:m.StockLabelView})));
 const PhotoBoxFinder=React.lazy(()=>import("./src/PhotoBoxFinder.jsx"));
+const PhotoShoots=React.lazy(()=>import("./src/PhotoShoots.jsx"));
 /* QR labels for stock cards and boxes (src/qrLabels.js). The sheet's window is opened in
    the click itself — one opened after the module has loaded is blocked as a pop-up.
    `build` gets the module and returns the labels to print. */
@@ -756,6 +757,7 @@ const MODS=[
   {id:"soniya",icon:"🎨",title:"Soniya",desc:"Brand & creative director — Atyahara campaigns, Instagram, collections",ready:true},
   {id:"alex",icon:"🧭",title:"Alex",desc:"Strategy & growth — Atyahara pipeline, partners, weekly growth review",ready:true},
   {id:"ai",icon:"🤖",title:"Ask AI",desc:"Ask anything about your business data",ready:true},
+  {id:"photos",icon:"📷",title:"Photos",desc:"Drop a shoot from the Mac, split it into pieces, approve each into a listing draft",group:"studio",ready:true},
   {id:"images",icon:"🖼️",title:"Image Library",desc:"Shape diagrams, material photos, cut references",group:"studio",ready:true},
   {id:"bgremove",icon:"✂️",title:"Background Remover",desc:"Phone photo → clean white background (sandbox)",group:"studio",ready:true},
   {id:"misc",icon:"🗂️",title:"Miscellaneous",desc:"Purchase bill maker, utilities",group:"admin",ready:true},
@@ -27087,7 +27089,7 @@ export default function Root({onSignOut}){
   const isAdmin=userProfile===false;
   const todoKey=isAdmin?"ng-todos-v1":TODO_KEY_FOR(currentEmail);
   const currentUser=isAdmin?{name:"Admin",email:currentEmail,role:"admin"}:userProfile||null;
-  const allowedMods=isAdmin?[...MODS,{id:"users",icon:"👥",title:"Users",desc:"Manage staff and permissions",group:"admin",ready:true},{id:"datasets",icon:"🗂️",title:"Datasets",desc:"Manage shapes, categories, markets and more",group:"admin",ready:true}]:MODS.filter(m=>m.id==="team"||(userProfile?.allowedModules||[]).includes(m.id)||(m.id==="orders"&&(userProfile?.allowedModules||[]).includes("etsy")));
+  const allowedMods=isAdmin?[...MODS,{id:"users",icon:"👥",title:"Users",desc:"Manage staff and permissions",group:"admin",ready:true},{id:"datasets",icon:"🗂️",title:"Datasets",desc:"Manage shapes, categories, markets and more",group:"admin",ready:true}]:MODS.filter(m=>m.id==="team"||m.id==="photos"||(userProfile?.allowedModules||[]).includes(m.id)||(m.id==="orders"&&(userProfile?.allowedModules||[]).includes("etsy")));
 
   // Handle Shopify OAuth redirect — token arrives in URL hash
   useEffect(()=>{
@@ -27306,6 +27308,7 @@ export default function Root({onSignOut}){
     else if(mod==="soniya")content=<React.Suspense fallback={null}><SoniyaApp onHome={goHome}/></React.Suspense>;
     else if(mod==="alex")content=<React.Suspense fallback={null}><AlexApp onHome={goHome}/></React.Suspense>;
     else if(mod==="outreach")content=<React.Suspense fallback={null}><OutreachApp onHome={goHome}/></React.Suspense>;
+    else if(mod==="photos")content=<React.Suspense fallback={<div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#8C7E66",fontSize:13}}>Loading…</div>}><PhotoShoots onHome={goHome} currentUser={currentUser} isAdmin={isAdmin} onOpenModule={id=>go(id)}/></React.Suspense>;
     else if(mod==="team")content=<React.Suspense fallback={<div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#8C7E66",fontSize:13}}>Loading…</div>}><TeamBoard onHome={goHome} currentUser={currentUser} isAdmin={isAdmin} allUsers={allUsers} onOpenModule={id=>go(id)} onOpenStock={allowedMods.some(m=>m.id==="stock")?id=>{setStartStockId(id);setMod("stock");setScreen("app");rememberMod("stock");}:null}/></React.Suspense>;
     else if(mod==="ai")content=<AIAssistantApp onHome={goHome}/>;
     else if(mod==="users"&&isAdmin)content=<UsersApp onHome={goHome}/>;
