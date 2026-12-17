@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { C } from "./lmTheme.js";
 import { AlreadyListed, ListingRow, listedOn } from "./PiecePanel.jsx";
 import { reshootTargets, searchTargets, etsyIdIn } from "./reshoot.js";
+import { isSphere } from "./photoShoots.js";
 
 const ETSY_STATE = { active: "On sale on Etsy", expired: "Expired on Etsy", draft: "A draft on Etsy", inactive: "Switched off on Etsy", sold_out: "Sold out on Etsy" };
 
@@ -21,7 +22,9 @@ const sidesIn = d => [d.dim_l, d.dim_w, d.dim_h].every(v => +v > 0);
 export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onEtsyOnly, onNew, onSave, onClose, only = false }) {
   const exact = (d.type || "unique") === "unique";
   const [step, setStep] = useState("exists");
-  const [q, setQ] = useState("");
+  // The search opens with the piece's own name typed in, less the small words ("ruby in fuchsite sphere" → "ruby fuchsite sphere").
+  const [q, setQ] = useState(() => String(d.note || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(w => w && !["in", "on", "with", "and", "of", "the", "a", "an", "some", "specimen", "piece", "natural"].includes(w)).slice(0, 5).join(" "));
+  const sphere = isSphere(d);
   const [m, setM] = useState({ dim_l: d.dim_l ?? "", dim_w: d.dim_w ?? "", dim_h: d.dim_h ?? "", dim_unit: d.dim_unit === "cm" ? "cm" : "mm", weight_g: d.weight_g ?? "" });
   const sized = sidesIn(m) && +m.weight_g > 0;
   const hadSize = useRef(sidesIn(d) && +d.weight_g > 0).current;
@@ -41,7 +44,7 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
   const owed = useMemo(() => (targets || []).filter(t => t.owed).slice(0, 8), [targets]);
   // Nothing listed from its card or box: the question answers itself.
   const decided = useRef(false);
-  useEffect(() => { if (near === 0 && targets !== null && !owed.length && !decided.current && !only) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near, targets]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (near === 0 && targets !== null && !owed.length && !found.length && !decided.current && !only) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near, targets]); // eslint-disable-line react-hooks/exhaustive-deps
   const STEPS = [["exists", "Already listed?"], ["size", "Size and weight"]];
   const at = step === "size" ? 1 : 0;
   const num = { border: `1px solid ${C.border}`, borderRadius: 9, padding: "11px 8px", fontSize: 16, textAlign: "center", background: C.surface, color: C.ink, width: 74, fontFamily: "inherit" };
@@ -63,23 +66,11 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
           {step === "exists" && <>
             <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Is it already listed?</div>
             <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6, lineHeight: 1.45 }}><b style={{ color: C.ink }}>{String(d.note || "").trim() || `Piece ${n}`}</b>. If we list this piece already, pick it: its photos are updated and no second listing is made.</div>
-            {near === null && <div style={{ fontSize: 13, color: C.inkFaint }}>Checking what is already listed…</div>}
-            {card && near !== null && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} bare />}
-            {!card && near !== null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>No stock card is linked, so nothing can be matched by card or box. Search below.</div>}
-            {owed.length > 0 && !q.trim() && (
-              <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>
-                <div style={{ padding: "7px 10px", fontSize: 11.5, fontWeight: 800, color: C.ink, background: C.card }}>Waiting for new photos (Renew tab) · {owed.length}</div>
-                {owed.map(t => (
-                  <div key={t.key} style={{ display: "flex", gap: 9, alignItems: "center", padding: "6px 10px", borderTop: `1px solid ${C.border}` }}>
-                    <div style={{ width: 40, height: 40, borderRadius: 6, overflow: "hidden", background: C.card, flex: "none", display: "grid", placeItems: "center" }}>{typeof t.img === "string" && t.img ? <img src={t.img} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "🏷️"}</div>
-                    <div style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 650, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.title}</div>
-                    <button type="button" onClick={() => onEtsyOnly?.(t)} style={{ flex: "none", padding: "5px 9px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 11.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>It's this one →</button>
-                  </div>
-                ))}
-              </div>
-            )}
-            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Or search every listing: name, SKU, or paste an Etsy link"
-              style={{ border: `1px solid ${C.border}`, borderRadius: 22, padding: "10px 15px", fontSize: 14, background: C.surface, color: C.ink, fontFamily: "inherit" }} />
+            <div style={{ position: "relative" }}>
+              <input value={q} onChange={e => setQ(e.target.value)} placeholder="🔎 Search every listing: name, SKU, or paste an Etsy link"
+                style={{ width: "100%", boxSizing: "border-box", border: `1.5px solid ${C.ink}`, borderRadius: 22, padding: "10px 38px 10px 15px", fontSize: 14, background: C.surface, color: C.ink, fontFamily: "inherit" }} />
+              {q && <button type="button" onClick={() => setQ("")} title="Clear the search" style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", border: "none", background: "none", fontSize: 18, color: C.inkMid, cursor: "pointer" }}>×</button>}
+            </div>
             {q.trim() && targets === null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>Reading the listings…</div>}
             {q.trim() && targets !== null && (found.length
               ? <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>{found.map((t, i) => t.listing
@@ -97,13 +88,32 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
               ? <button type="button" onClick={() => onEtsyOnly?.({ key: `e:${pasted}`, listing: null, etsyId: pasted, title: `Etsy listing ${pasted}`, img: "", sku: "", ref: "", state: "", plan: null, owed: false, lookup: true })}
                   style={{ alignSelf: "flex-start", padding: "9px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Find Etsy listing {pasted} →</button>
               : <div style={{ fontSize: 12.5, color: C.inkFaint, lineHeight: 1.45 }}>No listing matches that. An expired Etsy listing we hold no copy of may not be here: paste its Etsy link or number and it is looked up.</div>)}
+            {near === null && <div style={{ fontSize: 13, color: C.inkFaint }}>Checking what is already listed…</div>}
+            {card && near !== null && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} bare />}
+            {!card && near !== null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>No stock card is linked, so nothing can be matched by card or box. Search above.</div>}
+            {owed.length > 0 && (
+              <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>
+                <div style={{ padding: "7px 10px", fontSize: 11.5, fontWeight: 800, color: C.ink, background: C.card }}>Waiting for new photos (Renew tab) · {owed.length}</div>
+                {owed.map(t => (
+                  <div key={t.key} style={{ display: "flex", gap: 9, alignItems: "center", padding: "6px 10px", borderTop: `1px solid ${C.border}` }}>
+                    <div style={{ width: 40, height: 40, borderRadius: 6, overflow: "hidden", background: C.card, flex: "none", display: "grid", placeItems: "center" }}>{typeof t.img === "string" && t.img ? <img src={t.img} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "🏷️"}</div>
+                    <div style={{ flex: 1, minWidth: 0, fontSize: 12.5, fontWeight: 650, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.title}</div>
+                    <button type="button" onClick={() => onEtsyOnly?.(t)} style={{ flex: "none", padding: "5px 9px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 11.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>It's this one →</button>
+                  </div>
+                ))}
+              </div>
+            )}
           </>}
 
           {step === "size" && <>
             <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Size and weight</div>
-            <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6 }}>{exact ? "An exact piece is sold by its own measurements: all three sides and the weight." : "Optional for a repeatable: a typical piece's size and weight."}</div>
+            <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6 }}>{exact ? sphere ? "A sphere is sold by its diameter and its weight." : "An exact piece is sold by its own measurements: all three sides and the weight." : "Optional for a repeatable: a typical piece's size and weight."}</div>
             <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
-              {[["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => <span key={k} style={{ display: "flex", gap: 7, alignItems: "center" }}>
+              {sphere && <>
+                <span style={{ color: C.inkMid, fontWeight: 700 }}>Ø</span>
+                <input autoFocus inputMode="decimal" value={m.dim_l} placeholder="Diameter" onChange={e => { const v = e.target.value.replace(/[^\d.]/g, ""); setM(x => ({ ...x, dim_l: v, dim_w: v, dim_h: v })); }} onKeyDown={e => e.key === "Enter" && next()} style={{ ...num, width: 120 }} />
+              </>}
+              {!sphere && [["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => <span key={k} style={{ display: "flex", gap: 7, alignItems: "center" }}>
                 {i > 0 && <span style={{ color: C.inkFaint }}>×</span>}
                 <input autoFocus={i === 0} inputMode="decimal" value={m[k]} placeholder={ph} onChange={e => set(k, e.target.value)} onKeyDown={e => e.key === "Enter" && next()} style={num} />
               </span>)}

@@ -315,14 +315,19 @@ export function listingFromGroup({ group, detail, shoot, stock, prior, who }) {
 /* The piece's own measurements (asked for on every exact piece, Sir 17 Dec):
    three sides and a weight in grams, in the listing's fields: width / height /
    depth + dim_unit, weight as "320 g", and the longest side as the size. */
+/* A sphere has one measurement, its diameter (Sir, 17 Dec 2026): the piece's
+   line or its stock card says it is one. The diameter is kept in all three
+   sides, so everything that reads width / height / depth still has them. */
+export const isSphere = (d = {}) => /\b(sphere|ball|orb)s?\b/i.test(`${d.note || ""} ${d.stock_label || ""}`);
 export function measuresOf(d = {}) {
   const sides = [d.dim_l, d.dim_w, d.dim_h].map(v => String(v ?? "").trim());
   const unit = d.dim_unit === "cm" ? "cm" : "mm";
   const nums = sides.map(Number).filter(n => n > 0);
+  const round = isSphere(d) && sides.every(Boolean) && sides.every(v => v === sides[0]);
   return {
     width: sides[0], height: sides[1], depth: sides[2], unit,
     size: nums.length ? `${Math.max(...nums)}${unit}` : "",
-    dimensions: sides.every(Boolean) ? `${sides.join(" x ")}${unit}` : "",
+    dimensions: round ? `${sides[0]}${unit} diameter` : sides.every(Boolean) ? `${sides.join(" x ")}${unit}` : "",
     weight: +d.weight_g > 0 ? `${+d.weight_g} g` : "",
   };
 }

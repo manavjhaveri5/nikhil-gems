@@ -36,7 +36,7 @@ import { mob, uid, loadK, upsertItemK, deleteItemK, DEMO_MODE } from "./utils.js
 import { KEYS } from "./constants.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
-  findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, missingForExact, LISTINGS_KEY,
+  findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
@@ -1086,7 +1086,13 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
                   Size and weight
                 </div>
                 <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-                  {[["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => (
+                  {/* A sphere: one box, its diameter, kept in all three sides. */}
+                  {isSphere(d) && <>
+                    <span style={{ fontSize: 12, color: C.inkMid, fontWeight: 700 }}>Ø</span>
+                    <input inputMode="decimal" disabled={!open} value={d.dim_l ?? ""} placeholder="Diameter" title="A sphere's size is its diameter"
+                      onChange={e => { const v = e.target.value.replace(/[^\d.]/g, ""); onDetail({ dim_l: v, dim_w: v, dim_h: v }, { debounce: true }); }} style={{ ...box(d.dim_l), width: 92 }} />
+                  </>}
+                  {!isSphere(d) && [["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => (
                     <React.Fragment key={k}>
                       {i > 0 && <span style={{ color: C.inkFaint, fontSize: 12 }}>×</span>}
                       <input inputMode="decimal" disabled={!open} value={d[k] ?? ""} placeholder={ph} onChange={e => onDetail({ [k]: e.target.value.replace(/[^\d.]/g, "") }, { debounce: true })} style={{ ...box(d[k]), width: 52 }} />
