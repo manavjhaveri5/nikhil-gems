@@ -2141,7 +2141,7 @@ export function EeSectionPicker({ value, onChange, form }) {
   </div>;
 }
 
-function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null, startPick = null, quick = false, onWantNext = null, merge = null }) {
+function ListingForm({ initial, stock = [], listings = [], orders = [], sold = false, onSave, onPublishOne, onUnpublish, onClose, who, admin = false, startTab = "overview", startSteps = null, startPick = null, startWork = false, quick = false, onWantNext = null, merge = null }) {
   const editing = !!initial?.id;
   const [dlProg, setDlProg] = useState("");   // "3/11" while media is being saved
 
@@ -3943,7 +3943,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
             // Our two sites hide it (a draft); the marketplaces end it.
             setForm(f => ({ ...f, platforms: { ...f.platforms, [pkey]: pkey === "store" || pkey === "trade" ? { ...f.platforms?.[pkey], status: "draft" } : { status: "deleted" } } }));
           } : null}
-          quick={quick} onNext={onWantNext} merge={merge}
+          quick={quick} onNext={onWantNext} merge={merge} openWork={startWork}
           onClose={() => { setSteps(null); if (quick) onClose(); }}
           onDone={() => { setSteps(null); onClose(); }}
           onApply={(patch, to, opts) => { setForm(f => ({ ...f, ...patch })); setPublishTo(p => ({ ...p, ...to })); if (!quick) setSteps(null); handleSave(patch, { ...publishTo, ...to }, opts); }} />
@@ -10826,7 +10826,7 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
      keeps this mounted between pieces (n counts the openings), so a publish
      that is still running, its message and its result sheet outlive the box.
      Closing hands back to Photos, with "next" when the next piece was asked for. */
-  const embedN = useRef(0), embedOpen = useRef(false), wantNext = useRef(false);
+  const embedN = useRef(0), embedOpen = useRef(false), wantNext = useRef(false), embedWork = useRef(false);
   useEffect(() => {
     if (!embed?.id || !loaded || embedN.current === embed.n) return;
     embedN.current = embed.n;
@@ -10837,7 +10837,7 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
       if (!l) { embed.onClose?.("missing"); return; }
       setListings(prev => prev.some(x => x.id === l.id) ? prev.map(x => x.id === l.id ? l : x) : [l, ...prev]);
       wantNext.current = false; embedOpen.current = true;
-      setEditing(l); setFormSteps(embed.merge ? "photos" : "where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
+      embedWork.current = !!embed.work; setEditing(l); setFormSteps(embed.merge ? "photos" : embed.start || "where"); setFormPick(Array.isArray(embed.pick) && embed.pick.length ? embed.pick : null); setShowForm(true);
     })();
   }, [loaded, embed?.n, embed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   /* Photos put a piece onto a listing we already had, and the listing made
@@ -12771,7 +12771,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           sold={!!editing && editing.type !== "repeatable" && orders.some(o => o.listing_id === editing.id) && !PLATFORMS.some(p => editing.platforms?.[p.key]?.status === "active")}
           who={who}
           admin={currentUser?.role === "admin"}
-          startSteps={formSteps}
+          startSteps={formSteps} startWork={!!embed && embedWork.current}
           startPick={formPick}
           quick={!!embed} onWantNext={null /* Sir, 18 Dec 2026: no jump to the next piece, he can't see which one it is. Close, then pick it. */} merge={embed?.merge || null}
           onSave={handleSave}

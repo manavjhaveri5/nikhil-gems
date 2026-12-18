@@ -711,10 +711,21 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
   // Dollars to rupees, to set each platform's price beside Etsy's (the same lookup Listing Manager uses).
   const [usdInr, setUsdInr] = useState(88);
   const rateAsked = useRef(false);
+  // The shop's usual Etsy sale, for prices set before the sale was kept with them (25% until it is read).
+  const [etsySale, setEtsySale] = useState(25);
+  /* A price tapped in Prices to check: the listing's price step opens with every
+     platform's box showing. Saved there, so a listing already on sale is
+     updated on the platform too, which a box typed into here would not do. */
+  const editPrice = g => {
+    const d = detailsRef.current[g.id] || {};
+    if (!d.listing_id) return startListing(g);
+    setListingFor(x => ({ id: d.listing_id, gid: g.id, n: (x?.n || 0) + 1, pick: null, start: "price", work: true }));
+  };
   useEffect(() => {
     if (rateAsked.current || !Object.values(details).some(d => d?.price_check?.status === "waiting")) return;
     rateAsked.current = true;
     fetch("https://open.er-api.com/v6/latest/USD").then(r => r.json()).then(d => { if (d?.rates?.INR > 0) setUsdInr(d.rates.INR); }).catch(() => {});
+    import("./StoreApp.jsx").then(m => m.storeSettings()).then(c => { if (c?.etsy_discount_pct != null && +c.etsy_discount_pct >= 0) setEtsySale(+c.etsy_discount_pct); }).catch(() => {});
   }, [details]);
   useEffect(() => { warmVideo(); }, []);
   /* A price waiting for Sir: approved here in one tap. The listing keeps who
@@ -983,12 +994,12 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
                     {f && <img src={f.thumb || shownUrl(f, d)} alt="" loading="lazy" style={{ width: 58, height: 58, objectFit: "cover", borderRadius: 9, flex: "none" }} />}
                     <div style={{ flex: "1 1 170px", minWidth: 0 }}>
                       <div style={{ fontSize: 12.5, fontWeight: 700, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{g.n}. {pc.title || d.note || "Piece"}</div>
-                      <div style={{ fontSize: 20, fontWeight: 800, color: C.ink, lineHeight: 1.25 }}>{rs(pc.pays || pc.listed)} {pc.legacy
-                        ? <span style={{ fontSize: 12, fontWeight: 700, color: C.inkMid }}>listed on Etsy, before any sale</span>
+                      <div style={{ fontSize: 20, fontWeight: 800, color: C.ink, lineHeight: 1.25 }}><span role="button" onClick={() => editPrice(g)} title="Change this price" style={{ cursor: "pointer", borderBottom: `1.5px dashed ${C.inkFaint}` }}>{rs(pc.pays || (pc.legacy ? pc.listed * (1 - etsySale / 100) : pc.listed))}</span> {pc.legacy
+                        ? <span style={{ fontSize: 12, fontWeight: 700, color: C.inkMid }}>buyer pays on Etsy after the {etsySale}% sale · listed {rs(pc.listed)}</span>
                         : <span style={{ fontSize: 12, fontWeight: 700, color: pc.keep < 0 ? C.red : C.green }}>{pc.cost ? (pc.keep < 0 ? `we lose ${rs(-pc.keep)}` : `we keep ${rs(pc.keep)}`) : "no cost on its card"}</span>}</div>
                       <div style={{ fontSize: 11.5, color: C.inkMid, lineHeight: 1.4 }}>
                         {[pc.weight, pc.cost ? `cost ${rs(pc.cost)}` : "", pc.ai_pays ? `AI says ${rs(pc.ai_pays)}` : ""].filter(Boolean).join(" · ")}</div>
-                      <PlatformPrices pc={pc} rate={pc.rate || usdInr} />
+                      <PlatformPrices pc={pc} rate={pc.rate || usdInr} sale={etsySale} onEdit={() => editPrice(g)} />
                     </div>
                     <div style={{ display: "flex", gap: 6, flex: mob ? "1 1 100%" : "none" }}>
                       <button onClick={() => approvePrice(g)} style={btn(C.green, "#fff", { flex: 1, padding: "10px 16px", fontSize: 14 })}>✓ OK</button>
@@ -1137,32 +1148,38 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
    in rupees, how far it sits from Etsy as a percentage, and a bar as long as
    its share of the highest. Etsy is what the buyer pays there when the sale
    is known, the listed price otherwise. */
-function PlatformPrices({ pc, rate }) {
+function PlatformPrices({ pc, rate, sale = 25, onEdit }) {
   const rs = v => `₹${Math.round(+v || 0).toLocaleString("en-IN")}`;
-  const base = +pc.pays || +pc.listed || 0;
-  if (!base) return null;
+  if (!(+pc.listed > 0) && !(+pc.pays > 0)) return null;
+  // A price set before the sale was kept with it: the shop's usual sale is taken off the listed price.
+  const pct0 = +pc.pays > 0 ? +pc.sale || 0 : sale;
+  const base = +pc.pays > 0 ? +pc.pays : +pc.listed * (1 - pct0 / 100);
+  // What each place takes (the same shares the price screen uses: src/ListSteps.jsx FEES).
   const rows = [
-    { name: "Etsy", inr: base, sub: pc.pays && pc.listed && +pc.listed !== +pc.pays ? `listed ${rs(pc.listed)}${pc.sale ? `, ${pc.sale}% sale` : ""}` : pc.pays ? "buyer pays" : "listed, before any sale", base: true },
-    +pc.ebay_usd > 0 && { name: "eBay", inr: pc.ebay_usd * rate, sub: `$${pc.ebay_usd}` },
-    +pc.ee_usd > 0 && { name: "Earth Editions", inr: pc.ee_usd * rate, sub: `$${pc.ee_usd}` },
-    +pc.india_inr > 0 && { name: "India", inr: +pc.india_inr, sub: "" },
+    { name: "Etsy", inr: base, fee: .30, sub: +pc.listed > 0 && Math.round(+pc.listed) !== Math.round(base) ? `listed ${rs(pc.listed)}, ${pct0}% sale${+pc.pays > 0 ? "" : " (usual)"}` : "buyer pays", base: true },
+    +pc.ebay_usd > 0 && { name: "eBay", inr: pc.ebay_usd * rate, fee: .15, sub: `$${pc.ebay_usd}` },
+    +pc.ee_usd > 0 && { name: "Earth Editions", inr: pc.ee_usd * rate, fee: .03, sub: `$${pc.ee_usd}` },
+    +pc.india_inr > 0 && { name: "India", inr: +pc.india_inr, fee: .0236, sub: "" },
   ].filter(Boolean);
-  if (rows.length < 2) return null;
   const top = Math.max(...rows.map(r => r.inr));
   return (
-    <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fit, minmax(${mob ? 130 : 150}px, 1fr))`, gap: 6, marginTop: 6 }}>
+    <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fit, minmax(${mob ? 140 : 160}px, 1fr))`, gap: 6, marginTop: 6 }}>
       {rows.map(r => {
         const pct = Math.round((r.inr / base - 1) * 100);
         const tone = r.base ? C.ink : pct < -1 ? C.amber : pct > 1 ? C.green : C.inkMid;
+        const fee = r.inr * r.fee;
         return (
-          <div key={r.name} style={{ background: C.card, borderRadius: 9, padding: "6px 8px", minWidth: 0 }}>
+          <button key={r.name} type="button" onClick={onEdit} title={`Change the ${r.name} price`}
+            style={{ background: C.card, border: `1px solid transparent`, borderRadius: 9, padding: "6px 8px", minWidth: 0, textAlign: "left", cursor: "pointer", fontFamily: "inherit", display: "block" }}
+            onMouseEnter={e => { e.currentTarget.style.borderColor = C.ink; }} onMouseLeave={e => { e.currentTarget.style.borderColor = "transparent"; }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
               <span style={{ fontSize: 10.5, fontWeight: 800, color: C.inkMid, textTransform: "uppercase", letterSpacing: .4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
               <span style={{ fontSize: 11, fontWeight: 800, color: "#fff", background: tone, borderRadius: 10, padding: "1px 7px", whiteSpace: "nowrap", flex: "none" }}>{r.base ? "base" : pct === 0 ? "same" : `${pct > 0 ? "+" : "−"}${Math.abs(pct)}%`}</span>
             </div>
-            <div style={{ fontSize: 14.5, fontWeight: 800, color: C.ink, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{rs(r.inr)}{r.sub && <span style={{ fontSize: 11, fontWeight: 600, color: C.inkMid }}> · {r.sub}</span>}</div>
+            <div style={{ fontSize: 14.5, fontWeight: 800, color: C.ink, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{rs(r.inr)} <span style={{ fontSize: 11, color: C.inkFaint }}>✎</span>{r.sub && <span style={{ fontSize: 11, fontWeight: 600, color: C.inkMid }}> · {r.sub}</span>}</div>
             <div style={{ height: 5, background: C.border, borderRadius: 3, marginTop: 4, overflow: "hidden" }}><div style={{ width: `${Math.max(4, Math.round(r.inr / top * 100))}%`, height: "100%", background: tone, borderRadius: 3 }} /></div>
-          </div>
+            <div style={{ fontSize: 11, color: C.inkMid, marginTop: 4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>fees {+(r.fee * 100).toFixed(1)}% · {rs(fee)} · <b style={{ color: C.ink }}>we get {rs(r.inr - fee)}</b></div>
+          </button>
         );
       })}
     </div>

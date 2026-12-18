@@ -204,7 +204,7 @@ function PriceByWeight({ form, weightKg: givenKg, onWeight, costPerKg, costPerPi
   );
 }
 
-export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", pickFirst = null, renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false, quick = false, onNext = null, merge = null }) {
+export default function ListSteps({ form, orders, stock = [], weightKg: weightKgIn = 0, comparables = [], rate = 88, start = "where", openWork = false, pickFirst = null, renderWhere, renderPlatform, onAI, aiBusy, onApply, onPublishOne, onRemove, renderLink, onUnlink, onUnhide, onClose, onDone, research = false, quick = false, onNext = null, merge = null }) {
   const [removing, setRemoving] = useState("");
   const [linking, setLinking] = useState("");
   /* The short way through, for a piece coming from Photos (quick): its stock
@@ -212,7 +212,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
      price and goes straight to Publish. "All steps" brings the rest back, and
      anything missing puts them back by itself. */
   const [allSteps, setAllSteps] = useState(false);
-  const [showWork, setShowWork] = useState(false);   // the simple price screen's full working, opened
+  const [showWork, setShowWork] = useState(!!openWork);   // the simple price screen's full working, opened
   const [typedPay, setTypedPay] = useState("");     // what the customer pays, typed on the simple price screen
   const [step, setStep] = useState(merge ? "photos" : quick ? (form._loc && form.linked_stock_id ? "price" : "piece") : start);
   /* The piece is already listed (merge, from Photos): two pages put the fresh
