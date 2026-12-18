@@ -198,6 +198,8 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
      price and goes straight to Publish. "All steps" brings the rest back, and
      anything missing puts them back by itself. */
   const [allSteps, setAllSteps] = useState(false);
+  const [showWork, setShowWork] = useState(false);   // the simple price screen's full working, opened
+  const [typedPay, setTypedPay] = useState("");     // what the customer pays, typed on the simple price screen
   const [step, setStep] = useState(merge ? "photos" : quick ? (form._loc && form.linked_stock_id ? "price" : "piece") : start);
   /* The piece is already listed (merge, from Photos): two pages put the fresh
      shoot on this listing in place of a second one. See src/MergeSteps.jsx. */
@@ -420,7 +422,13 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   // The exception covers pieces that aren't on a shelf at all (custom, made to
   // order, consignment) — so it waives the location along with the card.
   const pieceMissing = retail && !noStock ? [!form._loc && "where it's stored", !form.linked_stock_id && "its stock card"].filter(Boolean) : [];
-  const canNext = step === "photos" ? mg?.keep.length > 0 : step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : true;
+  /* The simple price screen (a piece coming from Photos, one price, no variants):
+     Next waits for a price, and for one that doesn't lose money when the cost
+     is known. The full working, opened, lifts that: whoever opens it knows why. */
+  const simple = quick && !allSteps && !merge && vi < 0;
+  const simpleKeep = simple && etsyPays ? Math.round(money4("etsy", etsyPays, "₹")?.profit || 0) : 0;
+  const priceStop = simple && !showWork && chosen.length > 0 ? (!etsyPrice ? "Pick a price first" : cost > 0 && simpleKeep < 0 ? "We lose money at this price" : "") : "";
+  const canNext = step === "photos" ? mg?.keep.length > 0 : step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : step === "price" ? !priceStop : true;
 
   // One platform at a time from the last step: publish it, then link to it live.
   const [one, setOne] = useState({});   // key → { busy, url, error }
@@ -762,7 +770,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
             })}
           </>}
           {step === "price" && <>
-            <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Prices</div>
+            {!simple && <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Prices</div>}
             {quick && !allSteps && (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
                 <span style={{ fontSize: 12, fontWeight: 700, color: C.inkMid }}>Goes on</span>
@@ -775,6 +783,69 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               </div>
             )}
             {!chosen.length && <div style={{ color: C.inkMid, fontSize: 14 }}>Pick where it goes first.</div>}
+            {/* The simple price (pieces coming from Photos): one question, three ready
+                answers. The person listing is not the person who knows the fees, so
+                the screen does the sum and says in plain words what we keep; the full
+                working is still there behind a link. */}
+            {simple && chosen.length > 0 && (() => {
+              const pick3 = cost > 0 ? [["Low", 3], ["Usual", 4], ["High", 5]].map(([name, k]) => {
+                const listed = Math.round(cost * k / 10) * 10, paid = Math.round(listed * (1 - sale / 100));
+                return { name, listed, paid, keep: Math.round(money4("etsy", paid, "₹")?.profit || 0) };
+              }).filter(o => o.keep > 0) : [];
+              const setListed = v => setP(x => ({ ...x, price_etsy: v ? String(v) : "", price_store: "", price_store_inr: "", price_ebay: "" }));
+              const even = cost > 0 ? breakEven("etsy", "₹", cost) : 0;
+              const big = { fontFamily: serif, fontSize: 26, color: C.ink, lineHeight: 1.1 };
+              return (
+                <Box style={{ padding: "16px 16px 18px" }}>
+                  <div style={{ fontFamily: serif, fontSize: 24, color: C.ink }}>What should the customer pay?</div>
+                  {cardCost > 0
+                    ? <div style={{ fontSize: 13.5, color: C.inkMid, marginTop: 4, lineHeight: 1.5 }}>It cost us <b style={{ color: C.ink }}>{inr(cost)}</b>{ship ? <>. Posting it to the US costs about <b style={{ color: C.ink }}>{inr(ship)}</b></> : ""}.</div>
+                    : <label style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, background: C.amberBg, border: `1.5px solid ${C.amber}`, borderRadius: 10, padding: "10px 12px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 14, fontWeight: 800, color: C.ink, flex: 1, minWidth: 150 }}>First: what did we pay for this piece?</span>
+                        <span style={{ fontSize: 18, color: C.inkMid }}>₹</span>
+                        <input inputMode="numeric" value={calcCost || ""} placeholder="0" onChange={e => { const v = e.target.value.replace(/[^\d]/g, ""); setCostLines([{ id: "c1", label: "The piece", amt: v }]); }}
+                          style={{ width: 120, border: `1px solid ${C.border}`, borderRadius: 9, padding: "10px 10px", fontSize: 18, fontFamily: "inherit", background: C.surface, color: C.ink }} />
+                      </label>}
+                  {pick3.length > 0 && (
+                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${pick3.length}, 1fr)`, gap: 8, marginTop: 14 }}>
+                      {pick3.map(o => {
+                        const on = etsyPrice === o.listed && !typedPay;
+                        return (
+                          <button key={o.name} type="button" aria-pressed={on} onClick={() => { setTypedPay(""); setListed(o.listed); }}
+                            style={{ textAlign: "center", padding: "12px 6px 11px", borderRadius: 14, cursor: "pointer", fontFamily: "inherit", border: `2.5px solid ${on ? C.green : C.border}`, background: on ? C.greenBg : C.surface, minHeight: 104 }}>
+                            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: .5, textTransform: "uppercase", color: on ? C.green : C.inkFaint }}>{on ? "✓ " : ""}{o.name}</div>
+                            <div style={{ ...big, marginTop: 4 }}>{inr(o.paid)}</div>
+                            <div style={{ fontSize: 12, color: C.green, fontWeight: 700, marginTop: 5 }}>we keep {inr(o.keep)}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{pick3.length ? "Or type what the customer pays" : "Type what the customer pays"}</span>
+                    <span style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto", flex: "none" }}><span style={{ fontSize: 18, color: C.inkMid }}>₹</span>
+                    <input inputMode="numeric" value={typedPay} placeholder={etsyPays && !typedPay ? String(etsyPays) : "0"} onChange={e => { const v = e.target.value.replace(/[^\d]/g, ""); setTypedPay(v); setListed(+v ? +listedFor(+v) : 0); }}
+                      style={{ width: 140, border: `1.5px solid ${typedPay ? C.green : C.border}`, borderRadius: 10, padding: "11px 12px", fontSize: 20, fontFamily: "inherit", background: C.surface, color: C.ink }} /></span>
+                  </div>
+                  {etsyPays > 0 && (
+                    <div style={{ marginTop: 14, borderRadius: 12, padding: "12px 14px", background: simpleKeep < 0 ? C.redBg : C.greenBg, border: `1.5px solid ${simpleKeep < 0 ? C.red : C.green}` }}>
+                      {cost > 0
+                        ? <div style={{ fontSize: 17, fontWeight: 800, color: simpleKeep < 0 ? C.red : C.green }}>{simpleKeep < 0 ? `✕ We lose ${inr(-simpleKeep)} at this price` : `✓ We keep ${inr(simpleKeep)}`}</div>
+                        : <div style={{ fontSize: 15, fontWeight: 800, color: C.ink }}>Customer pays {inr(etsyPays)}</div>}
+                      <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 3, lineHeight: 1.5 }}>
+                        {simpleKeep < 0 && even ? <>The customer has to pay at least <b>{inr(even)}</b> to cover the piece, the shipping and the fees. </> : cost > 0 ? "After the piece, the shipping and the marketplace's fees. " : ""}
+                        {pickEtsy && <>Etsy shows {sale ? <><s>{inr(etsyPrice)}</s> {inr(etsyPays)} ({sale}% off)</> : inr(etsyPrice)}. </>}
+                        {pick.ebay && ebayUsd ? <>eBay {usd(ebayUsd)}. </> : null}
+                        {pick.store && storeUsd ? <>Earth Editions {usd(storeUsd)}, {inr(storeInr)} in India.</> : null}
+                      </div>
+                    </div>
+                  )}
+                  <button type="button" onClick={() => setShowWork(v => !v)} style={{ marginTop: 12, background: "none", border: "none", padding: 0, fontSize: 12.5, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit" }}>
+                    {showWork ? "Hide the full working" : "Show the full working (rates, fees, each marketplace)"}</button>
+                </Box>
+              );
+            })()}
+            {(!simple || showWork) && <>
             {chosen.length > 0 && vi < 0 && (pickEtsy || pick.store) && (
               <PriceByWeight form={form} weightKg={weightKgIn} onWeight={setWeightKg} sale={sale} fx={fx} settings={s} pick={pick}
                 costPerPiece={card && +card.costPrice && ["pcs", "pc", "piece", "pieces", "nos", "no"].includes(String(card.unit || "pcs").toLowerCase()) ? +card.costPrice : +form._stockCost || 0}
@@ -1007,6 +1078,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               </div>
               {sheet("trade", money4("trade", +p.price_trade, "$", tradeCost), "", "$", tradeCost)}
             </Box>}
+            </>}
           </>}
 
           {step === "list" && <>
@@ -1104,7 +1176,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               </>
             : step !== "list"
             ? <button type="button" disabled={!canNext} onClick={() => { setStep(STEPS[at + 1][0]); const box = document.getElementById("ls-box"); if (box) box.scrollTop = 0; }}
-                style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: canNext ? "pointer" : "not-allowed", opacity: canNext ? 1 : .4 }}>Next</button>
+                style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: canNext ? "pointer" : "not-allowed", opacity: canNext ? 1 : .4 }}>{step === "price" && priceStop ? priceStop : "Next"}</button>
             : Object.values(one).some(x => x?.busy)
             /* Something is publishing: it carries on without this window, so
                the way out is the next piece, not a wait. */
