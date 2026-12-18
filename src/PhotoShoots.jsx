@@ -146,13 +146,14 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
 
 function Header({ onHome, onBack, title, sub, right }) {
   return (
-    <div style={{ position: "sticky", top: 0, zIndex: 20, background: C.surface, borderBottom: `1px solid ${C.border}`, padding: mob ? "10px 12px" : "12px 24px", display: "flex", alignItems: "center", gap: 12 }}>
+    <div style={{ position: "sticky", top: 0, zIndex: 20, background: C.surface, borderBottom: `1px solid ${C.border}`, padding: mob ? "10px 12px" : "12px 24px", display: "flex", alignItems: "center", gap: mob ? 8 : 12, flexWrap: mob ? "wrap" : "nowrap" }}>
       <button onClick={onBack || onHome} style={ghost()}>{onBack ? "← Shoots" : "← Home"}</button>
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ fontSize: 16, fontWeight: 800, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</div>
         {sub && <div style={{ fontSize: 12, color: C.inkFaint }}>{sub}</div>}
       </div>
-      {right}
+      {/* On a phone the buttons take their own row, so the title and its line aren't squeezed. */}
+      {right && mob ? <div style={{ flexBasis: "100%", display: "flex", justifyContent: "flex-end" }}>{right}</div> : right}
     </div>
   );
 }
@@ -828,6 +829,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
             .ng-pc button { min-height: 40px; }
             .ng-pc .ng-size input { flex: 1 1 0; width: auto !important; min-width: 0; }
             .ng-pc .ng-size select { flex: none; width: 70px !important; }
+            .ng-pc .ng-acts > button { flex: 1 1 130px !important; }
             .ng-cards { padding-bottom: 96px; }
           }
           @media (prefers-reduced-motion: reduce) { .ng-pc, .ng-pc button, .ng-done button { animation: none; transition: none; } }
@@ -1149,7 +1151,7 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
             </div>
           )}
 
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <div className="ng-acts" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {open ? <>
               {d.merge_draft?.listing_id && onContinueMerge
                 /* Saved half done (Save & close on the photo grid): carry on with the same listing and the same ticks. */
