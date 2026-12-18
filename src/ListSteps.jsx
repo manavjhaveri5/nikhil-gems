@@ -830,10 +830,11 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               const byEtsy = mid > 0 && weightKg > 0;
               const steps = byEtsy
                 ? (rates.length >= 4 && at(.25) < mid && at(.75) > mid ? [["Low", at(.25)], ["Usual", mid], ["High", at(.75)]] : [["Low", mid * .85], ["Usual", mid], ["High", mid * 1.15]]).map(([n, r]) => [n, r * weightKg])
-                : cost > 0 ? [["Low", cost * 3], ["Usual", cost * 4], ["High", cost * 5]] : [];
+                : cost > 0 ? [["Low", 3], ["Usual", 4], ["High", 5]].map(([n, k]) => [n, (cost * k + ship) / (1 - FEES.etsy) / (1 - sale / 100)]) : [];
               const pick3 = steps.map(([name, v]) => {
                 const listed = Math.round(v / 10) * 10, paid = Math.round(listed * (1 - sale / 100));
-                return { name, listed, paid, keep: Math.round(money4("etsy", paid, "₹")?.profit || 0) };
+                const m = money4("etsy", paid, "₹");
+                return { name, listed, paid, keep: Math.round(m?.profit || 0), shipPaid: Math.round(m?.shipPaid || 0) };
               }).filter((o, i, all) => o.listed > 0 && (!cost || o.keep > 0) && all.findIndex(x => x.listed === o.listed) === i);
               const setListed = v => setP(x => ({ ...x, price_etsy: v ? String(v) : "", ...ruled(v), price_ebay: "" }));
               const even = cost > 0 ? breakEven("etsy", "₹", cost) : 0;
@@ -850,7 +851,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                           style={{ width: 120, border: `1px solid ${C.border}`, borderRadius: 9, padding: "10px 10px", fontSize: 18, fontFamily: "inherit", background: C.surface, color: C.ink }} />
                       </label>}
                   {pick3.length > 0 && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 10, lineHeight: 1.45 }}>
-                    {byEtsy ? <>From our own Etsy prices: {pool.length} similar {pool.length === 1 ? "piece" : "pieces"}, about <b style={{ color: C.ink }}>{inr(mid)}</b> a kilo.</> : "No similar piece of ours on Etsy to go by, so these are 3, 4 and 5 times what it cost."}</div>}
+                    {byEtsy ? <>From our own Etsy prices: {pool.length} similar {pool.length === 1 ? "piece" : "pieces"}, about <b style={{ color: C.ink }}>{inr(mid)}</b> a kilo.</> : "No similar piece of ours on Etsy to go by, so these are 3, 4 and 5 times what it cost, plus the posting and Etsy's fees."}</div>}
                   {pick3.length > 0 && (
                     <div style={{ display: "grid", gridTemplateColumns: `repeat(${pick3.length}, 1fr)`, gap: 8, marginTop: 8 }}>
                       {pick3.map(o => {
@@ -860,6 +861,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                             style={{ textAlign: "center", padding: "12px 6px 11px", borderRadius: 14, cursor: "pointer", fontFamily: "inherit", border: `2.5px solid ${on ? C.green : C.border}`, background: on ? C.greenBg : C.surface, minHeight: 104 }}>
                             <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: .5, textTransform: "uppercase", color: on ? C.green : C.inkFaint }}>{on ? "✓ " : ""}{o.name}</div>
                             <div style={{ ...big, marginTop: 4 }}>{inr(o.paid)}</div>
+                            {o.shipPaid > 0 && <div style={{ fontSize: 11, color: C.inkMid, marginTop: 2 }}>+ {inr(o.shipPaid)} shipping</div>}
                             {cost > 0 && <div style={{ fontSize: 12, color: C.green, fontWeight: 700, marginTop: 5 }}>we keep {inr(o.keep)}</div>}
                           </button>
                         );
@@ -879,6 +881,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                         : <div style={{ fontSize: 15, fontWeight: 800, color: C.ink }}>Customer pays {inr(etsyPays)}</div>}
                       <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 3, lineHeight: 1.5 }}>
                         {simpleKeep < 0 && even ? <>The customer has to pay at least <b>{inr(even)}</b> to cover the piece, the shipping and the fees. </> : cost > 0 ? "After the piece, the shipping and the marketplace's fees. " : ""}
+                        {pickEtsy && (money4("etsy", etsyPays, "₹")?.shipPaid || 0) > 0 ? <>On Etsy the buyer also pays {inr(money4("etsy", etsyPays, "₹").shipPaid)} shipping, because the price is under the free-shipping line. </> : null}
                         {pickEtsy && <>Etsy shows {sale ? <><s>{inr(etsyPrice)}</s> {inr(etsyPays)} ({sale}% off)</> : inr(etsyPrice)}. </>}
                         {pick.ebay && ebayUsd ? <>eBay the same, {usd(ebayUsd)}. </> : null}
                         {pick.store && storeUsd ? <>Earth Editions {usd(storeUsd)} ({EE_UNDER_ETSY}% under Etsy), India {inr(storeInr)} ({INDIA_UNDER_USA}% under that).</> : null}
