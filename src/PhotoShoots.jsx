@@ -686,6 +686,8 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     }
     const listed = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked)
       .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", url: k.live || "",
+        // Its price there, so a listed piece says what it is selling for (Sir, 18 Dec 2026).
+        price: listedPrice(l, c),
         // Uploaded to Etsy and waiting its turn in the queue: as good as listed, it goes live by itself.
         queued: k.status !== "active" && !!l.platforms?.[c.key]?.queued_at }));
     const was = JSON.stringify(d.listed || []), now = JSON.stringify(listed);
@@ -1148,6 +1150,16 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
    in rupees, how far it sits from Etsy as a percentage, and a bar as long as
    its share of the highest. Etsy is what the buyer pays there when the sale
    is known, the listed price otherwise. */
+/* What a listing is priced at on one platform, as the card says it: "₹13,400",
+   or for the store "$69 · ₹3,930 in India". */
+const listedPrice = (l, c) => {
+  const n = v => Number(v).toLocaleString(c.cur === "₹" ? "en-IN" : "en-US");
+  const v = +l[c.priceField];
+  if (!(v > 0)) return "";
+  const inr = c.key === "store" && +l.price_store_inr > 0 ? ` · ₹${Number(l.price_store_inr).toLocaleString("en-IN")} in India` : "";
+  return `${c.cur}${n(v)}${inr}`;
+};
+
 function PlatformPrices({ pc, rate, sale = 25, onEdit }) {
   const rs = v => `₹${Math.round(+v || 0).toLocaleString("en-IN")}`;
   if (!(+pc.listed > 0) && !(+pc.pays > 0)) return null;
@@ -1456,7 +1468,7 @@ export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", on
             <div style={{ fontSize: 12.5, color: C.ink, background: liveOn.length ? C.greenBg : C.amberBg, borderRadius: 8, padding: "7px 10px", lineHeight: 1.5 }}>
               <div style={{ fontWeight: 800 }}>{liveOn.length ? "✓ Listed" : "Uploaded, not on sale yet"}{d.written_title ? ` · ${d.written_title}` : ""}</div>
               {listed.map(x => (
-                <div key={x.key}>{x.live ? "On sale on" : "Draft on"} <b>{x.label}</b>
+                <div key={x.key}>{x.live ? "On sale on" : "Draft on"} <b>{x.label}</b>{x.price ? <> at <b>{x.price}</b></> : ""}
                   {x.url && <> · <a href={x.url} target="_blank" rel="noreferrer" style={{ color: C.blue }}>{x.live ? "see it" : "open"}</a></>}</div>
               ))}
             </div>
