@@ -438,8 +438,12 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   /* Start listing opens on two steps of its own (src/StartSteps.jsx): is it
      already listed, then its size and weight. Only then is a listing made. */
   const [pre, setPre] = useState(null);   // { gid, busy }
+  /* An exact piece is never listed without its video (Sir, 18 Dec 2026): the
+     buyer of a one-off stone wants to see it turn. Said on the card too. */
+  const noVideo = (g, d) => (d.type || "unique") === "unique" && !d.video_url && !g.files.some(f => f.kind === "video");
   const startListing = async g => {
     const d = detailsRef.current[g.id] || details[g.id] || {};
+    if (noVideo(g, d)) { flash(`Exact piece ${g.n} has no video. Add its video before listing it.`); window.alert(`Piece ${g.n} has no video.\n\nAn exact piece can't be listed without one. Shoot its video and add it with "+ Add files", then list it.`); return false; }
     if (statusOf(g) === "approved" && d.listing_id) return openListing(g);
     const need = missingToList(d);
     if (need.length) { setDetail(g, { show_missing: true }); flash(`Piece ${g.n} still needs ${need.join(", ").replace(/, ([^,]*)$/, " and $1")}.`); return false; }
@@ -710,6 +714,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     const videos = g.files.filter(f => f.kind === "video");
     if (!photos.length) { flash("A listing needs at least one photo."); return; }
     if (videos.length > 1 && !d.video_id && !d.video_url) { flash("This piece has two videos: choose one, or join them."); return; }
+    if (noVideo(g, d)) { flash(`Exact piece ${g.n} has no video. Add its video before listing it.`); return; }
     // An exact piece is one stone: it needs its stock card, its three sides and its weight (Sir, 17 Dec).
     const need = missingToList(d);
     if (need.length) { setDetail(g, { show_missing: true }); flash(`Piece ${g.n} still needs ${need.join(", ").replace(/, ([^,]*)$/, " and $1")}.`); return; }
@@ -1135,6 +1140,7 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>Piece {g.n}</div>
         <div style={{ fontSize: 12, color: C.inkMid }}>{photos.length} photo{photos.length === 1 ? "" : "s"}{videos.length ? ` · ${videos.length} video${videos.length === 1 ? "" : "s"}` : ""}</div>
+        {!videos.length && !d.video_url && (d.type || "unique") === "unique" && !d.merged && status !== "skipped" && !listed.length && <span style={{ fontSize: 11.5, fontWeight: 800, color: "#fff", background: C.red, borderRadius: 20, padding: "3px 10px" }}>⚠ No video: can't be listed</span>}
         {listed.length
           /* Every place it is on, each one a link: on sale in green, uploaded but not yet on sale (an Etsy draft waiting in the queue) in amber. */
           ? <>
