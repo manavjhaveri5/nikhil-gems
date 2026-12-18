@@ -103,7 +103,7 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
   };
 
   if (openId) return (
-    <ShootView key={openId} id={openId} who={who} initialFiles={pendingFiles.current}
+    <ShootView key={openId} id={openId} who={who} isAdmin={isAdmin} initialFiles={pendingFiles.current}
       onBack={() => { pendingFiles.current = null; setOpenId(""); refresh(); }} onOpenModule={onOpenModule} currentUser={currentUser} />
   );
 
@@ -181,7 +181,7 @@ function Header({ onHome, onBack, title, sub, right }) {
 }
 
 /* ── One shoot ────────────────────────────────────────────────────────────── */
-function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser }) {
+function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, currentUser }) {
   const isNew = id.startsWith("new-");
   const [shoot, setShootState] = useState(null);
   const shootRef = useRef(null);
@@ -449,10 +449,32 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   const [pre, setPre] = useState(null);   // { gid, busy }
   /* An exact piece is never listed without its video (Sir, 18 Dec 2026): the
      buyer of a one-off stone wants to see it turn. Said on the card too. */
-  const noVideo = (g, d) => (d.type || "unique") === "unique" && !d.video_url && !g.files.some(f => f.kind === "video");
+  const noVideo = (g, d) => (d.type || "unique") === "unique" && !d.video_url && !d.video_waived && !g.files.some(f => f.kind === "video");
+  /* The piece's own "Upload video": the clip goes straight into this piece,
+     after its last shot (its place kept in seq, as a moved piece's is). */
+  const [videoBusy, setVideoBusy] = useState("");
+  const addVideoTo = async (g, file) => {
+    if (!file || videoBusy) return;
+    if (kindOf(file) !== "video") { flash("That isn't a video."); return; }
+    setVideoBusy(g.id);
+    try {
+      const rec = await processFile(shootRef.current.id, file, { onStep: (step, p) => setVideoBusy(`${g.id}|${step}${p ? ` ${Math.round(p * 100)}%` : "…"}`) });
+      const lastId = g.files[g.files.length - 1].id;
+      mutate(s => {
+        const files = s.files || [], at = files.findIndex(f => f.id === lastId), anchor = files[at];
+        if (at < 0) return { ...s, files: orderFiles([...files, rec]) };
+        const put = { ...rec, seq0: rec.seq ?? null, seq: typeof anchor.seq === "number" ? anchor.seq + .00005 : rec.seq };
+        // The piece ended at its last shot; it now ends at the video.
+        const breaks = (s.breaks || []).map(x => x === lastId ? put.id : x);
+        return { ...s, files: [...files.slice(0, at + 1), put, ...files.slice(at + 1)], breaks };
+      }, { now: true });
+      flash(`Video added to piece ${g.n}.`);
+    } catch (e) { flash(`The video didn't upload: ${e.message || e}`); }
+    setVideoBusy("");
+  };
   const startListing = async g => {
     const d = detailsRef.current[g.id] || details[g.id] || {};
-    if (noVideo(g, d)) { flash(`Exact piece ${g.n} has no video. Add its video before listing it.`); window.alert(`Piece ${g.n} has no video.\n\nAn exact piece can't be listed without one. Shoot its video and add it with "+ Add files", then list it.`); return false; }
+    if (noVideo(g, d)) { flash(`Exact piece ${g.n} has no video. Add its video before listing it.`); window.alert(`Piece ${g.n} has no video.\n\nAn exact piece can't be listed without one. Press "Upload video" on the piece, then list it.`); return false; }
     if (statusOf(g) === "approved" && d.listing_id) return openListing(g);
     const need = missingToList(d);
     if (need.length) { setDetail(g, { show_missing: true }); flash(`Piece ${g.n} still needs ${need.join(", ").replace(/, ([^,]*)$/, " and $1")}.`); return false; }
@@ -977,6 +999,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
               shoot={shoot} stock={stock} loadStock={loadStock} cards={cards}
               onSplit={toggleBreak} onSep={toggleSep} onUnused={f => setUnused(f, true)} onPreview={setPreview}
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
+              noVideo={noVideo(g, details[g.id] || {})} isAdmin={isAdmin} videoBusy={videoBusy.startsWith(g.id) ? (videoBusy.split("|")[1] || "…") : ""} onAddVideo={f => addVideoTo(g, f)}
+              onWaiveVideo={() => { setDetail(g, { video_waived: { by: who || "Admin", at: new Date().toISOString() } }); flash(`Piece ${g.n} can be listed without a video.`); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
               writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)} onOpenMerged={() => openMerged(g)} onContinueMerge={() => continueMerge(g)}
@@ -1109,7 +1133,7 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
   );
 }
 
-export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", onAddVideo, onWaiveVideo, done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -1149,7 +1173,8 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
         <div style={{ fontSize: 14, fontWeight: 800, color: C.ink }}>Piece {g.n}</div>
         <div style={{ fontSize: 12, color: C.inkMid }}>{photos.length} photo{photos.length === 1 ? "" : "s"}{videos.length ? ` · ${videos.length} video${videos.length === 1 ? "" : "s"}` : ""}</div>
-        {!videos.length && !d.video_url && (d.type || "unique") === "unique" && !d.merged && status !== "skipped" && !listed.length && <span style={{ fontSize: 11.5, fontWeight: 800, color: "#fff", background: C.red, borderRadius: 20, padding: "3px 10px" }}>⚠ No video: can't be listed</span>}
+        {noVideo && !d.merged && status !== "skipped" && !listed.length && <span style={{ fontSize: 11.5, fontWeight: 800, color: "#fff", background: C.red, borderRadius: 20, padding: "3px 10px" }}>⚠ No video: can't be listed</span>}
+        {noVideo && isAdmin && status !== "skipped" && !listed.length && <button onClick={onWaiveVideo} title="Only you see this: lets this one piece be listed with no video" style={{ background: "none", border: "none", padding: 0, fontSize: 11.5, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit" }}>List it without a video</button>}
         {listed.length
           /* Every place it is on, each one a link: on sale in green, uploaded but not yet on sale (an Etsy draft waiting in the queue) in amber. */
           ? <>
@@ -1271,7 +1296,15 @@ export function PieceCard({ done = false, onSame, onLinkLater, onTakeDown, onOpe
                       style={btn(C.green, "#fff", { flex: 1, opacity: busy ? .6 : 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" })}>Continue: onto “{String(d.merge_draft.title || "that listing").slice(0, 26)}…” →</button>
                     <button disabled={busy} onClick={() => { onDetail({ merge_draft: null }); onPost(); }} style={ghost()}>Start over</button>
                   </>
-                : <button disabled={busy || writing} onClick={onPost} title="Writes the listing, then opens the listing steps here: where it goes, the piece, the price, publish"
+                : noVideo
+                  ? <>
+                      <label style={btn(C.ink, "#fff", { flex: 1, textAlign: "center", cursor: videoBusy ? "wait" : "pointer", opacity: videoBusy ? .7 : 1 })}>
+                        {videoBusy ? `Video: ${videoBusy}` : "🎥 Upload video"}
+                        <input type="file" accept="video/*,.mov,.mp4" disabled={!!videoBusy} style={{ display: "none" }} onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onAddVideo?.(f); }} />
+                      </label>
+                      <button disabled title="An exact piece needs its video before it can be listed" style={btn("#B8B3A8", "#fff", { flex: 1, cursor: "not-allowed" })}>Start listing →</button>
+                    </>
+                  : <button disabled={busy || writing} onClick={onPost} title="Writes the listing, then opens the listing steps here: where it goes, the piece, the price, publish"
                     style={btn(C.green, "#fff", { flex: 1, opacity: busy || writing ? .6 : 1 })}>{busy || writing ? "Writing the listing…" : "Start listing →"}</button>}
               <button disabled={busy} onClick={onSkip} style={ghost()}>Skip</button>
             </> : <>
