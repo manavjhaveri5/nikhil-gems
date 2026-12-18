@@ -715,7 +715,7 @@ async function uploadEtsyImage(listingId, imgUrl, rank, altText, authHdrs) {
       form.append("image", new Blob([buf], { type: mime }), `photo-${rank}.${ext}`);
       form.append("rank", String(rank));
       form.append("overwrite", "false");
-      form.append("alt_text", (altText || "").slice(0, 250));
+      form.append("alt_text", String(etsySafe(altText || "")).slice(0, 250));
       const r = await fetch(
         `https://openapi.etsy.com/v3/application/shops/${etsyShop().id}/listings/${listingId}/images`,
         { method: "POST", headers: bare, body: form }
@@ -1240,7 +1240,7 @@ async function applyEtsyVariations(listingId, listing, hdrs, readinessId) {
     const q = axes.length === 1 && String(opts[0].qty ?? "").trim() !== "" ? Math.max(0, Math.floor(+opts[0].qty || 0)) : baseQty;
     return {
       ...(sku ? { sku: `${sku}-${i + 1}`.slice(0, 32) } : {}),
-      property_values: opts.map((o, k) => ({ property_id: ETSY_CUSTOM_PROPS[k], property_name: axes[k].name, value_ids: [], values: [String(o.label).trim().slice(0, 45)] })),
+      property_values: opts.map((o, k) => ({ property_id: ETSY_CUSTOM_PROPS[k], property_name: etsySafe(axes[k].name), value_ids: [], values: [String(etsySafe(o.label)).trim().slice(0, 45)] })),
       offerings: [{ price: parseFloat(price.toFixed(2)), quantity: q, is_enabled: q > 0 || combos.length === 1, ...(readinessId ? { readiness_state_id: readinessId } : {}) }],
     };
   });
