@@ -39,12 +39,23 @@ export function saidInText(form) {
   };
 }
 
+/* A photo of this shoot that the listing already holds isn't offered again
+   (Sir, 18 Dec 2026: the same five shown twice). The listing may hold the
+   captioned copy and the shoot the plain one, or a newer captioned copy: they
+   are matched through the plain photo each was made from (original_images). */
+const onListing = form => {
+  const have = new Set();
+  for (const i of form.images || []) { const u = srcOf(i); if (!u) continue; have.add(u); const o = (form.original_images || {})[u]; if (o) have.add(o); }
+  return have;
+};
+const isFresh = (p, have) => !!p.url && !have.has(p.url) && !(p.original && have.has(p.original));
+
 /* What is ticked when the page opens: everything on the listing, then the new
    photos as far as Etsy's ten go. Its own video stays unless it has none. */
 export function mergeStart(form, merge) {
   const old = (form.images || []).filter(i => srcOf(i));
-  const have = new Set(old.map(srcOf));
-  const fresh = (merge.photos || []).filter(p => p.url && !have.has(p.url));
+  const have = onListing(form);
+  const fresh = (merge.photos || []).filter(p => isFresh(p, have));
   const room = Math.max(0, ETSY_MAX - old.length);
   const said = saidInText(form);
   return {
@@ -135,8 +146,8 @@ const head = { fontSize: 12, fontWeight: 800, color: C.ink, display: "flex", ali
    leaves it out; the number is its place on the listing and ★ makes it the cover. */
 export function MergePhotos({ form, merge, mg, setMg }) {
   const old = (form.images || []).map(srcOf).filter(Boolean);
-  const have = new Set(old);
-  const fresh = (merge.photos || []).map(p => p.url).filter(u => u && !have.has(u));
+  const have = onListing(form);
+  const fresh = (merge.photos || []).filter(p => isFresh(p, have)).map(p => p.url);
   const place = u => mg.keep.indexOf(u) + 1;
   const tap = u => setMg(x => ({ ...x, keep: x.keep.includes(u) ? x.keep.filter(k => k !== u) : [...x.keep, u] }));
   const cover = u => setMg(x => ({ ...x, keep: [u, ...x.keep.filter(k => k !== u)] }));
@@ -164,7 +175,7 @@ export function MergePhotos({ form, merge, mg, setMg }) {
       : <div style={{ fontSize: 12.5, color: C.inkFaint }}>It has no photos yet.</div>}
     <div style={head}>From this shoot <span style={{ fontWeight: 500, color: C.inkMid }}>· {fresh.length}{added ? ` · ${added} going on` : ""}</span></div>
     {fresh.length ? <div style={grid}>{fresh.map(u => <Tile key={u} src={u} n={place(u)} label={place(u) === 1 ? "Cover" : ""} onTap={() => tap(u)} onCover={() => cover(u)} onZoom={() => open(u)} />)}</div>
-      : <div style={{ fontSize: 12.5, color: C.inkFaint }}>These photos are already on it.</div>}
+      : <div style={{ fontSize: 12.5, color: C.inkFaint }}>This shoot's photos are already on this listing: nothing new to add. Press Next.</div>}
     {mg.keep.length > ETSY_MAX && <div style={{ fontSize: 12.5, color: C.amber, fontWeight: 700 }}>{mg.keep.length} photos chosen: Etsy shows only the first {ETSY_MAX}.</div>}
     {mg.keep.length === 0 && <div style={{ fontSize: 12.5, color: C.red, fontWeight: 700 }}>Keep at least one photo.</div>}
     {vids.length > 0 && <>

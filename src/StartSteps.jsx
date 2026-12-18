@@ -44,6 +44,14 @@ export default function StartSteps({ n, d, cover, card, listings, stock, loadSto
   useEffect(() => { let on = true; reshootTargets().then(t => on && setTargets(t)).catch(() => on && setTargets([])); return () => { on = false; }; }, []);
   const found = useMemo(() => searchTargets((targets || []).filter(t => !t.listing || t.listing.id !== d.listing_id), q, 40), [targets, q, d.listing_id]);
   const pasted = etsyIdIn(q);
+  /* Fewer rows (Sir, 18 Dec 2026: "lil confusing"): only the listings that
+     match every word typed; when none do, the three closest. The rest, and the
+     Renew tab's waiting list, sit behind one link each. */
+  const [more, setMore] = useState(false);
+  const [showOwed, setShowOwed] = useState(false);
+  useEffect(() => { setMore(false); }, [q]);
+  const exactHits = found.filter(t => t.match >= .99);
+  const shownHits = more ? found : exactHits.length ? exactHits.slice(0, 4) : found.slice(0, 3);
   // Renew cards waiting for a reshoot: the listings a fresh shoot is most likely for.
   const owed = useMemo(() => (targets || []).filter(t => t.owed).slice(0, 8), [targets]);
   // Nothing listed from its card or box: the question answers itself.
@@ -78,8 +86,10 @@ export default function StartSteps({ n, d, cover, card, listings, stock, loadSto
             </div>
             {q.trim() && targets === null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>Reading the listings…</div>}
             {q.trim() && targets !== null && (found.length
-              ? <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>{found.map((t, i) => t.listing
-                  ? <ListingRow key={t.key} l={t.listing} first={i === 0} note={t.state === "expired" ? "expired on Etsy" : ""} onSame={onSame} {...listedOn(t.listing)} />
+              ? <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>
+                  <div style={{ padding: "7px 10px", fontSize: 11.5, fontWeight: 800, color: C.ink, background: C.card }}>{exactHits.length ? "Looks like this piece" : "No exact match. The closest we have"}</div>
+                  {shownHits.map((t, i) => t.listing
+                  ? <ListingRow key={t.key} l={t.listing} first={i === 0} note={t.state === "expired" ? "expired on Etsy" : ""} onSame={onSame} {...listedOn(t.listing)} first={false} />
                   : <div key={t.key} style={{ display: "flex", gap: 9, alignItems: "center", padding: "6px 10px", borderTop: i ? `1px solid ${C.border}` : "none" }}>
                       <div style={{ width: 40, height: 40, borderRadius: 6, overflow: "hidden", background: C.card, flex: "none", display: "grid", placeItems: "center" }}>{t.img ? <img src={t.img} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : "🏷️"}</div>
                       <a href={`https://www.etsy.com/listing/${t.etsyId}`} target="_blank" rel="noreferrer" style={{ flex: 1, minWidth: 0, textDecoration: "none", color: "inherit" }}>
@@ -88,14 +98,17 @@ export default function StartSteps({ n, d, cover, card, listings, stock, loadSto
                       </a>
                       <span style={{ fontSize: 11, fontWeight: 800, whiteSpace: "nowrap", borderRadius: 8, padding: "2px 7px", flex: "none", color: C.inkMid, background: C.card }}>{ETSY_STATE[t.state] || "On Etsy"}</span>
                       <button type="button" onClick={() => onEtsyOnly?.(t)} style={{ flex: "none", padding: "5px 9px", borderRadius: 8, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 11.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>It's this one →</button>
-                    </div>)}</div>
+                    </div>)}
+                  {found.length > shownHits.length && <button type="button" onClick={() => setMore(true)} style={{ display: "block", width: "100%", padding: "9px 10px", border: "none", borderTop: `1px solid ${C.border}`, background: "none", color: C.inkMid, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Show {found.length - shownHits.length} more that are less alike</button>}
+                </div>
               : pasted
               ? <button type="button" onClick={() => onEtsyOnly?.({ key: `e:${pasted}`, listing: null, etsyId: pasted, title: `Etsy listing ${pasted}`, img: "", sku: "", ref: "", state: "", plan: null, owed: false, lookup: true })}
                   style={{ alignSelf: "flex-start", padding: "9px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>Find Etsy listing {pasted} →</button>
               : <div style={{ fontSize: 12.5, color: C.inkFaint, lineHeight: 1.45 }}>No listing matches that. An expired Etsy listing we hold no copy of may not be here: paste its Etsy link or number and it is looked up.</div>)}
             {near === null && <div style={{ fontSize: 13, color: C.inkFaint }}>Checking what is already listed…</div>}
             {card && near !== null && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} bare />}
-            {owed.length > 0 && (
+            {owed.length > 0 && !showOwed && <button type="button" onClick={() => setShowOwed(true)} style={{ alignSelf: "flex-start", border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", textDecoration: "underline" }}>Or one of the {owed.length} listings waiting for new photos</button>}
+            {owed.length > 0 && showOwed && (
               <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>
                 <div style={{ padding: "7px 10px", fontSize: 11.5, fontWeight: 800, color: C.ink, background: C.card }}>Waiting for new photos (Renew tab) · {owed.length}</div>
                 {owed.map(t => (
