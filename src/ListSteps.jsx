@@ -574,7 +574,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   const checkPatch = () => !simple || !etsyPrice || String(etsyPrice) === String(+form.price_etsy || "") ? {} : { price_check: {
     status: "waiting", at: new Date().toISOString(), listed: etsyPrice, pays: etsyPays, sale, cost, ship, keep: simpleKeep,
     ebay_usd: pick.ebay ? ebayUsd : 0, ee_usd: pick.store ? storeUsd : 0, india_inr: pick.store ? storeInr : 0,
-    ai_pays: rs?.ai?.pays || 0, ai_reason: rs?.ai?.reason || "" } };
+    ai_pays: rs?.ai?.pays || 0, ai_reason: rs?.ai?.reason || "", rate } };
   const asked = useRef("");
   const askReview = () => {
     if (!simple || !etsyPrice || String(etsyPrice) === String(+form.price_etsy || "") || asked.current === String(etsyPrice)) return;

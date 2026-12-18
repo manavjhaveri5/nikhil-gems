@@ -708,6 +708,14 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
       setDetail(g, { note: notes[g.first], note_ai: true, note_ok: false, folder_named: true });
   }, [shoot?.folder_notes, groups, sort.active]); // eslint-disable-line react-hooks/exhaustive-deps
   const checkedOnce = useRef(false);
+  // Dollars to rupees, to set each platform's price beside Etsy's (the same lookup Listing Manager uses).
+  const [usdInr, setUsdInr] = useState(88);
+  const rateAsked = useRef(false);
+  useEffect(() => {
+    if (rateAsked.current || !Object.values(details).some(d => d?.price_check?.status === "waiting")) return;
+    rateAsked.current = true;
+    fetch("https://open.er-api.com/v6/latest/USD").then(r => r.json()).then(d => { if (d?.rates?.INR > 0) setUsdInr(d.rates.INR); }).catch(() => {});
+  }, [details]);
   useEffect(() => { warmVideo(); }, []);
   /* A price waiting for Sir: approved here in one tap. The listing keeps who
      said yes and when; the piece's card and its green square drop the mark. */
@@ -979,7 +987,8 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
                         ? <span style={{ fontSize: 12, fontWeight: 700, color: C.inkMid }}>listed on Etsy, before any sale</span>
                         : <span style={{ fontSize: 12, fontWeight: 700, color: pc.keep < 0 ? C.red : C.green }}>{pc.cost ? (pc.keep < 0 ? `we lose ${rs(-pc.keep)}` : `we keep ${rs(pc.keep)}`) : "no cost on its card"}</span>}</div>
                       <div style={{ fontSize: 11.5, color: C.inkMid, lineHeight: 1.4 }}>
-                        {[pc.weight, pc.cost ? `cost ${rs(pc.cost)}` : "", pc.ai_pays ? `AI says ${rs(pc.ai_pays)}` : "", pc.ebay_usd ? `eBay $${pc.ebay_usd}` : "", pc.ee_usd ? `EE $${pc.ee_usd}` : "", pc.india_inr ? `India ${rs(pc.india_inr)}` : ""].filter(Boolean).join(" · ")}</div>
+                        {[pc.weight, pc.cost ? `cost ${rs(pc.cost)}` : "", pc.ai_pays ? `AI says ${rs(pc.ai_pays)}` : ""].filter(Boolean).join(" · ")}</div>
+                      <PlatformPrices pc={pc} rate={pc.rate || usdInr} />
                     </div>
                     <div style={{ display: "flex", gap: 6, flex: mob ? "1 1 100%" : "none" }}>
                       <button onClick={() => approvePrice(g)} style={btn(C.green, "#fff", { flex: 1, padding: "10px 16px", fontSize: 14 })}>✓ OK</button>
@@ -1120,6 +1129,42 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
       )}
 
       {toast && <div style={{ position: "fixed", bottom: 22, right: 22, zIndex: 9999, background: C.ink, color: "#fff", padding: "10px 18px", borderRadius: 8, fontSize: 13, boxShadow: "0 8px 30px rgba(0,0,0,.25)" }}>{toast}</div>}
+    </div>
+  );
+}
+
+/* Every platform's price for one piece, side by side (Sir, 18 Dec 2026): each
+   in rupees, how far it sits from Etsy as a percentage, and a bar as long as
+   its share of the highest. Etsy is what the buyer pays there when the sale
+   is known, the listed price otherwise. */
+function PlatformPrices({ pc, rate }) {
+  const rs = v => `₹${Math.round(+v || 0).toLocaleString("en-IN")}`;
+  const base = +pc.pays || +pc.listed || 0;
+  if (!base) return null;
+  const rows = [
+    { name: "Etsy", inr: base, sub: pc.pays && pc.listed && +pc.listed !== +pc.pays ? `listed ${rs(pc.listed)}${pc.sale ? `, ${pc.sale}% sale` : ""}` : pc.pays ? "buyer pays" : "listed, before any sale", base: true },
+    +pc.ebay_usd > 0 && { name: "eBay", inr: pc.ebay_usd * rate, sub: `$${pc.ebay_usd}` },
+    +pc.ee_usd > 0 && { name: "Earth Editions", inr: pc.ee_usd * rate, sub: `$${pc.ee_usd}` },
+    +pc.india_inr > 0 && { name: "India", inr: +pc.india_inr, sub: "" },
+  ].filter(Boolean);
+  if (rows.length < 2) return null;
+  const top = Math.max(...rows.map(r => r.inr));
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fit, minmax(${mob ? 130 : 150}px, 1fr))`, gap: 6, marginTop: 6 }}>
+      {rows.map(r => {
+        const pct = Math.round((r.inr / base - 1) * 100);
+        const tone = r.base ? C.ink : pct < -1 ? C.amber : pct > 1 ? C.green : C.inkMid;
+        return (
+          <div key={r.name} style={{ background: C.card, borderRadius: 9, padding: "6px 8px", minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <span style={{ fontSize: 10.5, fontWeight: 800, color: C.inkMid, textTransform: "uppercase", letterSpacing: .4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
+              <span style={{ fontSize: 11, fontWeight: 800, color: "#fff", background: tone, borderRadius: 10, padding: "1px 7px", whiteSpace: "nowrap", flex: "none" }}>{r.base ? "base" : pct === 0 ? "same" : `${pct > 0 ? "+" : "−"}${Math.abs(pct)}%`}</span>
+            </div>
+            <div style={{ fontSize: 14.5, fontWeight: 800, color: C.ink, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{rs(r.inr)}{r.sub && <span style={{ fontSize: 11, fontWeight: 600, color: C.inkMid }}> · {r.sub}</span>}</div>
+            <div style={{ height: 5, background: C.border, borderRadius: 3, marginTop: 4, overflow: "hidden" }}><div style={{ width: `${Math.max(4, Math.round(r.inr / top * 100))}%`, height: "100%", background: tone, borderRadius: 3 }} /></div>
+          </div>
+        );
+      })}
     </div>
   );
 }
