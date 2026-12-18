@@ -18,6 +18,18 @@ import { DEMO_MODE } from "./utils.js";
 
 const SHOPS = [["etsy", "Etsy · Atyahara", ""], ["etsy_ee", "Etsy · Earth Editions", "&shop=earth"]];
 const flat = t => String(t || "").toLowerCase().replace(/&[a-z#0-9]+;/g, " ").replace(/[^a-z0-9]+/g, "").slice(0, 60);
+/* Two listings made from the same photos are one stone listed twice (quartz #2
+   and #7, 18 Dec 2026): the later one is left out, so it isn't put on Etsy as
+   well. Matched on the plain photo the first picture was made from. */
+const firstPhoto = l => { const i = (l.images || [])[0], u = typeof i === "string" ? i : i?.url || i?.url_570xN || ""; return (l.original_images || {})[u] || u; };
+const twinsOf = list => {
+  const seen = new Map(), out = {};
+  for (const l of [...list].sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")))) {
+    const k = firstPhoto(l); if (!k) continue;
+    if (seen.has(k)) out[l.id] = seen.get(k); else seen.set(k, l);
+  }
+  return out;   // listing id → the earlier listing with the same photos
+};
 const imgOf = l => { const i = (l.images || [])[0]; return typeof i === "string" ? i : i?.url_170x135 || i?.url_570xN || i?.url || ""; };
 
 export function sharedEtsyGroups(listings) {
@@ -41,6 +53,9 @@ export default function SharedEtsyFix({ listings, saveListing, publish, showToas
   const [run, setRun] = useState({});         // listing id → "busy" | "✓ …" | "⚠ …"
   const [busy, setBusy] = useState("");
   const [open, setOpen] = useState({});
+  const [skip, setSkip] = useState({});       // listing id → true: left as it is, not published
+  const twins = useMemo(() => Object.assign({}, ...groups.map(g => twinsOf(g.list))), [groups]);
+  const skipped = l => skip[l.id] ?? !!twins[l.id];
   const asked = useRef(new Set());
 
   useEffect(() => {
@@ -65,7 +80,8 @@ export default function SharedEtsyFix({ listings, saveListing, publish, showToas
     const keeper = keep[g.key];
     if (!keeper || busy) return;
     if (DEMO_MODE && !window.__allowFixInDemo) { showToast("Not run in the demo."); return; }
-    const others = g.list.filter(l => l.id !== keeper);
+    const others = g.list.filter(l => l.id !== keeper && !skipped(l));
+    if (!others.length) return;
     if (!window.confirm(`Give ${others.length} piece${others.length === 1 ? "" : "s"} ${others.length === 1 ? "its" : "their"} own Etsy listing?\n\nEach is published to ${g.label} as a new listing and goes on sale now. Etsy charges $0.20 for each: about $${(others.length * .2).toFixed(2)}.`)) return;
     setBusy(g.key);
     for (const l of others) {
@@ -93,7 +109,7 @@ export default function SharedEtsyFix({ listings, saveListing, publish, showToas
       <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 3, lineHeight: 1.45 }}>Each group below points at one Etsy listing, so only one piece of it is really on Etsy. Choose the piece Etsy is showing; the others get a listing of their own.</div>
       {groups.map(g => {
         const e = onEtsy[g.key], k = keep[g.key], shown = open[g.key] || g.list.length <= 4;
-        const others = g.list.length - 1;
+        const others = g.list.filter(l => l.id !== k && !skipped(l)).length;
         return (
           <div key={g.key} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 10, marginTop: 10 }}>
             <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -101,7 +117,7 @@ export default function SharedEtsyFix({ listings, saveListing, publish, showToas
                 <div style={{ fontSize: 13, fontWeight: 800, color: C.ink }}>{g.label} · {g.list.length} pieces on listing <a href={`https://www.etsy.com/listing/${g.id}`} target="_blank" rel="noreferrer" style={{ color: C.blue }}>{g.id}</a></div>
                 <div style={{ fontSize: 12, color: C.inkMid, marginTop: 2 }}>{!e ? "Asking Etsy what it shows…" : e.error ? `Etsy couldn't be asked (${e.error}): open the link and choose by hand.` : <>Etsy shows: <b style={{ color: C.ink }}>{e.title}</b>{e.state && e.state !== "active" ? ` (${e.state})` : ""}{k ? "" : ". No piece here has that title: choose by hand."}</>}</div>
               </div>
-              <button type="button" disabled={!k || !!busy} onClick={() => fix(g)}
+              <button type="button" disabled={!k || !!busy || !others} onClick={() => fix(g)}
                 style={{ padding: "10px 14px", borderRadius: 9, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 13, cursor: !k || busy ? "not-allowed" : "pointer", opacity: !k || busy ? .45 : 1, fontFamily: "inherit" }}>
                 {busy === g.key ? "Publishing…" : `Give the other ${others} ${others === 1 ? "its" : "their"} own listing · $${(others * .2).toFixed(2)}`}</button>
             </div>
@@ -110,8 +126,10 @@ export default function SharedEtsyFix({ listings, saveListing, publish, showToas
               <label key={l.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "5px 2px", borderTop: `1px solid ${C.border}`, marginTop: 6, cursor: busy ? "default" : "pointer" }}>
                 <input type="radio" name={`keep-${g.key}`} disabled={!!busy} checked={k === l.id} onChange={() => setKeep(x => ({ ...x, [g.key]: l.id }))} />
                 {imgOf(l) ? <img src={imgOf(l)} alt="" loading="lazy" style={{ width: 34, height: 34, borderRadius: 6, objectFit: "cover", flex: "none" }} /> : <span style={{ width: 34 }} />}
-                <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{l.title || l.id}</span>
-                <span style={{ fontSize: 11.5, fontWeight: 700, whiteSpace: "nowrap", color: k === l.id ? C.green : /^⚠/.test(run[l.id] || "") ? C.red : C.inkMid }}>{k === l.id ? "keeps this Etsy listing" : run[l.id] === "busy" ? "publishing…" : run[l.id] || "gets its own"}</span>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{l.title || l.id}{twins[l.id] && <b style={{ color: C.red }}> · same photos as “{String(twins[l.id].title || "").slice(0, 38)}”: the same stone, listed twice</b>}</span>
+                {k !== l.id && !run[l.id] && <span onClick={e => e.preventDefault()} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5, color: C.inkMid, whiteSpace: "nowrap" }}>
+                  <input type="checkbox" disabled={!!busy} checked={!skipped(l)} onChange={e => setSkip(x => ({ ...x, [l.id]: !e.target.checked }))} /> publish</span>}
+                <span style={{ fontSize: 11.5, fontWeight: 700, whiteSpace: "nowrap", color: k === l.id ? C.green : /^⚠/.test(run[l.id] || "") ? C.red : C.inkMid }}>{k === l.id ? "keeps this Etsy listing" : run[l.id] === "busy" ? "publishing…" : run[l.id] || (skipped(l) ? "left out" : "gets its own")}</span>
               </label>
             ))}
           </div>
