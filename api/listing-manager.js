@@ -2143,6 +2143,32 @@ async function listingHandler(req, res) {
   }
   /* A Telegram line to Sir from the Mac's Raj / ad-desk scripts (raj-push.mjs telegram),
      sent with the server's bot so the Mac never holds the bot token. 'raj' cron key only. */
+  /* A price set on the simple price screen (Photos → Start listing): Sir gets
+     it on Telegram to look over. Any signed-in user; the text is built here
+     from the numbers, so nothing free-form is relayed beyond the title. */
+  if (action === "price_review") {
+    const n = v => Math.round(+v || 0), inr = v => `₹${n(v).toLocaleString("en-IN")}`, usd = v => `$${n(v).toLocaleString("en-US")}`;
+    if (!n(body.listed)) return res.status(400).json({ error: "no price" });
+    const kg = +body.weight_kg || 0;
+    const lines = [
+      "💰 Price to check",
+      String(body.title || "Untitled piece").slice(0, 140),
+      kg ? `Weight ${kg >= 1 ? `${+kg.toFixed(2)} kg` : `${Math.round(kg * 1000)} g`}` : "",
+      "",
+      `Etsy: customer pays ${inr(body.pays)}${n(body.sale) ? ` (listed ${inr(body.listed)}, ${n(body.sale)}% off)` : ""}`,
+      n(body.ebay_usd) ? `eBay: ${usd(body.ebay_usd)}` : "",
+      n(body.ee_usd) ? `Earth Editions: ${usd(body.ee_usd)}` : "",
+      n(body.india_inr) ? `India: ${inr(body.india_inr)}` : "",
+      "",
+      n(body.cost) ? `Cost ${inr(body.cost)} · shipping ${inr(body.ship)} · we keep ${inr(body.keep)} on Etsy` : `No cost on its card · shipping ${inr(body.ship)}`,
+      n(body.similar) ? `Our ${n(body.similar)} similar Etsy ${n(body.similar) === 1 ? "piece is" : "pieces are"} at about ${inr(body.similar_rate)} a kilo${kg ? `; this one is ${inr(n(body.listed) / kg)}` : ""}` : "No similar piece of ours on Etsy",
+      `Set by ${String(user?.email || "someone").split("@")[0]}`,
+      "",
+      "Wrong? Change it in Listing Manager, this piece, Prices.",
+    ].filter((l, i, a) => l !== "" || (i > 0 && a[i - 1] !== ""));
+    const out = await sirTelegram(lines.join("\n"), adminClient());
+    return res.status(out.sent ? 200 : 500).json({ ok: !!out.sent, ...(out.error ? { error: out.error } : {}) });
+  }
   if (action === "raj_telegram") {
     if (!(await cronKeyOk(req, "raj"))) return res.status(401).json({ error: "Unauthorized" });
     const out = await sirTelegram(String(body.text || "").slice(0, 12000), adminClient());

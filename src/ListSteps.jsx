@@ -4,6 +4,7 @@
    orders, and each platform's fees are fixed, so there is nothing to set. */
 import { useEffect, useMemo, useRef, useState, Fragment } from "react";
 import { C } from "./lmTheme.js";
+import { DEMO_MODE } from "./utils.js";
 import { CHANNELS, linkOf, tradeRefOnly, isEtsyKey, statusShort, statusLong } from "./listingChannels.js";
 import { storeSettings, storePriceFor } from "./StoreApp.jsx";
 import { chooseEtsyPublish } from "./etsyQueue.jsx";
@@ -62,6 +63,11 @@ const Box = ({ children, style }) => <div style={{ background: C.surface, border
 
 /* The cheapest carrier that has actually gone to that country, then to its
    region; null when there's only guesswork from other lanes. */
+/* The house price rules (Sir, 18 Dec 2026). Etsy's price is the anchor:
+   eBay sells at the same, Earth Editions about an eighth under it (he said
+   10 to 15%), and India at 40% under Earth Editions' US price. */
+const EE_UNDER_ETSY = 12.5;
+const INDIA_UNDER_USA = 40;
 const SHIP_PER_KG = 1000;   // rupees to send a kilo to the US, roughly
 const SHIP_MIN = 700;       // and the least any US parcel costs
 const laneBest = rec => !rec?.options?.length ? null
@@ -275,6 +281,14 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   const etsyPrice = (vi >= 0 && varMin) || +p.price_etsy || 0;
   const etsyPays = Math.round(etsyPrice * (1 - sale / 100));
   const listedFor = paid => paid ? String(Math.round(paid / (1 - sale / 100))) : "";
+  /* The other channels from an Etsy listed price, by the house rules above:
+     written onto the listing by the simple price screen, so they hold even
+     if the Etsy sale changes later. eBay is left to follow Etsy (the same). */
+  const ruled = listed => {
+    const paid = Math.round((+listed || 0) * (1 - sale / 100));
+    const ee = paid ? storePriceFor({ price_etsy: paid * (1 - EE_UNDER_ETSY / 100) }, fx, s?.price_rounding, 0) : 0;
+    return { price_store: ee ? String(ee) : "", price_store_inr: ee ? String(Math.round(ee * fx * (1 - INDIA_UNDER_USA / 100) / 10) * 10) : "" };
+  };
   // Until given their own, the store and eBay follow what an Etsy buyer pays.
   const storeUsd = +p.price_store || storePriceFor({ price_etsy: etsyPrice }, fx, s?.price_rounding, sale) || 0;
   const storeInr = +p.price_store_inr || (etsyPrice ? Math.round(etsyPays / 10) * 10 : 0);
@@ -487,6 +501,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
        say) is left alone by this save. It used to be synced anyway, because
        a save updates everywhere the piece is linked. */
     const skipKeys = CHANNELS.filter(c => !pick[c.key] && linkOf(form, c.key).linked).map(c => c.key);
+    askReview();
     onApply(patch, Object.fromEntries(chosen.map(c => [c.key, true])), { live: live && liveKeys.length > 0, liveKeys: live ? liveKeys : [], skipKeys, etsyNow: !!go?.now });
   };
 
@@ -509,8 +524,23 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   /* Save & close: stop here and carry on later. A merge keeps its ticks on the
      piece (nothing reaches the listing yet); a new listing saves what is typed
      to its ERP draft and lists it nowhere new. */
+  /* A price set on the simple screen goes to Sir on Telegram to look over
+     (he asked, 18 Dec 2026): once per price, never from the demo, and a
+     failed message never holds up the save. */
+  const asked = useRef("");
+  const askReview = () => {
+    if (!simple || !etsyPrice || String(etsyPrice) === String(+form.price_etsy || "") || asked.current === String(etsyPrice)) return;
+    asked.current = String(etsyPrice);
+    if (DEMO_MODE && !window.__allowPriceAskInDemo) return;
+    const like = comparables.filter(c => c.kg > 0 && c.price_etsy > 0);
+    fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "price_review",
+      id: form.id || "", title: form.title || "", weight_kg: weightKg || 0, cost, ship, sale, listed: etsyPrice, pays: etsyPays, keep: simpleKeep,
+      ebay_usd: pick.ebay ? ebayUsd : 0, ee_usd: pick.store ? storeUsd : 0, india_inr: pick.store ? storeInr : 0,
+      similar: like.length, similar_rate: like.length ? Math.round(like.map(c => c.price_etsy / c.kg).sort((x, y) => x - y)[Math.floor((like.length - 1) / 2)]) : 0 }) }).catch(() => {});
+  };
   const saveClose = () => {
     if (mergeOn) { merge.onPark?.(mg); onClose(); return; }
+    askReview();
     onApply({ ...pricesPatch() }, {}, { live: false, liveKeys: [], skipKeys: [] });
   };
 
@@ -788,11 +818,24 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                 the screen does the sum and says in plain words what we keep; the full
                 working is still there behind a link. */}
             {simple && chosen.length > 0 && (() => {
-              const pick3 = cost > 0 ? [["Low", 3], ["Usual", 4], ["High", 5]].map(([name, k]) => {
-                const listed = Math.round(cost * k / 10) * 10, paid = Math.round(listed * (1 - sale / 100));
+              /* Our own Etsy prices for the same stone lead: what similar pieces
+                 are listed at for their weight, low / middle / high. With none to
+                 go by, 3, 4 and 5 times the cost as before. A price that loses
+                 money is never offered. */
+              const like = comparables.filter(c => c.kg > 0 && c.price_etsy > 0);
+              const pool = like.filter(c => c.sameShape).length >= 2 ? like.filter(c => c.sameShape) : like;
+              const rates = pool.map(c => c.price_etsy / c.kg).sort((x, y) => x - y);
+              const at = q => rates[Math.min(rates.length - 1, Math.max(0, Math.round(q * (rates.length - 1))))];
+              const mid = rates.length ? at(.5) : 0;
+              const byEtsy = mid > 0 && weightKg > 0;
+              const steps = byEtsy
+                ? (rates.length >= 4 && at(.25) < mid && at(.75) > mid ? [["Low", at(.25)], ["Usual", mid], ["High", at(.75)]] : [["Low", mid * .85], ["Usual", mid], ["High", mid * 1.15]]).map(([n, r]) => [n, r * weightKg])
+                : cost > 0 ? [["Low", cost * 3], ["Usual", cost * 4], ["High", cost * 5]] : [];
+              const pick3 = steps.map(([name, v]) => {
+                const listed = Math.round(v / 10) * 10, paid = Math.round(listed * (1 - sale / 100));
                 return { name, listed, paid, keep: Math.round(money4("etsy", paid, "₹")?.profit || 0) };
-              }).filter(o => o.keep > 0) : [];
-              const setListed = v => setP(x => ({ ...x, price_etsy: v ? String(v) : "", price_store: "", price_store_inr: "", price_ebay: "" }));
+              }).filter((o, i, all) => o.listed > 0 && (!cost || o.keep > 0) && all.findIndex(x => x.listed === o.listed) === i);
+              const setListed = v => setP(x => ({ ...x, price_etsy: v ? String(v) : "", ...ruled(v), price_ebay: "" }));
               const even = cost > 0 ? breakEven("etsy", "₹", cost) : 0;
               const big = { fontFamily: serif, fontSize: 26, color: C.ink, lineHeight: 1.1 };
               return (
@@ -806,8 +849,10 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                         <input inputMode="numeric" value={calcCost || ""} placeholder="0" onChange={e => { const v = e.target.value.replace(/[^\d]/g, ""); setCostLines([{ id: "c1", label: "The piece", amt: v }]); }}
                           style={{ width: 120, border: `1px solid ${C.border}`, borderRadius: 9, padding: "10px 10px", fontSize: 18, fontFamily: "inherit", background: C.surface, color: C.ink }} />
                       </label>}
+                  {pick3.length > 0 && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 10, lineHeight: 1.45 }}>
+                    {byEtsy ? <>From our own Etsy prices: {pool.length} similar {pool.length === 1 ? "piece" : "pieces"}, about <b style={{ color: C.ink }}>{inr(mid)}</b> a kilo.</> : "No similar piece of ours on Etsy to go by, so these are 3, 4 and 5 times what it cost."}</div>}
                   {pick3.length > 0 && (
-                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${pick3.length}, 1fr)`, gap: 8, marginTop: 14 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${pick3.length}, 1fr)`, gap: 8, marginTop: 8 }}>
                       {pick3.map(o => {
                         const on = etsyPrice === o.listed && !typedPay;
                         return (
@@ -815,7 +860,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                             style={{ textAlign: "center", padding: "12px 6px 11px", borderRadius: 14, cursor: "pointer", fontFamily: "inherit", border: `2.5px solid ${on ? C.green : C.border}`, background: on ? C.greenBg : C.surface, minHeight: 104 }}>
                             <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: .5, textTransform: "uppercase", color: on ? C.green : C.inkFaint }}>{on ? "✓ " : ""}{o.name}</div>
                             <div style={{ ...big, marginTop: 4 }}>{inr(o.paid)}</div>
-                            <div style={{ fontSize: 12, color: C.green, fontWeight: 700, marginTop: 5 }}>we keep {inr(o.keep)}</div>
+                            {cost > 0 && <div style={{ fontSize: 12, color: C.green, fontWeight: 700, marginTop: 5 }}>we keep {inr(o.keep)}</div>}
                           </button>
                         );
                       })}
@@ -835,9 +880,11 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                       <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 3, lineHeight: 1.5 }}>
                         {simpleKeep < 0 && even ? <>The customer has to pay at least <b>{inr(even)}</b> to cover the piece, the shipping and the fees. </> : cost > 0 ? "After the piece, the shipping and the marketplace's fees. " : ""}
                         {pickEtsy && <>Etsy shows {sale ? <><s>{inr(etsyPrice)}</s> {inr(etsyPays)} ({sale}% off)</> : inr(etsyPrice)}. </>}
-                        {pick.ebay && ebayUsd ? <>eBay {usd(ebayUsd)}. </> : null}
-                        {pick.store && storeUsd ? <>Earth Editions {usd(storeUsd)}, {inr(storeInr)} in India.</> : null}
+                        {pick.ebay && ebayUsd ? <>eBay the same, {usd(ebayUsd)}. </> : null}
+                        {pick.store && storeUsd ? <>Earth Editions {usd(storeUsd)} ({EE_UNDER_ETSY}% under Etsy), India {inr(storeInr)} ({INDIA_UNDER_USA}% under that).</> : null}
+                        {pick.store && storeInr > 0 && cost > 0 && (money4("store_in", storeInr, "₹")?.profit || 0) < 0 ? <b style={{ color: C.red }}> At the India price we lose {inr(-money4("store_in", storeInr, "₹").profit)}.</b> : null}
                       </div>
+                      <div style={{ fontSize: 12, color: C.inkMid, marginTop: 6 }}>Sir gets this price on Telegram to check when you save.</div>
                     </div>
                   )}
                   <button type="button" onClick={() => setShowWork(v => !v)} style={{ marginTop: 12, background: "none", border: "none", padding: 0, fontSize: 12.5, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit" }}>
