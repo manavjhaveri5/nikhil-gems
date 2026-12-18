@@ -459,6 +459,25 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     if (DEMO_MODE && !window.__allowMarketInDemo) return;
     runResearch("etsy");
   }, [simple, step]); // eslint-disable-line react-hooks/exhaustive-deps
+  /* The AI's opinion (Sir, 18 Dec 2026: "super smart"): one small call per
+     piece, once the other shops' prices are in. It is handed everything the
+     screen knows and answers with a price and a one-line reason; kept on the
+     listing, so opening the piece again doesn't ask twice. */
+  const aiAsked = useRef(false);
+  useEffect(() => {
+    if (!simple || step !== "price" || aiAsked.current || rs?.ai || rsBusy || !(rs?.etsy || rsErr)) return;
+    aiAsked.current = true;
+    if (DEMO_MODE && !window.__allowPriceAiInDemo) return;
+    const row = c => ({ title: String(c.title || "").slice(0, 90), kg: +(+c.kg).toFixed(3), pays_inr: Math.round(c.price_etsy * (1 - sale / 100)), sold: !!c.sold,
+      same_lot: !!form.linked_stock_id && c.linked_stock_id === form.linked_stock_id });
+    fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "price_ai",
+      piece: { title: form.title, stone: form.material, shape: form.shape, size: form.size, mm: [form.width, form.height, form.depth].filter(Boolean).join(" x "), unit: form.dim_unit || "mm", weight_kg: weightKg || 0, one_of_a_kind: form.type !== "repeatable" },
+      cost_inr: cost || 0, shipping_inr: ship || 0, etsy_fee: FEES.etsy, usd_inr: rate,
+      ours: comparables.filter(c => c.kg > 0 && c.price_etsy > 0).slice(0, 20).map(row),
+      market: (rs?.etsy?.items || []).slice(0, 12).map(x => ({ title: String(x.title || "").slice(0, 110), price: x.price, currency: x.currency })) }) })
+      .then(r => r.json()).then(d => { if (+d?.pays_inr > 0) setRs(x => ({ ...(x || {}), ai: { pays: Math.round(+d.pays_inr), reason: String(d.reason || "").slice(0, 220), at: new Date().toISOString() } })); })
+      .catch(() => {});
+  }, [simple, step, rsBusy, rs?.etsy, rsErr]); // eslint-disable-line react-hooks/exhaustive-deps
   const canNext = step === "photos" ? mg?.keep.length > 0 : step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : step === "price" ? !priceStop : true;
 
   // One platform at a time from the last step: publish it, then link to it live.
@@ -497,7 +516,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
       ...mergeFields(),
       ...(p.weight ? { weight: p.weight } : {}),
       stock_exception: stockException(),
-      ...variantsPatch(), ...costPatch(), ...(rs ? { price_research: rs } : {}),
+      ...variantsPatch(), ...costPatch(), ...(rs ? { price_research: rs } : {}), ...checkPatch(),
   });
   const apply = async (live, liveKeys = []) => {
     let go = null;
@@ -512,7 +531,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
       price_store: p.price_store, price_store_inr: p.price_store_inr,
       price_trade: p.price_trade,
       ...(p.weight ? { weight: p.weight } : {}),
-      ...variantsPatch(), ...costPatch(), ...(rs ? { price_research: rs } : {}),
+      ...variantsPatch(), ...costPatch(), ...(rs ? { price_research: rs } : {}), ...checkPatch(),
     };
     /* A platform it's already on but unticked here ("EarthEditions only",
        say) is left alone by this save. It used to be synced anyway, because
@@ -544,6 +563,13 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   /* A price set on the simple screen goes to Sir on Telegram to look over
      (he asked, 18 Dec 2026): once per price, never from the demo, and a
      failed message never holds up the save. */
+  /* And it waits for him: the listing carries the price as "waiting" with the
+     sums it was set on, which Photos lists for him to approve or change. His
+     own prices wait too (the team prices from his profile as well). */
+  const checkPatch = () => !simple || !etsyPrice || String(etsyPrice) === String(+form.price_etsy || "") ? {} : { price_check: {
+    status: "waiting", at: new Date().toISOString(), listed: etsyPrice, pays: etsyPays, sale, cost, ship, keep: simpleKeep,
+    ebay_usd: pick.ebay ? ebayUsd : 0, ee_usd: pick.store ? storeUsd : 0, india_inr: pick.store ? storeInr : 0,
+    ai_pays: rs?.ai?.pays || 0, ai_reason: rs?.ai?.reason || "" } };
   const asked = useRef("");
   const askReview = () => {
     if (!simple || !etsyPrice || String(etsyPrice) === String(+form.price_etsy || "") || asked.current === String(etsyPrice)) return;
@@ -877,6 +903,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                 ven.length && { key: "ven", label: "Same vendor", paid: perKg(venNear.length ? venNear : ven) * weightKg, w: 3, color: "#B0611A" },
                 byEtsy && { key: "own", label: "Our Etsy", paid: mid * off * weightKg, w: 2, color: "#F1641E" },
                 mkPaid.length && { key: "mkt", label: "Other shops", paid: mkPaid[1], w: 2, color: "#2B6CB0" },
+                rs?.ai?.pays > 0 && { key: "ai", label: "AI", paid: rs.ai.pays, w: 3, color: "#0F766E" },
               ].filter(Boolean);
               const costPaid = cost > 0 ? (cost * 4 + ship) / (1 - FEES.etsy) : 0;
               const evenAt = cost > 0 ? breakEven("etsy", "₹", cost) : 0;
@@ -935,6 +962,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                       ))}
                     </div>
                     {rsBusy !== "etsy" && why && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 8, lineHeight: 1.45 }}>{why}{mkNote ? ` ${mkNote}` : ""}</div>}
+                    {rs?.ai?.reason && <div style={{ fontSize: 12.5, color: C.ink, marginTop: 6, lineHeight: 1.45, background: "#E6F4F1", borderRadius: 9, padding: "8px 10px" }}><b>AI:</b> {rs.ai.reason}</div>}
                   </>}
                   <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14, flexWrap: "wrap" }}>
                     <span style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{suggest > 0 ? "Or type what the customer pays" : "Type what the customer pays"}</span>

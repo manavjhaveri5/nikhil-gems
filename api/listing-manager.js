@@ -2146,6 +2146,29 @@ async function listingHandler(req, res) {
   /* A price set on the simple price screen (Photos → Start listing): Sir gets
      it on Telegram to look over. Any signed-in user; the text is built here
      from the numbers, so nothing free-form is relayed beyond the title. */
+  if (action === "price_ai") {
+    const b = body || {};
+    const facts = JSON.stringify({ piece: b.piece, cost_inr: +b.cost_inr || 0, shipping_inr: +b.shipping_inr || 0, etsy_fee: +b.etsy_fee || .3, usd_inr: +b.usd_inr || 88,
+      our_etsy_listings: (Array.isArray(b.ours) ? b.ours : []).slice(0, 20), other_shops: (Array.isArray(b.market) ? b.market : []).slice(0, 12) }).slice(0, 9000);
+    const prompt = `You price mineral specimens and crystals for an Indian seller's Etsy shop (buyers mostly in the US). Decide what the customer should pay for ONE piece, in Indian rupees.
+
+Facts (JSON): ${facts}
+
+How to think:
+- "our_etsy_listings" are the seller's own prices (pays_inr is what a buyer pays). Rows with same_lot true come from the same lot and matter most: price this piece at a similar rate for its weight, unless one row is plainly an outlier, which you ignore.
+- Price per kilo falls as pieces get heavier, so lean on pieces of similar weight or size.
+- "other_shops" are competitors' asking prices (their currency; usd_inr converts dollars). Compare only pieces of similar size and quality as far as the titles tell; ignore lots, tumbled stones, jewellery and anything clearly different.
+- The seller pays cost_inr for the piece, shipping_inr to post it and etsy_fee of the price in fees. Never go below a price that leaves a profit.
+- A one-of-a-kind display specimen can carry a premium over a plain piece of the same weight.
+
+Answer with JSON only: {"pays_inr": number, "reason": "one plain sentence, under 30 words, saying what the price leans on"}`;
+    try {
+      const out = await aiJson(prompt, 300);
+      const pays = Math.round(+out?.pays_inr || 0);
+      if (!(pays > 0)) return res.status(502).json({ error: "The AI gave no price." });
+      return res.json({ ok: true, pays_inr: pays, reason: String(out.reason || "").slice(0, 240) });
+    } catch (e) { return res.status(502).json({ error: e.message || String(e) }); }
+  }
   if (action === "price_review") {
     const n = v => Math.round(+v || 0), inr = v => `₹${n(v).toLocaleString("en-IN")}`, usd = v => `$${n(v).toLocaleString("en-US")}`;
     if (!n(body.listed)) return res.status(400).json({ error: "no price" });

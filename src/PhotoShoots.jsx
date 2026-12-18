@@ -37,7 +37,7 @@ import { KEYS } from "./constants.js";
 import { markStockFromListing } from "./stockMarks.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
-  findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
+  findLiveClips, processFile, warmVideo, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
@@ -606,9 +606,23 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
         // Uploaded to Etsy and waiting its turn in the queue: as good as listed, it goes live by itself.
         queued: k.status !== "active" && !!l.platforms?.[c.key]?.queued_at }));
     const was = JSON.stringify(d.listed || []), now = JSON.stringify(listed);
-    if (was !== now) setDetail(g, { listed, listed_at: listed.length ? new Date().toISOString() : "" });
+    // The price set on it, and whether Sir has looked at it yet.
+    const pc = l.price_check ? { ...l.price_check, title: l.title || "", weight: l.weight || "" } : null;
+    const pcNew = JSON.stringify(pc) !== JSON.stringify(d.price_check || null);
+    if (was !== now || pcNew) setDetail(g, { ...(was !== now ? { listed, listed_at: listed.length ? new Date().toISOString() : "" } : {}), ...(pcNew ? { price_check: pc } : {}) });
   };
   const checkedOnce = useRef(false);
+  useEffect(() => { warmVideo(); }, []);
+  /* A price waiting for Sir: approved here in one tap. The listing keeps who
+     said yes and when; the piece's card and its green square drop the mark. */
+  const approvePrice = async g => {
+    const d = detailsRef.current[g.id] || {};
+    if (!d.listing_id || !d.price_check) return;
+    const ok = { ...d.price_check, status: "ok", ok_by: who || "", ok_at: new Date().toISOString() };
+    setDetail(g, { price_check: ok });
+    try { const l = await getListingRow(d.listing_id); if (l) await upsertItemK(LISTINGS_KEY, { ...l, price_check: { ...(l.price_check || {}), ...ok } }); }
+    catch (e) { setDetail(g, { price_check: d.price_check }); flash(`Couldn't save that: ${e.message || e}`); }
+  };
   useEffect(() => {
     if (!shoot || checkedOnce.current || !groups.length) return;
     checkedOnce.current = true;
@@ -837,6 +851,38 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
         {/* Finished pieces (on sale, queued for Etsy, or put onto a listing we had) fold
             into green squares, a grid that grows as the shoot gets done. A click opens the
             full card again, where it was. */}
+        {/* Prices the team has set, waiting for Sir: one row each, approve or change. */}
+        {!sort.active && (() => {
+          const wait = groups.filter(g => details[g.id]?.price_check?.status === "waiting");
+          if (!wait.length) return null;
+          const rs = v => `₹${Math.round(+v || 0).toLocaleString("en-IN")}`;
+          return (
+            <div style={{ marginBottom: 14, background: C.amberBg, border: `1.5px solid ${C.amber}`, borderRadius: 14, padding: mob ? "12px 10px" : "14px 16px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+                <div style={{ fontSize: 15, fontWeight: 800, color: C.ink, flex: 1, minWidth: 160 }}>Prices to check · {wait.length}</div>
+                {wait.length > 1 && <button onClick={() => wait.forEach(approvePrice)} style={btn(C.green, "#fff", { padding: "9px 14px", fontSize: 13 })}>✓ Approve all {wait.length}</button>}
+              </div>
+              {wait.map(g => {
+                const d = details[g.id] || {}, pc = d.price_check, f = orderedPhotos(g, d)[0];
+                return (
+                  <div key={g.id} style={{ display: "flex", alignItems: "center", gap: 10, background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 8, marginTop: 6, flexWrap: "wrap" }}>
+                    {f && <img src={f.thumb || shownUrl(f, d)} alt="" loading="lazy" style={{ width: 58, height: 58, objectFit: "cover", borderRadius: 9, flex: "none" }} />}
+                    <div style={{ flex: "1 1 170px", minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{g.n}. {pc.title || d.note || "Piece"}</div>
+                      <div style={{ fontSize: 20, fontWeight: 800, color: C.ink, lineHeight: 1.25 }}>{rs(pc.pays)} <span style={{ fontSize: 12, fontWeight: 700, color: pc.keep < 0 ? C.red : C.green }}>{pc.cost ? (pc.keep < 0 ? `we lose ${rs(-pc.keep)}` : `we keep ${rs(pc.keep)}`) : "no cost on its card"}</span></div>
+                      <div style={{ fontSize: 11.5, color: C.inkMid, lineHeight: 1.4 }}>
+                        {[pc.weight, pc.cost ? `cost ${rs(pc.cost)}` : "", pc.ai_pays ? `AI says ${rs(pc.ai_pays)}` : "", pc.ee_usd ? `EE $${pc.ee_usd}` : "", pc.india_inr ? `India ${rs(pc.india_inr)}` : ""].filter(Boolean).join(" · ")}</div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flex: mob ? "1 1 100%" : "none" }}>
+                      <button onClick={() => approvePrice(g)} style={btn(C.green, "#fff", { flex: 1, padding: "10px 16px", fontSize: 14 })}>✓ OK</button>
+                      <button onClick={() => startListing(g)} style={ghost({ flex: 1, padding: "10px 14px", fontSize: 13 })}>Change</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })()}
         {!sort.active && groups.some(g => isDone(g) && !unfolded.has(g.id)) && (
           <div className="ng-done" style={{ marginBottom: 12 }}>
             <div style={{ fontSize: 11.5, fontWeight: 800, color: C.green, textTransform: "uppercase", letterSpacing: .6, marginBottom: 6 }}>
@@ -850,6 +896,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
                     style={{ position: "relative", aspectRatio: "1 / 1", padding: 0, border: `2.5px solid ${C.green}`, borderRadius: 12, overflow: "hidden", background: C.greenBg, cursor: "pointer", fontFamily: "inherit", animation: "ng-fold .35s ease" }}>
                     {f && <img src={f.thumb || shownUrl(f, d)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}
                     <span style={{ position: "absolute", top: 5, left: 5, background: C.green, color: "#fff", borderRadius: 10, padding: "1px 7px", fontSize: 11, fontWeight: 800 }}>✓ {g.n}</span>
+                    {d.price_check?.pays > 0 && <span title={d.price_check.status === "waiting" ? "Price waiting for Sir" : "Price approved"} style={{ position: "absolute", top: 5, right: 5, background: d.price_check.status === "waiting" ? C.amber : "rgba(20,60,35,.82)", color: "#fff", borderRadius: 10, padding: "1px 6px", fontSize: 10.5, fontWeight: 800 }}>₹{Math.round(d.price_check.pays).toLocaleString("en-IN")}</span>}
                     <span style={{ position: "absolute", left: 0, right: 0, bottom: 0, background: "rgba(20,60,35,.82)", color: "#fff", fontSize: 10, fontWeight: 700, padding: "3px 5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {d.merged ? "Updated" : on.join(", ") || "Listed"}</span>
                   </button>

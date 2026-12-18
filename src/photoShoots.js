@@ -208,8 +208,16 @@ function videoMeta(blob, grab = false) {
 }
 export const videoDuration = async file => (await videoMeta(file)).dur;
 
+/* Fetch the video part while the page is fresh, so an update that lands
+   mid-shoot can't take it away before the first video is added. */
+export const warmVideo = () => import("./videoLab.js").catch(() => {});
+
 export async function prepareVideo(file, onProgress) {
   const { videoTo1080 } = await import("./videoLab.js");
+  /* The ERP was updated while this tab stayed open: the video part of the old
+     version is gone from the server, and what comes back is an empty stand-in
+     (this read "s is not a function"). Say what to do instead. */
+  if (typeof videoTo1080 !== "function") throw new Error("the ERP was updated while this tab was open. Reload the page, then add this video again");
   const out = await videoTo1080(file, { onProgress });
   const meta = await videoMeta(out, true);
   return { full: { blob: out, w: meta.w || 0, h: meta.h || 0 }, thumb: meta.frame, dur: meta.dur };
