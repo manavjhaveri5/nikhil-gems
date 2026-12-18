@@ -175,7 +175,7 @@ const stockFlags=s=>{
   const st={};
   // Etsy/Online is one market covering the web channels, so it can only ever mean
   // "meant to go online" — the listing itself is what makes it solid.
-  if(s?.postedEtsy) st.etsy="live"; else if(at(/etsy|online/)) st.etsy="planned";
+  if(s?.postedEtsy) st.etsy="live"; else if(s?._etsyQueued||at(/etsy|online/)) st.etsy="planned";
   if(s?.postedEbay) st.ebay="live";
   if(at(/tucson/)) st.tucson="live";
   if(at(/denver/)) st.denver="live";
@@ -6642,6 +6642,33 @@ function StockApp({onHome,onCreateInvoiceFromStock,onViewBill,startStockId,onSto
     });
     return map;
   },[lmListings,stock]);
+  /* A card's own listings (Listing Manager links them by linked_stock_id): a
+     card whose listing is on Etsy or eBay shows as listed there, and one whose
+     listing has photos shows as photographed, without anyone ticking the card
+     (Sir, 18 Dec 2026: a piece listed from Photos showed neither). An Etsy
+     draft waiting in the queue counts as planned for Etsy. Shown only: the
+     card itself is not rewritten. */
+  const lmByStock=useMemo(()=>{
+    const map=new Map();
+    (Array.isArray(lmListings)?lmListings:[]).forEach(l=>{
+      const id=l&&!l.deleted&&String(l.linked_stock_id||l.stockId||"");
+      if(!id)return;
+      const e=map.get(id)||{};
+      const pl=l.platforms||{};
+      if(pl.etsy?.status==="active"||pl.etsy_ee?.status==="active")e.etsy=true;
+      else if((pl.etsy?.listing_id&&pl.etsy?.queued_at)||(pl.etsy_ee?.listing_id&&pl.etsy_ee?.queued_at))e.queued=true;
+      if(pl.ebay?.status==="active")e.ebay=true;
+      if((l.images||[]).length)e.photos=true;
+      map.set(id,e);
+    });
+    return map;
+  },[lmListings]);
+  const withLm=s=>{
+    const e=s&&lmByStock.get(String(s.id));
+    if(!e)return s;
+    const add={...(e.etsy&&!s.postedEtsy?{postedEtsy:true}:{}),...(e.ebay&&!s.postedEbay?{postedEbay:true}:{}),...(e.photos&&!s.photographed?{photographed:true}:{}),...(e.queued&&!e.etsy&&!s.postedEtsy?{_etsyQueued:true}:{})};
+    return Object.keys(add).length?{...s,...add}:s;
+  };
   const lmForBox=loc=>loc?lmByBox.get(stripBoxPrefix(normBox(loc))):null;
   const lmSummary=lm=>Object.entries(lm.counts).map(([p,n])=>`${n} ${p}`).join(" · ");
   const [markSoldItem,setMarkSoldItem]=useState(null);
@@ -9107,7 +9134,7 @@ Pick productType from: ${PRODUCT_TYPES.join(", ")}. Reply ONLY: {"productType":"
 
                   <style>{`.stk-float{position:fixed;left:16px;top:96px;width:216px;max-height:calc(100vh - 112px);overflow-y:auto;z-index:60;display:flex;flex-direction:column;gap:8px}.stk-float button.bs,.stk-float button.bp{width:100%;justify-content:center;text-align:center}.stk-float select{width:100%}.stk-card .stk-act{opacity:0;transform:translateY(3px);transition:opacity .18s,transform .18s}.stk-card:hover .stk-act{opacity:1;transform:none}.stk-card .stk-img{transition:transform .6s cubic-bezier(.2,.7,.2,1)}.stk-card:hover .stk-img{transform:scale(1.045)}.stk-card .stk-ib:hover,.stk-card .stk-act a:hover,.stk-card .stk-act button:hover{background:rgba(26,19,8,.07)!important}@media (hover:none){.stk-card .stk-act{opacity:1;transform:none}}.stk-pile .stk-back{transition:transform .35s cubic-bezier(.2,.7,.2,1)}.stk-pile .stk-back1{transform:translate(6px,8px) rotate(2.2deg)}.stk-pile .stk-back2{transform:translate(-5px,13px) rotate(-2.4deg)}.stk-pile:hover .stk-back1{transform:translate(14px,10px) rotate(4.5deg)}.stk-pile:hover .stk-back2{transform:translate(-12px,16px) rotate(-4.5deg)}.stk-pile .stk-top{transition:transform .25s,box-shadow .25s}.stk-pile:hover .stk-top{transform:translateY(-3px)}.stk-pile .stk-act{opacity:0;transition:opacity .18s}.stk-pile:hover .stk-act{opacity:1}.stk-pile .stk-img{transition:transform .6s cubic-bezier(.2,.7,.2,1)}.stk-pile:hover .stk-img{transform:scale(1.045)}@media (hover:none){.stk-pile .stk-act{opacity:1}}`}</style>
                   <div style={{display:"grid",gridTemplateColumns:mob?"repeat(2,1fr)":"repeat(auto-fill,minmax(220px,1fr))",gap:mob?10:18,marginLeft:selectMode&&!mob?236:0,transition:"margin-left .2s"}}>
-                  {(()=>{const stkCard=(s,idx)=>{
+                  {(()=>{const stkCard=(s0,idx)=>{const s=withLm(s0);
                     const isSel=selectedIds.has(s.id);
                     const age=daysSince(s.addedDate);
                     const isFutureDate=age!=null&&age<0;
