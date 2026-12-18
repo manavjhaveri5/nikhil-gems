@@ -264,6 +264,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     mutate(s => ({ ...s, status: "uploading", live_skipped: (s.live_skipped || 0) + live.size }), { now: true });
     setJob({ total: todo.length, done: 0, failed: [], now: {}, note: live.size ? `${live.size} Live Photo clip${live.size === 1 ? "" : "s"} left out` : "" });
     let next = 0, sinceSave = 0;
+    const ticks = {};
     stopRef.current = false;
     /* Dropped as folders, one per piece: the folders are the pieces, as the files
        come in and not only at the end, so there is nothing to sort or number.
@@ -278,7 +279,13 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
         const f = todo[next++];
         try {
           const rec = await processFile(shootRef.current.id, f, {
-            onStep: (step, p) => setJob(j => j && ({ ...j, now: { ...j.now, [slot]: { name: f.name, step, p } } })),
+            // A few updates a second: every one redraws the screen, and two uploads tick many times a second.
+            onStep: (step, p) => {
+              const last = ticks[slot] || {}, t = Date.now();
+              if (last.name === f.name && last.step === step && t - last.t < 400 && !(p >= 1)) return;
+              ticks[slot] = { name: f.name, step, t };
+              setJob(j => j && ({ ...j, now: { ...j.now, [slot]: { name: f.name, step, p } } }));
+            },
           });
           mutate(s => byFolders({ ...s, files: orderFiles([...(s.files || []), rec]) }));
           if (++sinceSave >= 6) { sinceSave = 0; await flushSave(); }
@@ -309,7 +316,15 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
   }, [job]);
 
   /* ── Pieces ── */
-  const groups = useMemo(() => shoot ? groupsOf(shoot) : [], [shoot]);
+  /* A piece keeps the same object while nothing about it changed, so its card
+     isn't drawn again every time something else on the screen moves. */
+  const lastGroups = useRef([]);
+  const groups = useMemo(() => {
+    const old = new Map(lastGroups.current.map(g => [g.id, g]));
+    const out = (shoot ? groupsOf(shoot) : []).map(g => { const o = old.get(g.id); return o && o.n === g.n && o.files.length === g.files.length && o.files.every((f, i) => f === g.files[i]) ? o : g; });
+    lastGroups.current = out;
+    return out;
+  }, [shoot]);
   const statusOf = g => details[g.id]?.status || shoot?.groupStatus?.[g.id] || "suggested";
   const lockedFile = useMemo(() => {
     const m = new Set();
@@ -994,8 +1009,8 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
           <React.Fragment key={g.id}>
             {isDone(g) && <div id={`piece-${g.id}`} style={{ display: "flex", justifyContent: "flex-end", marginBottom: 4 }}>
               <button onClick={() => unfold(g.id, false)} style={{ ...ghost({ padding: "3px 10px", fontSize: 11.5 }), color: C.green, borderColor: C.green }}>▣ Fold piece {g.n} back</button></div>}
-            <PieceCard done={isDone(g)} g={g} d={details[g.id] || {}} status={statusOf(g)} busy={busyGroup === g.id}
-              shoot={shoot} stock={stock} loadStock={loadStock} cards={cards}
+            <FastPieceCard done={isDone(g)} g={g} d={details[g.id] || NO_DETAIL} status={statusOf(g)} busy={busyGroup === g.id}
+              stock={stock} loadStock={loadStock} cards={cards}
               onSplit={toggleBreak} onSep={toggleSep} onUnused={f => setUnused(f, true)} onPreview={setPreview}
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
               noVideo={noVideo(g, details[g.id] || {})} isAdmin={isAdmin} videoBusy={videoBusy.startsWith(g.id) ? (videoBusy.split("|")[1] || "…") : ""} onAddVideo={f => addVideoTo(g, f)}
@@ -1132,6 +1147,24 @@ function Thumb({ f, size = TH, dim, onClick, cover }) {
       {f.kind === "video" && <div style={{ position: "absolute", left: 4, bottom: 4, background: "rgba(0,0,0,.65)", color: "#fff", fontSize: 10, fontWeight: 700, borderRadius: 4, padding: "1px 5px" }}>▶ {f.dur ? `${Math.round(f.dur)}s` : ""}</div>}
     </div>
   );
+}
+
+/* The piece cards were all drawn again on every keystroke and every upload
+   tick (Sir, 18 Dec 2026: "photos module lagging"): a shoot of 40 pieces is
+   some 500 photos. FastPieceCard draws a card again only when what it shows
+   has changed. Its buttons always call the newest handlers, through `latest`,
+   so a card left alone never acts on an old copy of the shoot. */
+const NO_DETAIL = Object.freeze({});
+const PieceCardMemo = React.memo(props => <PieceCard {...props} />);
+function FastPieceCard(props) {
+  const latest = useRef(props); latest.current = props;
+  const fns = useRef({});
+  const out = {};
+  for (const k in props) {
+    if (typeof props[k] === "function") out[k] = fns.current[k] || (fns.current[k] = (...a) => latest.current[k]?.(...a));
+    else out[k] = props[k];
+  }
+  return <PieceCardMemo {...out} />;
 }
 
 export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", onAddVideo, onWaiveVideo, done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
