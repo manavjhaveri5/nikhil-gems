@@ -549,7 +549,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     if (!simple || !etsyPrice || String(etsyPrice) === String(+form.price_etsy || "") || asked.current === String(etsyPrice)) return;
     asked.current = String(etsyPrice);
     if (DEMO_MODE && !window.__allowPriceAskInDemo) return;
-    const like = comparables.filter(c => c.kg > 0 && c.price_etsy > 0);
+    const like = comparables.filter(c => c.kg > 0 && c.price_etsy > 0 && weightKg > 0 && c.kg >= weightKg / 2 && c.kg <= weightKg * 2);
     fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "price_review",
       id: form.id || "", title: form.title || "", weight_kg: weightKg || 0, cost, ship, sale, listed: etsyPrice, pays: etsyPays, keep: simpleKeep,
       ebay_usd: pick.ebay ? ebayUsd : 0, ee_usd: pick.store ? storeUsd : 0, india_inr: pick.store ? storeInr : 0,
@@ -841,7 +841,8 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                  go by, 3, 4 and 5 times the cost as before. A price that loses
                  money is never offered. */
               const like = comparables.filter(c => c.kg > 0 && c.price_etsy > 0);
-              const pool = like.filter(c => c.sameShape).length >= 2 ? like.filter(c => c.sameShape) : like;
+              const near = like.filter(c => weightKg > 0 && c.kg >= weightKg / 2 && c.kg <= weightKg * 2);
+              const pool = near.filter(c => c.sameShape).length >= 2 ? near.filter(c => c.sameShape) : near.length >= 2 ? near : [];
               const rates = pool.map(c => c.price_etsy / c.kg).sort((x, y) => x - y);
               const at = q => rates[Math.min(rates.length - 1, Math.max(0, Math.round(q * (rates.length - 1))))];
               const mid = rates.length ? at(.5) : 0;
@@ -856,19 +857,20 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               const mk = (rs?.etsy?.items || []).map(x => ({ inr: (+x.price || 0) * (x.currency === "INR" ? 1 : (MKT_USD[x.currency] || 0) * rate), mm: titleMm(x.title), kg: titleKg(x.title) })).filter(x => x.inr > 0);
               const q = (arr, f) => { const v = [...arr].sort((x, y) => x - y); return v[Math.round(f * (v.length - 1))]; };
               const sized = ourMm ? mk.filter(x => x.mm && x.mm >= ourMm * .6 && x.mm <= ourMm * 1.6) : [];
-              const weighed = weightKg ? mk.filter(x => x.kg > 0) : [];
+              const weighed = weightKg ? mk.filter(x => x.kg >= weightKg / 2 && x.kg <= weightKg * 2) : [];
               let mkPaid = [], mkNote = "";
               if (sized.length >= 3) { const v = sized.map(x => x.inr); mkPaid = [q(v, .25), q(v, .5), q(v, .75)]; mkNote = `${sized.length} pieces about this size in other Etsy shops sell for ${inr(q(v, 0))} to ${inr(q(v, 1))}.`; }
-              else if (weighed.length >= 3) { const v = weighed.map(x => x.inr / x.kg); mkPaid = [q(v, .25), q(v, .5), q(v, .75)].map(r => r * weightKg); mkNote = `${weighed.length} similar pieces in other Etsy shops sell at about ${inr(q(v, .5))} a kilo.`; }
+              else if (weighed.length >= 3) { const v = weighed.map(x => x.inr / x.kg); mkPaid = [q(v, .25), q(v, .5), q(v, .75)].map(r => r * weightKg); mkNote = `${weighed.length} pieces of about this weight in other Etsy shops sell at about ${inr(q(v, .5))} a kilo.`; }
               else if (mk.length >= 3) { const v = mk.map(x => x.inr); mkPaid = [q(v, .25), q(v, .5), q(v, .75)]; mkNote = `${mk.length} similar pieces in other Etsy shops sell for ${inr(q(v, 0))} to ${inr(q(v, 1))} (sizes not known, so a rough guide).`; }
               const mkSteps = mkPaid.length ? ["Low", "Usual", "High"].map((n, i) => [n, mkPaid[i] / (1 - sale / 100)]) : [];
               const costSteps = cost > 0 ? [["Low", 3], ["Usual", 4], ["High", 5]].map(([n, k]) => [n, (cost * k + ship) / (1 - FEES.etsy) / (1 - sale / 100)]) : [];
               const made = st => st.map(([name, v]) => {
-                const listed = Math.round(v / 10) * 10, paid = Math.round(listed * (1 - sale / 100));
+                const raw = v * (1 - sale / 100), unit = raw >= 20000 ? 500 : raw >= 2000 ? 50 : 10;
+                const paid = Math.round(raw / unit) * unit, listed = +listedFor(paid) || 0;
                 const m = money4("etsy", paid, "₹");
                 return { name, listed, paid, keep: Math.round(m?.profit || 0), shipPaid: Math.round(m?.shipPaid || 0) };
               }).filter((o, i, all) => o.listed > 0 && (!cost || o.keep > 0) && all.findIndex(x => x.listed === o.listed) === i);
-              const tries = [[made(mkSteps), mkNote], [made(ownSteps), byEtsy ? `From our own Etsy prices: ${pool.length} similar ${pool.length === 1 ? "piece" : "pieces"}, about ${inr(mid)} a kilo.` : ""], [made(costSteps), "Nothing similar found to go by, so these are 3, 4 and 5 times what it cost, plus the posting and Etsy's fees."]];
+              const tries = [[made(mkSteps), mkNote], [made(ownSteps), byEtsy ? `From our own Etsy prices: ${pool.length} pieces of about this weight, about ${inr(mid)} a kilo.` : ""], [made(costSteps), "Nothing similar found to go by, so these are 3, 4 and 5 times what it cost, plus the posting and Etsy's fees."]];
               const [pick3, basis] = tries.find(t => t[0].length) || [[], ""];
               const ownLine = pick3 === tries[0][0] && byEtsy ? ` Ours on Etsy: about ${inr(mid)} a kilo, so ${inr(Math.round(mid * weightKg * (1 - sale / 100) / 10) * 10)} for this one.` : "";
               const setListed = v => setP(x => ({ ...x, price_etsy: v ? String(v) : "", ...ruled(v), price_ebay: "" }));
