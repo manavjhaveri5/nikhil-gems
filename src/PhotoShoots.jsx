@@ -607,7 +607,13 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
         queued: k.status !== "active" && !!l.platforms?.[c.key]?.queued_at }));
     const was = JSON.stringify(d.listed || []), now = JSON.stringify(listed);
     // The price set on it, and whether Sir has looked at it yet.
-    const pc = l.price_check ? { ...l.price_check, title: l.title || "", weight: l.weight || "" } : null;
+    /* Pieces priced before prices waited for him (Sir, 18 Dec 2026: "add them"):
+       a recent shoot's priced listing with no check on it yet waits too, shown
+       at its Etsy listed price since the sums weren't kept then. */
+    const recent = String(shootRef.current?.created_at || "") >= "2026-12-08";
+    const pc = l.price_check ? { ...l.price_check, title: l.title || "", weight: l.weight || "" }
+      : recent && +l.price_etsy > 0 ? { status: "waiting", legacy: true, listed: +l.price_etsy, pays: 0, ee_usd: +l.price_store || 0, india_inr: +l.price_store_inr || 0, ebay_usd: +l.price_ebay || 0, title: l.title || "", weight: l.weight || "" }
+      : null;
     const pcNew = JSON.stringify(pc) !== JSON.stringify(d.price_check || null);
     if (was !== now || pcNew) setDetail(g, { ...(was !== now ? { listed, listed_at: listed.length ? new Date().toISOString() : "" } : {}), ...(pcNew ? { price_check: pc } : {}) });
   };
@@ -869,9 +875,11 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
                     {f && <img src={f.thumb || shownUrl(f, d)} alt="" loading="lazy" style={{ width: 58, height: 58, objectFit: "cover", borderRadius: 9, flex: "none" }} />}
                     <div style={{ flex: "1 1 170px", minWidth: 0 }}>
                       <div style={{ fontSize: 12.5, fontWeight: 700, color: C.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{g.n}. {pc.title || d.note || "Piece"}</div>
-                      <div style={{ fontSize: 20, fontWeight: 800, color: C.ink, lineHeight: 1.25 }}>{rs(pc.pays)} <span style={{ fontSize: 12, fontWeight: 700, color: pc.keep < 0 ? C.red : C.green }}>{pc.cost ? (pc.keep < 0 ? `we lose ${rs(-pc.keep)}` : `we keep ${rs(pc.keep)}`) : "no cost on its card"}</span></div>
+                      <div style={{ fontSize: 20, fontWeight: 800, color: C.ink, lineHeight: 1.25 }}>{rs(pc.pays || pc.listed)} {pc.legacy
+                        ? <span style={{ fontSize: 12, fontWeight: 700, color: C.inkMid }}>listed on Etsy, before any sale</span>
+                        : <span style={{ fontSize: 12, fontWeight: 700, color: pc.keep < 0 ? C.red : C.green }}>{pc.cost ? (pc.keep < 0 ? `we lose ${rs(-pc.keep)}` : `we keep ${rs(pc.keep)}`) : "no cost on its card"}</span>}</div>
                       <div style={{ fontSize: 11.5, color: C.inkMid, lineHeight: 1.4 }}>
-                        {[pc.weight, pc.cost ? `cost ${rs(pc.cost)}` : "", pc.ai_pays ? `AI says ${rs(pc.ai_pays)}` : "", pc.ee_usd ? `EE $${pc.ee_usd}` : "", pc.india_inr ? `India ${rs(pc.india_inr)}` : ""].filter(Boolean).join(" · ")}</div>
+                        {[pc.weight, pc.cost ? `cost ${rs(pc.cost)}` : "", pc.ai_pays ? `AI says ${rs(pc.ai_pays)}` : "", pc.ebay_usd ? `eBay $${pc.ebay_usd}` : "", pc.ee_usd ? `EE $${pc.ee_usd}` : "", pc.india_inr ? `India ${rs(pc.india_inr)}` : ""].filter(Boolean).join(" · ")}</div>
                     </div>
                     <div style={{ display: "flex", gap: 6, flex: mob ? "1 1 100%" : "none" }}>
                       <button onClick={() => approvePrice(g)} style={btn(C.green, "#fff", { flex: 1, padding: "10px 16px", fontSize: 14 })}>✓ OK</button>
@@ -896,7 +904,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
                     style={{ position: "relative", aspectRatio: "1 / 1", padding: 0, border: `2.5px solid ${C.green}`, borderRadius: 12, overflow: "hidden", background: C.greenBg, cursor: "pointer", fontFamily: "inherit", animation: "ng-fold .35s ease" }}>
                     {f && <img src={f.thumb || shownUrl(f, d)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}
                     <span style={{ position: "absolute", top: 5, left: 5, background: C.green, color: "#fff", borderRadius: 10, padding: "1px 7px", fontSize: 11, fontWeight: 800 }}>✓ {g.n}</span>
-                    {d.price_check?.pays > 0 && <span title={d.price_check.status === "waiting" ? "Price waiting for Sir" : "Price approved"} style={{ position: "absolute", top: 5, right: 5, background: d.price_check.status === "waiting" ? C.amber : "rgba(20,60,35,.82)", color: "#fff", borderRadius: 10, padding: "1px 6px", fontSize: 10.5, fontWeight: 800 }}>₹{Math.round(d.price_check.pays).toLocaleString("en-IN")}</span>}
+                    {(d.price_check?.pays || d.price_check?.listed) > 0 && <span title={d.price_check.status === "waiting" ? "Price waiting for Sir" : "Price approved"} style={{ position: "absolute", top: 5, right: 5, background: d.price_check.status === "waiting" ? C.amber : "rgba(20,60,35,.82)", color: "#fff", borderRadius: 10, padding: "1px 6px", fontSize: 10.5, fontWeight: 800 }}>₹{Math.round(d.price_check.pays || d.price_check.listed).toLocaleString("en-IN")}</span>}
                     <span style={{ position: "absolute", left: 0, right: 0, bottom: 0, background: "rgba(20,60,35,.82)", color: "#fff", fontSize: 10, fontWeight: 700, padding: "3px 5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {d.merged ? "Updated" : on.join(", ") || "Listed"}</span>
                   </button>
