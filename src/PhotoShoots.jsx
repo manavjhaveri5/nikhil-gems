@@ -420,13 +420,22 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     } catch (e) { if (!/not run in the demo/.test(e.message)) flash(`AI couldn't name the pieces (${String(e.message).slice(0, 80)}). Type them, or try "Name the pieces".`); }
     finally { setNaming(false); }
   };
+  /* AI names the pieces by itself (Sir, 18 Dec 2026: it shouldn't wait for a
+     click): every piece that has no line yet, once the sort is settled and no
+     upload is running. It used to run once a shoot, so pieces added later
+     stayed blank. Each piece is asked about once (name_tried), so a piece AI
+     couldn't name isn't paid for again on every visit; the button still asks.
+     A piece about to take its folder's name is left to that. */
+  const nameAsked = useRef(new Set());
   useEffect(() => {
-    if (!shoot || sort.active || !shoot.sort_ok || shoot.named_at || shoot.status === "done" || namedOnce.current || !groups.length || shoot.sorted?.how?.folders) return;
-    namedOnce.current = true;
-    if (!unnamed().length) return;
-    mutate(x => ({ ...x, named_at: new Date().toISOString() }), { now: true });   // by itself only once a shoot; the button asks again
+    if (!shoot || sort.active || !shoot.sort_ok || shoot.status === "done" || shoot.status === "uploading" || (job && !job.finished) || naming || !groups.length) return;
+    const tried = new Set(shoot.name_tried || []);
+    const todo = unnamed().filter(g => !tried.has(g.id) && !nameAsked.current.has(g.id) && !(shoot.folder_notes?.[g.first] && !details[g.id]?.folder_named));
+    if (!todo.length) return;
+    todo.forEach(g => nameAsked.current.add(g.id));
+    mutate(x => ({ ...x, named_at: x.named_at || new Date().toISOString(), name_tried: [...new Set([...(x.name_tried || []), ...todo.map(g => g.id)])].slice(-400) }), { now: true });
     nameThem();
-  }, [shoot, sort.active, groups]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [shoot, sort.active, groups, details, job, naming]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* Start listing (Sir, 17 Dec 2026): one press. The piece is approved, its
      listing written, and Listing Manager's own steps open here over Photos,
