@@ -34,6 +34,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } fr
 import { C, FI } from "./ui.jsx";
 import { mob, uid, loadK, upsertItemK, deleteItemK, DEMO_MODE } from "./utils.js";
 import { KEYS } from "./constants.js";
+import { markStockFromListing } from "./stockMarks.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
   findLiveClips, processFile, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
@@ -588,6 +589,11 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     if (!d.listing_id && !mergedTo) return;
     const l = await getListingRow(mergedTo || d.listing_id).catch(() => null);
     if (!l) return;
+    /* The piece's stock card is marked from the listing it ended up on: on Etsy /
+       eBay, photographed (src/stockMarks.js). The listing's own card too, when a
+       merge put the piece onto a listing that belongs to another card. */
+    if (d.stock_id) markStockFromListing(l, d.stock_id).catch(() => {});
+    if (l.linked_stock_id && l.linked_stock_id !== d.stock_id) markStockFromListing(l).catch(() => {});
     if (mergedTo) {
       const on = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked)
         .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", state: k.status || "", url: k.live || "" }));

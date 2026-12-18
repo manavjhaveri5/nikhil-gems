@@ -60,6 +60,7 @@ import { AtyStockStep, linkOrderToCategory } from "./AtyStock.jsx";
 import { requestAtyStockRebuild } from "./atyStockSync.js";
 import { makeCategorizer } from "./atyStock.js";
 import RenewalQueue, { RENEWALS_KEY } from "./RenewalQueue.jsx";
+import { markStockFromListing } from "./stockMarks.js";
 import EtsyQueuePanel, { enqueueEtsy, markQueueLive, chooseEtsyPublish, loadQueueSettings, queuesOnEtsy, whenLabel, QUEUE_KEY as ETSY_QUEUE_KEY } from "./etsyQueue.jsx";
 import { eeBestSection } from "../lib/eeSections.js";
 import { createEeInvoiceFromOrder } from "./EarthEditionsInvoices.jsx";
@@ -11451,6 +11452,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
       const base = await latestListing(listing);
       const updated = patch(base);
       await saveListingItem(updated, { prepend: false });
+      // Its stock card says so too: on Etsy / eBay, photographed (src/stockMarks.js). Never holds the save up.
+      markStockFromListing(updated).catch(() => {});
       return updated;
     });
     listingLocks.current.set(key, run);
