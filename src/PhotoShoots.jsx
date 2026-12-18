@@ -687,7 +687,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     const listed = CHANNELS.map(c => ({ c, k: linkOf(l, c.key) })).filter(x => x.k.linked)
       .map(({ c, k }) => ({ key: c.key, label: c.key === "etsy_ee" ? "Etsy · EE" : c.label, live: k.status === "active", url: k.live || "",
         // Its price there, so a listed piece says what it is selling for (Sir, 18 Dec 2026).
-        price: listedPrice(l, c),
+        price: listedPrice(l, c, etsySale),
         // Uploaded to Etsy and waiting its turn in the queue: as good as listed, it goes live by itself.
         queued: k.status !== "active" && !!l.platforms?.[c.key]?.queued_at }));
     const was = JSON.stringify(d.listed || []), now = JSON.stringify(listed);
@@ -1152,10 +1152,12 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
    is known, the listed price otherwise. */
 /* What a listing is priced at on one platform, as the card says it: "₹13,400",
    or for the store "$69 · ₹3,930 in India". */
-const listedPrice = (l, c) => {
+const listedPrice = (l, c, sale = 0) => {
   const n = v => Number(v).toLocaleString(c.cur === "₹" ? "en-IN" : "en-US");
   const v = +l[c.priceField];
   if (!(v > 0)) return "";
+  // Etsy runs the shop sale on top: say what the buyer pays, the same figure as everywhere else in Photos.
+  if (/^etsy/.test(c.key) && sale > 0) return `₹${n(+l.price_check?.pays || Math.round(v * (1 - sale / 100)))} after the ${sale}% sale · listed ₹${n(v)}`;
   const inr = c.key === "store" && +l.price_store_inr > 0 ? ` · ₹${Number(l.price_store_inr).toLocaleString("en-IN")} in India` : "";
   return `${c.cur}${n(v)}${inr}`;
 };
