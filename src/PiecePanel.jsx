@@ -112,9 +112,34 @@ export function AlreadyListed({ card, listings, mine, onSame, bare = false }) {
    kilo × the kilos, shared over the pieces, is that price (as Listing Manager). */
 export const stockTotal = ns => !+ns.price ? 0 : ns.per === "unit2" ? +ns.price * (+ns.qty2 || 0) : +ns.price * (+ns.qty || 1);
 export const stockCostPerUnit = ns => { const t = stockTotal(ns); return t ? Math.round(t / Math.max(1, +ns.qty || 1) * 100) / 100 : 0; };
+/* A stock card is named for the stone alone, with its shape beside it (Sir, 18
+   Dec 2026): "polished bumblebee freeform" → Bumblebee + Freeform, not the
+   whole line. The shape is the word in the piece's line that is one of our
+   shapes (or a word for one); finish words and whatever follows "with" are
+   the listing's business, not the card's. */
+const SHAPE_WORDS = { sphere: "Sphere", ball: "Sphere", orb: "Sphere", heart: "Heart", palmstone: "Palmstone", palm: "Palmstone", tower: "Tower", obelisk: "Tower", tumbled: "Tumbled", tumble: "Tumbled",
+  bracelet: "Bracelet", pendant: "Pendant", pendulum: "Pendulum", bowl: "Bowl", rough: "Rough", raw: "Rough", chunk: "Rough", specimen: "Mineral", mineral: "Mineral", cluster: "Mineral", geode: "Mineral", druzy: "Mineral",
+  egg: "Egg", skull: "Skull", pyramid: "Pyramid", chips: "Chips", freeform: "Freeform", set: "Set", mala: "Mala", wand: "Wand", point: "Point", slab: "Slab", slice: "Slab", plate: "Slab" };
+const FINISH = new Set(["polished", "natural", "genuine", "large", "small", "big", "mini", "xl", "medium", "beautiful", "high", "quality", "aaa", "a", "an", "the", "some", "piece", "crystal", "stone", "carved", "carving", "shaped", "shape"]);
+export function stoneAndShape(line) {
+  const words = String(line || "").toLowerCase().replace(/[^a-z\s-]/g, " ").split(/\s+/).filter(Boolean);
+  let shape = "";
+  const keep = [];
+  let past = false;   // past "with": only the shape is still looked for
+  for (const w0 of words) {
+    if (w0 === "with" || w0 === "and" || w0 === "on") { if (keep.length) past = true; continue; }   // "… with peach stilbite": the second stone is not the card's name
+    const w = w0.replace(/s$/, "") in SHAPE_WORDS ? w0.replace(/s$/, "") : w0;
+    if (SHAPE_WORDS[w]) { shape = shape && shape !== "Mineral" ? shape : SHAPE_WORDS[w]; continue; }
+    if (past || FINISH.has(w0)) continue;
+    keep.push(w0);
+  }
+  const cap = v => v.replace(/(^|[\s-])([a-z])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(In|Of)\b/g, x => x.toLowerCase());
+  return { material: cap(keep.join(" ").replace(/\s+(in|of)$/, "")).slice(0, 60), shape };
+}
 // A new card's form, opened for a piece: its weight goes in as the kilos, so a per-kilo cost works straight away.
 const blankCard = (d, over = {}) => { const kg = +d.weight_g > 0 ? Math.round(+d.weight_g) / 1000 : 0;
-  return { material: String(d.note || "").trim().replace(/^./, c => c.toUpperCase()).slice(0, 60), shape: "", vendor: "", vendorId: "", qty: String(d.type === "repeatable" ? d.qty || 1 : 1), unit: "pcs",
+  const named = stoneAndShape(d.note);
+  return { material: named.material || String(d.note || "").trim().replace(/^./, c => c.toUpperCase()).slice(0, 60), shape: named.shape, vendor: "", vendorId: "", qty: String(d.type === "repeatable" ? d.qty || 1 : 1), unit: "pcs",
     qty2: kg ? String(kg) : "", unit2: "kg", price: "", per: kg ? "unit2" : "unit", sku: "", location: "", ...over }; };
 
 export function StockStep({ d, open, exact, stock, listings = [], loadStock, onDetail, onSaveStock }) {
