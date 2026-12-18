@@ -26885,11 +26885,12 @@ function RootBanners({updateReady,setUpdateReady,isOnline,syncingCount,newAssign
     {updateReady&&(
       // z-index sits below the app's modal layer (900+): this is a passive nudge, and at
       // 10000 it painted over open dialogs and hid their titles and Close buttons.
-      <div style={{position:"fixed",top,left:0,right:0,zIndex:800,background:"#1C4A2E",padding:"10px 16px",display:"flex",alignItems:"center",gap:10,boxShadow:"0 2px 14px rgba(0,0,0,.25)",animation:"fadeDown .3s ease both"}}>
-        <span style={{fontSize:15,flexShrink:0}}>🚀</span>
-        <span style={{flex:1,fontSize:13,fontWeight:600,color:"#fff",lineHeight:1.3}}>{t("A new version is available")}</span>
-        <button onClick={reloadForUpdatePreservingScreen} style={{background:"#fff",border:"none",color:"#1C4A2E",borderRadius:6,padding:"6px 14px",cursor:"pointer",fontSize:12,fontWeight:700,flexShrink:0,fontFamily:"inherit"}}>{t("Update now")}</button>
-        <button onClick={()=>setUpdateReady(false)} style={{background:"none",border:"none",cursor:"pointer",color:"rgba(255,255,255,.6)",fontSize:18,padding:"0 2px",lineHeight:1,flexShrink:0}}>×</button>
+      <div style={{position:"fixed",top,left:0,right:0,zIndex:800,background:"#1C4A2E",padding:"8px 44px",minHeight:44,boxSizing:"border-box",display:"flex",alignItems:"center",justifyContent:"center",gap:12,boxShadow:"0 2px 14px rgba(0,0,0,.25)",animation:"fadeDown .3s ease both"}}>
+        {/* In the middle, text and button together: on a wide or zoomed-out screen the two ends of the bar are easy to miss (Sir, 18 Dec 2026). */}
+        <span style={{fontSize:16,flexShrink:0}}>🚀</span>
+        <span style={{fontSize:14,fontWeight:700,color:"#fff",lineHeight:1.3}}>{t("A new version is available")}</span>
+        <button onClick={reloadForUpdatePreservingScreen} style={{background:"#fff",border:"none",color:"#1C4A2E",borderRadius:7,padding:"7px 16px",cursor:"pointer",fontSize:13,fontWeight:800,flexShrink:0,fontFamily:"inherit"}}>{t("Update now")}</button>
+        <button onClick={()=>setUpdateReady(false)} style={{position:"absolute",right:12,top:"50%",transform:"translateY(-50%)",background:"none",border:"none",cursor:"pointer",color:"rgba(255,255,255,.6)",fontSize:18,padding:"0 2px",lineHeight:1}}>×</button>
       </div>
     )}
     {(!isOnline||syncingCount>0)&&(
