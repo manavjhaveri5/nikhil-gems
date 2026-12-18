@@ -362,11 +362,14 @@ export function listingFromGroup({ group, detail, shoot, stock, prior, who }) {
    line or its stock card says it is one. The diameter is kept in all three
    sides, so everything that reads width / height / depth still has them. */
 export const isSphere = (d = {}) => /\b(sphere|ball|orb)s?\b/i.test(`${d.note || ""} ${d.stock_label || ""}`);
+/* Measured by one diameter or by three sides: guessed from the name (a sphere),
+   and switched by hand on the card when the guess is wrong (dim_mode). */
+export const isRound = (d = {}) => d.dim_mode ? d.dim_mode === "dia" : isSphere(d);
 export function measuresOf(d = {}) {
   const sides = [d.dim_l, d.dim_w, d.dim_h].map(v => String(v ?? "").trim());
   const unit = d.dim_unit === "cm" ? "cm" : "mm";
   const nums = sides.map(Number).filter(n => n > 0);
-  const round = isSphere(d) && sides.every(Boolean) && sides.every(v => v === sides[0]);
+  const round = isRound(d) && sides.every(Boolean) && sides.every(v => v === sides[0]);
   return {
     width: sides[0], height: sides[1], depth: sides[2], unit,
     size: nums.length ? `${Math.max(...nums)}${unit}` : "",

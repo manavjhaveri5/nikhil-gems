@@ -1,35 +1,39 @@
-/* The first two steps of listing a piece from Photos (Sir, 17 Dec 2026), in
+/* The first steps of listing a piece from Photos (Sir, 17 and 18 Dec 2026), in
    the same box as the listing steps that follow (src/ListSteps.jsx):
 
-   1. Is it already listed? What is listed from its stock card or its box, and
-      a search over every listing. "It's this one" puts the shoot onto that
-      listing (src/MergeSteps.jsx) and nothing new is made.
-   2. Size and weight, only for a new listing, and only when they aren't typed
-      yet: a listing we already have keeps its own.
+   1. Is it already listed? A search over every listing. "It's this one" puts
+      the shoot onto that listing (src/MergeSteps.jsx) and nothing new is made.
+   2. Its stock card: find it or make it. An exact piece can't go on without
+      one. What is already listed from that card or its box shows here, since
+      step 1 no longer knows the card.
+   3. Size and weight, only when they aren't typed yet.
 
    Then the listing is written and the price and publish steps open. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { C } from "./lmTheme.js";
-import { AlreadyListed, ListingRow, listedOn } from "./PiecePanel.jsx";
+import { AlreadyListed, ListingRow, listedOn, StockStep } from "./PiecePanel.jsx";
 import { reshootTargets, searchTargets, etsyIdIn } from "./reshoot.js";
-import { isSphere } from "./photoShoots.js";
+import { isRound } from "./photoShoots.js";
 
 const ETSY_STATE = { active: "On sale on Etsy", expired: "Expired on Etsy", draft: "A draft on Etsy", inactive: "Switched off on Etsy", sold_out: "Sold out on Etsy" };
 
 const serif = "'Cormorant Garamond',Georgia,serif";
 const sidesIn = d => [d.dim_l, d.dim_w, d.dim_h].every(v => +v > 0);
 
-export default function StartSteps({ n, d, cover, card, listings, busy, onSame, onEtsyOnly, onNew, onSave, onClose, only = false }) {
+export default function StartSteps({ n, d, cover, card, listings, stock, loadStock, onDetail, onSaveStock, busy, onSame, onEtsyOnly, onNew, onSave, onClose, only = false }) {
   const exact = (d.type || "unique") === "unique";
   const [step, setStep] = useState("exists");
   // The search opens with the piece's own name typed in, less the small words ("ruby in fuchsite sphere" → "ruby fuchsite sphere").
   const [q, setQ] = useState(() => String(d.note || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(w => w && !["in", "on", "with", "and", "of", "the", "a", "an", "some", "specimen", "piece", "natural"].includes(w)).slice(0, 5).join(" "));
-  const sphere = isSphere(d);
-  const [m, setM] = useState({ dim_l: d.dim_l ?? "", dim_w: d.dim_w ?? "", dim_h: d.dim_h ?? "", dim_unit: d.dim_unit === "cm" ? "cm" : "mm", weight_g: d.weight_g ?? "" });
+  const [m, setM] = useState({ dim_mode: isRound(d) ? "dia" : "sides", dim_l: d.dim_l ?? "", dim_w: d.dim_w ?? "", dim_h: d.dim_h ?? "", dim_unit: d.dim_unit === "cm" ? "cm" : "mm", weight_g: d.weight_g ?? "" });
+  const sphere = m.dim_mode === "dia";
   const sized = sidesIn(m) && +m.weight_g > 0;
   const hadSize = useRef(sidesIn(d) && +d.weight_g > 0).current;
-  // New: on to size and weight, or straight to the listing when they are there already.
-  const goNew = () => (hadSize ? onNew({}) : setStep("size"));
+  // New: its stock card next, then size and weight, or straight to the listing when they are there already.
+  const goNew = () => setStep("stock");
+  const stockOk = !exact || !!d.stock_id;
+  const afterStock = () => { if (busy || !stockOk) return; if (hadSize) onNew({}); else setStep("size"); };
+  useEffect(() => { if (step === "stock") loadStock?.(); }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
   const box = String(card?.location || "").trim().toLowerCase();
   const near = useMemo(() => !Array.isArray(listings) ? null : listings.filter(l => l && !l.deleted && l.id !== d.listing_id
     && (card && l.linked_stock_id === card.id || !!box && [l.officeLocation, l.boxNumber].some(v => String(v || "").trim().toLowerCase() === box))).length, [listings, card, box, d.listing_id]);
@@ -45,8 +49,8 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
   // Nothing listed from its card or box: the question answers itself.
   const decided = useRef(false);
   useEffect(() => { if (near === 0 && targets !== null && !owed.length && !found.length && !decided.current && !only) { decided.current = true; goNew(); } else if (near > 0) decided.current = true; }, [near, targets]); // eslint-disable-line react-hooks/exhaustive-deps
-  const STEPS = [["exists", "Already listed?"], ["size", "Size and weight"]];
-  const at = step === "size" ? 1 : 0;
+  const STEPS = [["exists", "Already listed?"], ["stock", "Stock card"], ["size", "Size and weight"]];
+  const at = Math.max(0, STEPS.findIndex(x => x[0] === step));
   const num = { border: `1px solid ${C.border}`, borderRadius: 9, padding: "11px 8px", fontSize: 16, textAlign: "center", background: C.surface, color: C.ink, width: 74, fontFamily: "inherit" };
   const set = (k, v) => setM(x => ({ ...x, [k]: String(v).replace(/[^\d.]/g, "") }));
   const next = () => { if (busy || (exact && !sized)) return; onNew(m); };
@@ -57,7 +61,7 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "calc(14px + env(safe-area-inset-top)) 18px 12px", background: C.surface, borderBottom: `1px solid ${C.border}`, position: "sticky", top: 0, zIndex: 2 }}>
           {cover && <img src={cover} alt="" style={{ width: 34, height: 34, borderRadius: 7, objectFit: "cover" }} />}
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: "flex", gap: 4 }}>{[0, 1, 2, 3].map(i => <div key={i} style={{ flex: 1, height: 3, borderRadius: 2, margin: "5px 0", background: i <= at ? C.ink : C.border }} />)}</div>
+            <div style={{ display: "flex", gap: 4 }}>{[0, 1, 2, 3, 4].map(i => <div key={i} style={{ flex: 1, height: 3, borderRadius: 2, margin: "5px 0", background: i <= at ? C.ink : C.border }} />)}</div>
             <div style={{ fontSize: 12, color: C.inkMid, marginTop: 2 }}><b style={{ color: C.ink }}>{STEPS[at][1]}</b> · piece {n}{only ? "" : " · then price and publish"}</div>
           </div>
           <button type="button" onClick={() => !busy && onClose()} style={{ border: "none", background: "none", fontSize: 24, color: C.inkMid, cursor: "pointer" }}>×</button>
@@ -91,7 +95,6 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
               : <div style={{ fontSize: 12.5, color: C.inkFaint, lineHeight: 1.45 }}>No listing matches that. An expired Etsy listing we hold no copy of may not be here: paste its Etsy link or number and it is looked up.</div>)}
             {near === null && <div style={{ fontSize: 13, color: C.inkFaint }}>Checking what is already listed…</div>}
             {card && near !== null && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} bare />}
-            {!card && near !== null && <div style={{ fontSize: 12.5, color: C.inkFaint }}>No stock card is linked, so nothing can be matched by card or box. Search above.</div>}
             {owed.length > 0 && (
               <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface, overflow: "hidden" }}>
                 <div style={{ padding: "7px 10px", fontSize: 11.5, fontWeight: 800, color: C.ink, background: C.card }}>Waiting for new photos (Renew tab) · {owed.length}</div>
@@ -106,9 +109,25 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
             )}
           </>}
 
+          {step === "stock" && <>
+            <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Its stock card</div>
+            <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6, lineHeight: 1.45 }}>{exact ? "Find the card this piece came from, or make a new one. An exact piece needs its card." : "Find the card these come from, or make one. A repeatable can go on without."}</div>
+            <StockStep d={d} open exact={exact} stock={stock} listings={listings || []} loadStock={loadStock || (() => {})} onDetail={onDetail} onSaveStock={onSaveStock} />
+            {card && <AlreadyListed card={card} listings={listings} mine={d.listing_id} onSame={onSame} bare />}
+            {busy && <div style={{ fontSize: 13, color: C.inkMid }}>Writing the listing…</div>}
+          </>}
+
           {step === "size" && <>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
             <div style={{ fontFamily: serif, fontSize: 28, color: C.ink }}>Size and weight</div>
-            <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6 }}>{exact ? sphere ? "A sphere is sold by its diameter and its weight." : "An exact piece is sold by its own measurements: all three sides and the weight." : "Optional for a repeatable: a typical piece's size and weight."}</div>
+              <span style={{ display: "inline-flex", border: `1px solid ${C.border}`, borderRadius: 9, overflow: "hidden" }}>
+                {[["sides", "L × W × H"], ["dia", "Ø Diameter"]].map(([v, l]) => (
+                  <button key={v} type="button" onClick={() => setM(x => v === "dia" ? { ...x, dim_mode: "dia", dim_w: x.dim_l, dim_h: x.dim_l } : { ...x, dim_mode: "sides" })}
+                    style={{ border: "none", padding: "8px 12px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", background: m.dim_mode === v ? C.ink : C.surface, color: m.dim_mode === v ? "#FAF0DC" : C.inkMid }}>{l}</button>
+                ))}
+              </span>
+            </div>
+            <div style={{ fontSize: 13, color: C.inkMid, marginTop: -6 }}>{exact ? sphere ? "Sold by its diameter and its weight." : "An exact piece is sold by its own measurements: all three sides and the weight." : "Optional for a repeatable: a typical piece's size and weight."}</div>
             <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
               {sphere && <>
                 <span style={{ color: C.inkMid, fontWeight: 700 }}>Ø</span>
@@ -131,10 +150,12 @@ export default function StartSteps({ n, d, cover, card, listings, busy, onSame, 
 
         <div style={{ display: "flex", gap: 10, padding: "12px 18px calc(12px + env(safe-area-inset-bottom))", borderTop: `1px solid ${C.border}`, background: C.surface, position: "sticky", bottom: 0 }}>
           {step === "size" && onSave && <button type="button" disabled={busy} onClick={() => onSave(m)} title="Keep what is typed and carry on later" style={{ padding: "13px 14px", borderRadius: 10, border: "none", background: "none", color: C.inkMid, fontWeight: 700, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Save & close</button>}
-          {step === "size" && near > 0 && <button type="button" disabled={busy} onClick={() => setStep("exists")} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
+          {step !== "exists" && !only && <button type="button" disabled={busy} onClick={() => setStep(step === "size" ? "stock" : "exists")} style={{ padding: "13px 18px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>Back</button>}
           <div style={{ flex: 1 }} />
           {only
             ? <button type="button" onClick={onClose} style={{ padding: "13px 22px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 14, cursor: "pointer" }}>It isn't listed elsewhere</button>
+            : step === "stock"
+            ? <button type="button" disabled={busy || !stockOk} onClick={afterStock} title={stockOk ? "" : "Link its stock card first"} style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy ? "wait" : "pointer", opacity: busy || !stockOk ? .4 : 1 }}>{busy ? "Writing…" : !stockOk ? "Link its card first" : d.stock_id ? "Next →" : "No card, go on →"}</button>
             : step === "exists"
             ? <button type="button" disabled={busy || near === null} onClick={goNew} style={{ padding: "13px 22px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: "pointer", opacity: busy || near === null ? .5 : 1 }}>{busy ? "Writing…" : "No, it's new →"}</button>
             : <button type="button" disabled={busy || (exact && !sized)} onClick={next} style={{ padding: "13px 26px", borderRadius: 10, border: "none", background: C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy ? "wait" : "pointer", opacity: busy || (exact && !sized) ? .4 : 1 }}>{busy ? "Writing…" : "Next"}</button>}

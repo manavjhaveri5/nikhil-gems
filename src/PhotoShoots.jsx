@@ -37,12 +37,12 @@ import { KEYS } from "./constants.js";
 import { markStockFromListing } from "./stockMarks.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
-  findLiveClips, processFile, warmVideo, splitByFolders, deleteShoot, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
+  findLiveClips, processFile, warmVideo, splitByFolders, deleteShoot, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isRound, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
 import { isZip, expandZips, droppedFiles } from "./zipFiles.js";
-import { NameStep, StockStep, missingToList, stockCostPerUnit } from "./PiecePanel.jsx";
+import { NameStep, missingToList, stockCostPerUnit } from "./PiecePanel.jsx";
 import { aiNames } from "./shootAi.js";
 import { CHANNELS, linkOf } from "./listingChannels.js";
 import { captionFor, stampPhoto } from "./autoCaption.js";
@@ -478,7 +478,6 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     if (statusOf(g) === "approved" && d.listing_id) return openListing(g);
     const need = missingToList(d);
     if (need.length) { setDetail(g, { show_missing: true }); flash(`Piece ${g.n} still needs ${need.join(", ").replace(/, ([^,]*)$/, " and $1")}.`); return false; }
-    if ((d.type || "unique") === "unique" && !d.stock_id) { setDetail(g, { show_missing: true }); flash(`Exact piece ${g.n} needs its stock card first.`); return false; }
     loadStock(); loadListings();
     setPre({ gid: g.id, busy: false });
     return true;
@@ -1066,7 +1065,9 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
         const d = details[g.id] || {};
         return <StartSteps key={g.id} n={g.n} d={d} busy={pre.busy} only={!!pre.only} cover={orderedPhotos(g, d)[0]?.thumb || orderedPhotos(g, d)[0]?.url || ""}
           card={d.stock_id && stock ? stock.find(x => x.id === d.stock_id) || null : null} listings={allListings}
-          onSame={l => { setPre(null); mergeInto(g, l); }} onEtsyOnly={t => { setPre(null); setReshootFor({ gid: g.id, target: t }); }} onNew={patch => startNew(g, patch)} onSave={m => { setDetail(g, m); setPre(null); flash(`Piece ${g.n}: saved. Start listing carries on from here.`); }} onClose={() => setPre(null)} />;
+          onSame={l => { setPre(null); mergeInto(g, l); }} onEtsyOnly={t => { setPre(null); setReshootFor({ gid: g.id, target: t }); }} stock={stock} loadStock={() => { loadStock(); loadListings(); }} onSaveStock={(f, id) => saveStock(g, f, id)}
+          onDetail={(patch, o) => { const next = setDetail(g, patch, o); if ("stock_id" in patch) syncListing(g, next); }}
+          onNew={patch => startNew(g, patch)} onSave={m => { setDetail(g, m); setPre(null); flash(`Piece ${g.n}: saved. Start listing carries on from here.`); }} onClose={() => setPre(null)} />;
       })()}
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
@@ -1236,7 +1237,8 @@ export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", on
             {d.type === "repeatable" && <input type="number" min={1} disabled={!open} value={d.qty || 1} onChange={e => onDetail({ qty: Math.max(1, +e.target.value || 1) }, { debounce: true })} style={{ ...FI, width: 70 }} title="Quantity" />}
           </div>
 
-          <StockStep d={d} open={open || (status === "approved" && !listed.length)} exact={(d.type || "unique") === "unique"} stock={stock} listings={listings} loadStock={() => { loadStock(); loadListings?.(); }} onDetail={onDetail} onSaveStock={onSaveStock} />
+          {/* The stock card is the second step of listing now (Sir, 18 Dec 2026): the card here is only the name, the size and the weight. */}
+          {d.stock_id && <div style={{ fontSize: 12, color: C.inkMid, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title="Its stock card: changed in the listing steps">💎 {d.stock_label || "Stock card linked"}{d.stock_location ? ` · 📍 ${d.stock_location}` : ""}</div>}
 
           {(() => {
             const exact = (d.type || "unique") === "unique";
@@ -1245,17 +1247,24 @@ export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", on
             // Always on the card, so a whole shoot can be measured and filled in one pass; the listing steps ask only for what is still missing.
             return (
               <div>
-                <div style={{ fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .6, marginBottom: 4 }}>
-                  Size and weight
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .6 }}>Size and weight</span>
+                  {/* Three sides or one diameter, by hand: the name's guess isn't always right. */}
+                  <span style={{ display: "inline-flex", border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
+                    {[["sides", "L × W × H"], ["dia", "Ø Diameter"]].map(([v, l]) => { const on = (isRound(d) ? "dia" : "sides") === v; return (
+                      <button key={v} type="button" disabled={!open} onClick={() => onDetail(v === "dia" ? { dim_mode: "dia", dim_w: d.dim_l ?? "", dim_h: d.dim_l ?? "" } : { dim_mode: "sides" })}
+                        style={{ border: "none", padding: mob ? "6px 10px" : "3px 8px", fontSize: 11.5, fontWeight: 700, cursor: open ? "pointer" : "default", fontFamily: "inherit", background: on ? C.ink : "transparent", color: on ? "#fff" : C.inkMid }}>{l}</button>
+                    ); })}
+                  </span>
                 </div>
                 <div className="ng-size" style={{ display: "flex", gap: 5, alignItems: "center" }}>
                   {/* A sphere: one box, its diameter, kept in all three sides. */}
-                  {isSphere(d) && <>
+                  {isRound(d) && <>
                     <span style={{ fontSize: 12, color: C.inkMid, fontWeight: 700 }}>Ø</span>
-                    <input inputMode="decimal" disabled={!open} value={d.dim_l ?? ""} placeholder="Diameter" title="A sphere's size is its diameter"
+                    <input inputMode="decimal" disabled={!open} value={d.dim_l ?? ""} placeholder="Diameter" title="One diameter, kept as all three sides"
                       onChange={e => { const v = e.target.value.replace(/[^\d.]/g, ""); onDetail({ dim_l: v, dim_w: v, dim_h: v }, { debounce: true }); }} style={{ ...box(d.dim_l), width: 92 }} />
                   </>}
-                  {!isSphere(d) && [["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => (
+                  {!isRound(d) && [["dim_l", "L"], ["dim_w", "W"], ["dim_h", "H"]].map(([k, ph], i) => (
                     <React.Fragment key={k}>
                       {i > 0 && <span style={{ color: C.inkFaint, fontSize: 12 }}>×</span>}
                       <input inputMode="decimal" disabled={!open} value={d[k] ?? ""} placeholder={ph} onChange={e => onDetail({ [k]: e.target.value.replace(/[^\d.]/g, "") }, { debounce: true })} style={{ ...box(d[k]), width: 52 }} />
