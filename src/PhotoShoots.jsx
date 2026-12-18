@@ -1344,6 +1344,22 @@ export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", on
               )}
             </React.Fragment>
           ))}
+          {/* What it sells for on each platform, in the space under the photos (Sir, 19 Dec 2026: "prices on bottom left"). */}
+          {listed.some(x => x.price) && (
+            <div style={{ flexBasis: "100%", display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+              {listed.filter(x => x.price).map(x => {
+                const [main, ...rest] = String(x.price).split(" ");
+                const sub = rest.join(" ").replace(/^·\s*/, "");
+                const box = { minWidth: 150, flex: mob ? "1 1 100%" : "0 1 190px", textDecoration: "none", borderRadius: 10, padding: "8px 11px", background: "#fff", border: `1px solid ${x.live ? C.green : C.amber}55`, color: C.ink, lineHeight: 1.3 };
+                const inner = <>
+                  <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: x.live ? C.green : C.amber }}>{x.label}{x.live ? "" : x.queued ? " · in the queue" : " · draft"}</div>
+                  <div style={{ fontSize: 19, fontWeight: 800 }}>{main}</div>
+                  {sub && <div style={{ fontSize: 11.5, color: C.inkMid }}>{sub}</div>}
+                </>;
+                return x.url ? <a key={x.key} href={x.url} target="_blank" rel="noreferrer" title={`Open it on ${x.label}`} style={box}>{inner}</a> : <div key={x.key} style={box}>{inner}</div>;
+              })}
+            </div>
+          )}
         </div>
 
         <div style={{ width: mob ? "100%" : 360, maxWidth: "100%", minWidth: 0, flexShrink: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 9, alignContent: "start" }}>
@@ -1470,7 +1486,7 @@ export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", on
             <div style={{ fontSize: 12.5, color: C.ink, background: liveOn.length ? C.greenBg : C.amberBg, borderRadius: 8, padding: "7px 10px", lineHeight: 1.5 }}>
               <div style={{ fontWeight: 800 }}>{liveOn.length ? "✓ Listed" : "Uploaded, not on sale yet"}{d.written_title ? ` · ${d.written_title}` : ""}</div>
               {listed.map(x => (
-                <div key={x.key}>{x.live ? "On sale on" : "Draft on"} <b>{x.label}</b>{x.price ? <> at <b>{x.price}</b></> : ""}
+                <div key={x.key}>{x.live ? "On sale on" : "Draft on"} <b>{x.label}</b>
                   {x.url && <> · <a href={x.url} target="_blank" rel="noreferrer" style={{ color: C.blue }}>{x.live ? "see it" : "open"}</a></>}</div>
               ))}
             </div>
