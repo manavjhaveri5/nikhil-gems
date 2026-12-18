@@ -66,6 +66,14 @@ const Box = ({ children, style }) => <div style={{ background: C.surface, border
 /* The house price rules (Sir, 18 Dec 2026). Etsy's price is the anchor:
    eBay sells at the same, Earth Editions about an eighth under it (he said
    10 to 15%), and India at 40% under Earth Editions' US price. */
+/* Other shops' listings, read for comparison: the longest side and the weight
+   from a title ("4.7in x 3.7in", "80 mm", "450g"), and their price in dollars
+   (rough rates; it is a guide, not an invoice). */
+const MKT_USD = { USD: 1, EUR: 1.08, GBP: 1.27, CAD: .73, AUD: .66, INR: 0 };
+const titleMm = t => { let best = 0; const re = /(\d+(?:\.\d+)?)\s*(mm|cm|inches|inch|in|")(?![a-z])/gi; let m; const str = String(t || "");
+  while ((m = re.exec(str))) { const n = +m[1], u = m[2].toLowerCase(); const mm = u === "mm" ? n : u === "cm" ? n * 10 : n * 25.4; if (mm > best && mm < 2000) best = mm; } return best; };
+const titleKg = t => { const m = String(t || "").match(/(\d+(?:\.\d+)?)\s*(kg|kgs|g|gm|gms|grams?|lbs?|oz)\b/i); if (!m) return 0; const n = +m[1], u = m[2].toLowerCase();
+  return u.startsWith("k") ? n : u.startsWith("l") ? n * .4536 : u === "oz" ? n * .02835 : n / 1000; };
 const EE_UNDER_ETSY = 12.5;
 const INDIA_UNDER_USA = 40;
 const SHIP_PER_KG = 1000;   // rupees to send a kilo to the US, roughly
@@ -442,6 +450,15 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   const simple = quick && !allSteps && !merge && vi < 0;
   const simpleKeep = simple && etsyPays ? Math.round(money4("etsy", etsyPays, "₹")?.profit || 0) : 0;
   const priceStop = simple && !showWork && chosen.length > 0 ? (!etsyPrice ? "Pick a price first" : cost > 0 && simpleKeep < 0 ? "We lose money at this price" : "") : "";
+  /* What other Etsy shops ask for pieces like it (Etsy's own search, no AI, no
+     cost): looked up once when the simple price screen opens. */
+  const mktAsked = useRef(false);
+  useEffect(() => {
+    if (!simple || step !== "price" || mktAsked.current || rs?.etsy || !(form.material || form.title)) return;
+    mktAsked.current = true;
+    if (DEMO_MODE && !window.__allowMarketInDemo) return;
+    runResearch("etsy");
+  }, [simple, step]); // eslint-disable-line react-hooks/exhaustive-deps
   const canNext = step === "photos" ? mg?.keep.length > 0 : step === "where" ? chosen.length > 0 : step === "piece" ? !pieceMissing.length : step === "price" ? !priceStop : true;
 
   // One platform at a time from the last step: publish it, then link to it live.
@@ -536,6 +553,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     fetch("/api/listing-manager", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "price_review",
       id: form.id || "", title: form.title || "", weight_kg: weightKg || 0, cost, ship, sale, listed: etsyPrice, pays: etsyPays, keep: simpleKeep,
       ebay_usd: pick.ebay ? ebayUsd : 0, ee_usd: pick.store ? storeUsd : 0, india_inr: pick.store ? storeInr : 0,
+      market: (rs?.etsy?.items || []).length, market_usd: (() => { const v = (rs?.etsy?.items || []).map(x => (+x.price || 0) * (x.currency === "INR" ? 1 / rate : MKT_USD[x.currency] || 0)).filter(Boolean).sort((x, y) => x - y); return v.length ? [Math.round(v[0]), Math.round(v[Math.floor((v.length - 1) / 2)]), Math.round(v[v.length - 1])] : []; })(),
       similar: like.length, similar_rate: like.length ? Math.round(like.map(c => c.price_etsy / c.kg).sort((x, y) => x - y)[Math.floor((like.length - 1) / 2)]) : 0 }) }).catch(() => {});
   };
   const saveClose = () => {
@@ -828,14 +846,31 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               const at = q => rates[Math.min(rates.length - 1, Math.max(0, Math.round(q * (rates.length - 1))))];
               const mid = rates.length ? at(.5) : 0;
               const byEtsy = mid > 0 && weightKg > 0;
-              const steps = byEtsy
+              const ownSteps = byEtsy
                 ? (rates.length >= 4 && at(.25) < mid && at(.75) > mid ? [["Low", at(.25)], ["Usual", mid], ["High", at(.75)]] : [["Low", mid * .85], ["Usual", mid], ["High", mid * 1.15]]).map(([n, r]) => [n, r * weightKg])
-                : cost > 0 ? [["Low", 3], ["Usual", 4], ["High", 5]].map(([n, k]) => [n, (cost * k + ship) / (1 - FEES.etsy) / (1 - sale / 100)]) : [];
-              const pick3 = steps.map(([name, v]) => {
+                : [];
+              /* Other shops first (Sir, 18 Dec 2026): pieces of about our size when
+                 their titles give one, else by weight, else all that came back.
+                 Their price is what a buyer pays, so ours is listed above it by the sale. */
+              const ourMm = Math.max(...[form.width, form.height, form.depth].map(v => (+v || 0) * (form.dim_unit === "cm" ? 10 : form.dim_unit === "in" ? 25.4 : 1)), titleMm(form.size), 0);
+              const mk = (rs?.etsy?.items || []).map(x => ({ inr: (+x.price || 0) * (x.currency === "INR" ? 1 : (MKT_USD[x.currency] || 0) * rate), mm: titleMm(x.title), kg: titleKg(x.title) })).filter(x => x.inr > 0);
+              const q = (arr, f) => { const v = [...arr].sort((x, y) => x - y); return v[Math.round(f * (v.length - 1))]; };
+              const sized = ourMm ? mk.filter(x => x.mm && x.mm >= ourMm * .6 && x.mm <= ourMm * 1.6) : [];
+              const weighed = weightKg ? mk.filter(x => x.kg > 0) : [];
+              let mkPaid = [], mkNote = "";
+              if (sized.length >= 3) { const v = sized.map(x => x.inr); mkPaid = [q(v, .25), q(v, .5), q(v, .75)]; mkNote = `${sized.length} pieces about this size in other Etsy shops sell for ${inr(q(v, 0))} to ${inr(q(v, 1))}.`; }
+              else if (weighed.length >= 3) { const v = weighed.map(x => x.inr / x.kg); mkPaid = [q(v, .25), q(v, .5), q(v, .75)].map(r => r * weightKg); mkNote = `${weighed.length} similar pieces in other Etsy shops sell at about ${inr(q(v, .5))} a kilo.`; }
+              else if (mk.length >= 3) { const v = mk.map(x => x.inr); mkPaid = [q(v, .25), q(v, .5), q(v, .75)]; mkNote = `${mk.length} similar pieces in other Etsy shops sell for ${inr(q(v, 0))} to ${inr(q(v, 1))} (sizes not known, so a rough guide).`; }
+              const mkSteps = mkPaid.length ? ["Low", "Usual", "High"].map((n, i) => [n, mkPaid[i] / (1 - sale / 100)]) : [];
+              const costSteps = cost > 0 ? [["Low", 3], ["Usual", 4], ["High", 5]].map(([n, k]) => [n, (cost * k + ship) / (1 - FEES.etsy) / (1 - sale / 100)]) : [];
+              const made = st => st.map(([name, v]) => {
                 const listed = Math.round(v / 10) * 10, paid = Math.round(listed * (1 - sale / 100));
                 const m = money4("etsy", paid, "₹");
                 return { name, listed, paid, keep: Math.round(m?.profit || 0), shipPaid: Math.round(m?.shipPaid || 0) };
               }).filter((o, i, all) => o.listed > 0 && (!cost || o.keep > 0) && all.findIndex(x => x.listed === o.listed) === i);
+              const tries = [[made(mkSteps), mkNote], [made(ownSteps), byEtsy ? `From our own Etsy prices: ${pool.length} similar ${pool.length === 1 ? "piece" : "pieces"}, about ${inr(mid)} a kilo.` : ""], [made(costSteps), "Nothing similar found to go by, so these are 3, 4 and 5 times what it cost, plus the posting and Etsy's fees."]];
+              const [pick3, basis] = tries.find(t => t[0].length) || [[], ""];
+              const ownLine = pick3 === tries[0][0] && byEtsy ? ` Ours on Etsy: about ${inr(mid)} a kilo, so ${inr(Math.round(mid * weightKg * (1 - sale / 100) / 10) * 10)} for this one.` : "";
               const setListed = v => setP(x => ({ ...x, price_etsy: v ? String(v) : "", ...ruled(v), price_ebay: "" }));
               const even = cost > 0 ? breakEven("etsy", "₹", cost) : 0;
               const big = { fontFamily: serif, fontSize: 26, color: C.ink, lineHeight: 1.1 };
@@ -850,8 +885,8 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                         <input inputMode="numeric" value={calcCost || ""} placeholder="0" onChange={e => { const v = e.target.value.replace(/[^\d]/g, ""); setCostLines([{ id: "c1", label: "The piece", amt: v }]); }}
                           style={{ width: 120, border: `1px solid ${C.border}`, borderRadius: 9, padding: "10px 10px", fontSize: 18, fontFamily: "inherit", background: C.surface, color: C.ink }} />
                       </label>}
-                  {pick3.length > 0 && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 10, lineHeight: 1.45 }}>
-                    {byEtsy ? <>From our own Etsy prices: {pool.length} similar {pool.length === 1 ? "piece" : "pieces"}, about <b style={{ color: C.ink }}>{inr(mid)}</b> a kilo.</> : "No similar piece of ours on Etsy to go by, so these are 3, 4 and 5 times what it cost, plus the posting and Etsy's fees."}</div>}
+                  {rsBusy === "etsy" && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 10 }}>Checking what other Etsy shops ask for pieces like it…</div>}
+                  {pick3.length > 0 && rsBusy !== "etsy" && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 10, lineHeight: 1.45 }}>{basis}{ownLine}</div>}
                   {pick3.length > 0 && (
                     <div style={{ display: "grid", gridTemplateColumns: `repeat(${pick3.length}, 1fr)`, gap: 8, marginTop: 8 }}>
                       {pick3.map(o => {

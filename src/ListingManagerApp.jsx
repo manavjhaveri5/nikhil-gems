@@ -2511,7 +2511,17 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     // Never the piece itself: by id, Etsy id or exact title.
     const selfEtsy = String(form.platforms?.etsy?.listing_id || ""), selfTitle = norm(form.title);
     const notSelf = l => l.id !== form.id && l.id !== initial?.id && !(selfEtsy && String(l.platforms?.etsy?.listing_id || "") === selfEtsy) && norm(l.title) !== selfTitle;
-    const pool = (listings || []).filter(l => notSelf(l) && norm(l.material) === mat && kgOf(l) > 0 && priced(l));
+    /* The same stone, however it was written down: the material field, or
+       every word of the stone's name in the title ("Red Scolecite" finds
+       "450g Red Scolecite Cluster" filed under Scolecite). Too few of those
+       and the stone's own name alone will do ("scolecite"). */
+    const words = mat.split(/[^a-z]+/).filter(w => w.length > 2 && !["and", "with", "the"].includes(w));
+    const text = l => `${norm(l.material)} ${norm(l.title)}`;
+    const isStone = l => norm(l.material) === mat || (words.length > 0 && words.every(w => text(l).includes(w)));
+    const weighed = (listings || []).filter(l => notSelf(l) && kgOf(l) > 0 && priced(l));
+    const exact = weighed.filter(isStone);
+    const core = words[words.length - 1] || "";
+    const pool = exact.length >= 3 || core.length < 5 ? exact : [...exact, ...weighed.filter(l => !isStone(l) && text(l).includes(core))];
     const same = pool.filter(l => norm(l.shape) === shp);
     // The same stone and shape with no weight still compare by the piece.
     const byPiece = shp ? (listings || []).filter(l => notSelf(l) && norm(l.material) === mat && norm(l.shape) === shp && !kgOf(l) && priced(l)).slice(0, 6) : [];

@@ -2162,6 +2162,7 @@ async function listingHandler(req, res) {
       "",
       n(body.cost) ? `Cost ${inr(body.cost)} · shipping ${inr(body.ship)} · we keep ${inr(body.keep)} on Etsy` : `No cost on its card · shipping ${inr(body.ship)}`,
       n(body.similar) ? `Our ${n(body.similar)} similar Etsy ${n(body.similar) === 1 ? "piece is" : "pieces are"} at about ${inr(body.similar_rate)} a kilo${kg ? `; this one is ${inr(n(body.listed) / kg)}` : ""}` : "No similar piece of ours on Etsy",
+      n(body.market) && Array.isArray(body.market_usd) && body.market_usd.length === 3 ? `Other Etsy shops: ${n(body.market)} similar, $${n(body.market_usd[0])} to $${n(body.market_usd[2])}, middle $${n(body.market_usd[1])}` : "Other Etsy shops: nothing similar found",
       `Set by ${String(user?.email || "someone").split("@")[0]}`,
       "",
       "Wrong? Change it in Listing Manager, this piece, Prices.",
@@ -2344,7 +2345,8 @@ async function listingHandler(req, res) {
 
     /* ── Price research: pieces like this one, for the admin only ────────── */
     if (action === "price_research") {
-      if (!(await isAdminUser(user))) return res.status(403).json({ error: "Price research is for the admin only." });
+      // Etsy's own search is free and open to the team (the simple price screen runs it); the AI web search stays the admin's.
+      if (body.mode === "web" && !(await isAdminUser(user))) return res.status(403).json({ error: "Web price research is for the admin only." });
       if (!listing) return res.status(400).json({ error: "listing required" });
       const items = body.mode === "web" ? await researchWeb(listing) : await researchEtsy(listing);
       return res.json({ ok: true, mode: body.mode === "web" ? "web" : "etsy", items, at: new Date().toISOString() });
