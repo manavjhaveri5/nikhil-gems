@@ -53,6 +53,7 @@ const isVideoUrl = u => typeof u === "string" && /\.(mp4|mov|avi|webm|mkv)(\?|$)
 /* ─── theme ──────────────────────────────────────────────────────────────── */
 import { C, mob, FI } from "./lmTheme.js";
 import { TradeProductsPanel, publishListingToTrade, hideTradeProduct, refreshTradePhotos, findTradeLinks, loadTradeFacts } from "./TradeSiteApp.jsx";
+import SharedEtsyFix from "./SharedEtsyFix.jsx";
 import { StoreProductsPanel, publishListingToStore, hideStoreProduct, showStoreProduct, markStoreSold, unsellStoreProduct, markStoreRefreshed, loadStoreFacts, storeSettings, loadStoreProduct, storePriceFor, listStoreProducts, linkStoreProduct } from "./StoreApp.jsx";
 import ListingGrid from "./ListingGrid.jsx";
 import ListSteps, { etsyNow } from "./ListSteps.jsx";
@@ -12546,6 +12547,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         {/* ══ ALL LISTINGS ══ */}
         {tab === "listings" && (
           <>
+            {/* Pieces that ended up sharing one Etsy listing: shown to the admin, with the way to part them. */}
+            {currentUser?.role === "admin" && !embed && <SharedEtsyFix listings={listings} saveListing={saveListingItem} publish={handlePublish} showToast={showToast} />}
             {/* stats bar */}
             <div style={{ display: "flex", gap: 20, paddingBottom: 16, borderBottom: `1px solid ${C.border}`,
               marginBottom: 16, overflowX: "auto" }}>
