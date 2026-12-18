@@ -201,6 +201,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   const detailTimers = useRef({});
   const addRef = useRef(null);
   const started = useRef(false);
+  const stopRef = useRef(false);   // Cancel on the upload bar: no new file is started
 
   const flash = m => { setToast(m); setTimeout(() => setToast(t => t === m ? "" : t), 3500); };
 
@@ -263,14 +264,23 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     mutate(s => ({ ...s, status: "uploading", live_skipped: (s.live_skipped || 0) + live.size }), { now: true });
     setJob({ total: todo.length, done: 0, failed: [], now: {}, note: live.size ? `${live.size} Live Photo clip${live.size === 1 ? "" : "s"} left out` : "" });
     let next = 0, sinceSave = 0;
+    stopRef.current = false;
+    /* Dropped as folders, one per piece: the folders are the pieces, as the files
+       come in and not only at the end, so there is nothing to sort or number.
+       Never once a piece has been approved or split by hand. */
+    const byFolders = (s, last = false) => {
+      const untouched = !Object.values(s.groupStatus || {}).some(x => x && x !== "suggested") && (s.sorted?.how?.folders || !s.sort_ok || (!(s.breaks || []).length && !(s.seps || []).length && !s.sorted));
+      const f = untouched ? splitByFolders(s) : null;
+      return f ? { ...s, files: f.files, breaks: f.breaks, seps: [], folder_notes: f.notes, sort_ok: true, sorted: { at: s.sorted?.at || new Date().toISOString(), how: { folders: f.n }, n: f.n } } : s;
+    };
     const work = async slot => {
-      while (next < todo.length) {
+      while (next < todo.length && !stopRef.current) {
         const f = todo[next++];
         try {
           const rec = await processFile(shootRef.current.id, f, {
             onStep: (step, p) => setJob(j => j && ({ ...j, now: { ...j.now, [slot]: { name: f.name, step, p } } })),
           });
-          mutate(s => ({ ...s, files: orderFiles([...(s.files || []), rec]) }));
+          mutate(s => byFolders({ ...s, files: orderFiles([...(s.files || []), rec]) }));
           if (++sinceSave >= 6) { sinceSave = 0; await flushSave(); }
           setJob(j => j && ({ ...j, done: j.done + 1 }));
         } catch (e) {
@@ -281,14 +291,8 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       setJob(j => j && ({ ...j, now: { ...j.now, [slot]: null } }));
     };
     await Promise.all(Array.from({ length: Math.min(WORKERS, todo.length) }, (_, i) => work(i)));
-    /* Dropped as folders, one per piece: the folders are the pieces, so there is
-       nothing to sort or number. Never once a piece has been approved or split by hand. */
-    mutate(s => {
-      const untouched = !Object.values(s.groupStatus || {}).some(x => x && x !== "suggested") && (s.sorted?.how?.folders || (!(s.breaks || []).length && !(s.seps || []).length && !s.sorted));
-      const f = untouched ? splitByFolders(s) : null;
-      return f ? { ...s, status: "review", files: f.files, breaks: f.breaks, seps: [], folder_notes: f.notes, sort_ok: true, sorted: { at: new Date().toISOString(), how: { folders: f.n }, n: f.n } }
-        : { ...s, status: "review" };
-    }, { now: true });
+    mutate(s => ({ ...byFolders(s, true), status: "review" }), { now: true });
+    if (stopRef.current) setJob(j => j && ({ ...j, stopped: true }));
     setJob(j => j && ({ ...j, finished: true }));
   }, [mutate, flushSave]);
 
@@ -858,7 +862,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
 
       <div style={{ maxWidth: 1240, margin: "0 auto", padding: mob ? 10 : 20 }}>
         {err && <div style={{ background: C.redBg, color: C.red, borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 12 }}>{err}</div>}
-        {job && <UploadBar job={job} onClose={() => setJob(null)} />}
+        {job && <UploadBar onStop={() => { stopRef.current = true; setJob(j => j && ({ ...j, stopping: true })); }} job={job} onClose={() => setJob(null)} />}
 
         {sort.active && <SortReview shoot={shoot} groups={groups} sort={sort} onToggle={toggleBreak} onJoin={joinNext} onPreview={setPreview} />}
 
@@ -1056,14 +1060,15 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
   );
 }
 
-function UploadBar({ job, onClose }) {
+function UploadBar({ job, onClose, onStop }) {
   const pct = job.total ? Math.round(job.done / job.total * 100) : 0;
   const now = Object.values(job.now || {}).filter(Boolean);
   return (
     <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: 12, marginBottom: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, fontWeight: 700, color: C.ink }}>
-        <span>{job.finished ? `Uploaded ${job.done - job.failed.length} of ${job.total}` : `Uploading ${job.done} of ${job.total}… keep this tab open`}</span>
-        {job.finished && <button onClick={onClose} style={ghost({ padding: "2px 9px" })}>×</button>}
+        <span>{job.finished ? `${job.stopped ? "Stopped. " : ""}Uploaded ${job.done - job.failed.length} of ${job.total}${job.stopped ? ". Add the same files again to carry on: the ones already in are skipped" : ""}` : job.stopping ? `Stopping after the file${now.length === 1 ? "" : "s"} in progress…` : `Uploading ${job.done} of ${job.total}… keep this tab open`}</span>
+        {job.finished ? <button onClick={onClose} style={ghost({ padding: "2px 9px" })}>×</button>
+          : onStop && job.total > 0 && !job.stopping && <button onClick={onStop} style={{ ...ghost({ padding: "5px 12px", fontSize: 12.5 }), color: C.red, borderColor: C.red }}>Cancel upload</button>}
       </div>
       <div style={{ height: 6, background: C.card, borderRadius: 3, marginTop: 8, overflow: "hidden" }}>
         <div style={{ width: `${pct}%`, height: "100%", background: job.failed.length ? C.amber : C.green, transition: "width .3s" }} />
