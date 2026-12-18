@@ -37,7 +37,7 @@ import { KEYS } from "./constants.js";
 import { markStockFromListing } from "./stockMarks.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
-  findLiveClips, processFile, warmVideo, splitByFolders, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
+  findLiveClips, processFile, warmVideo, splitByFolders, deleteShoot, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
@@ -80,6 +80,17 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
   const [drag, setDrag] = useState(false);
   const pendingFiles = useRef(null);
   const fileRef = useRef(null);
+  /* Delete a shoot (Sir, 18 Dec 2026): asked twice, and only the shoot leaves
+     the list. Its row is marked removed, not erased; the listings made from it
+     and every photo stay exactly where they are, since listings use those photos. */
+  const [delAsk, setDelAsk] = useState("");
+  const [delBusy, setDelBusy] = useState(false);
+  const removeShoot = async s => {
+    setDelBusy(true);
+    try { await deleteShoot(s.id, who); setShoots(list => (list || []).filter(x => x.id !== s.id)); setDelAsk(""); }
+    catch (e) { setListErr(`Couldn't delete it: ${e.message || e}`); }
+    setDelBusy(false);
+  };
 
   const refresh = useCallback(() => listShoots().then(s => { setShoots(s); setListErr(""); }).catch(e => setListErr(e.message)), []);
   useEffect(() => { refresh(); }, [refresh]);
@@ -128,13 +139,24 @@ export default function PhotoShoots({ onHome, currentUser, isAdmin, onOpenModule
                 <div style={{ width: 72, height: 72, borderRadius: 8, background: C.card, flexShrink: 0, overflow: "hidden" }}>
                   {s.cover && <img src={s.cover} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />}
                 </div>
-                <div style={{ minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{s.title || fmtDay(s.created_at)}</div>
                   <div style={{ fontSize: 12, color: C.inkMid, marginTop: 3 }}>{s.photos || 0} photos · {s.videos || 0} videos · {s.groups || 0} pieces</div>
                   <div style={{ fontSize: 12, marginTop: 5, fontWeight: 700, color: s.status === "uploading" ? C.blue : left ? C.amber : C.green }}>
                     {s.status === "uploading" ? "Upload not finished" : s.status === "done" ? `Done · ${s.approved || 0} drafts` : left ? `${left} to approve · ${s.approved || 0} approved` : `${s.approved || 0} approved`}
                   </div>
+                  {delAsk === s.id && (
+                    <div onClick={e => e.stopPropagation()} style={{ marginTop: 8, background: C.redBg, border: `1px solid ${C.red}`, borderRadius: 9, padding: "8px 10px" }}>
+                      <div style={{ fontSize: 12.5, color: C.ink, lineHeight: 1.4 }}>Delete this shoot{(s.approved || 0) > 0 ? ` (${s.approved} approved)` : ""}? It leaves this list. Listings already made from it keep their photos.</div>
+                      <div style={{ display: "flex", gap: 6, marginTop: 7 }}>
+                        <button disabled={delBusy} onClick={() => removeShoot(s)} style={btn(C.red, "#fff", { padding: "8px 14px", fontSize: 13, opacity: delBusy ? .6 : 1 })}>{delBusy ? "Deleting…" : "Yes, delete"}</button>
+                        <button disabled={delBusy} onClick={() => setDelAsk("")} style={ghost({ padding: "8px 14px", fontSize: 13 })}>Keep it</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
+                {delAsk !== s.id && <button onClick={e => { e.stopPropagation(); setDelAsk(s.id); }} title="Delete this shoot" aria-label="Delete this shoot"
+                  style={{ alignSelf: "flex-start", background: "none", border: "none", cursor: "pointer", color: C.inkFaint, fontSize: 16, padding: "4px 6px", minWidth: 32, minHeight: 32, fontFamily: "inherit" }}>🗑</button>}
               </div>
             );
           })}

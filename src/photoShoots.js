@@ -42,7 +42,8 @@ export async function listShoots(limit = 60) {
     .eq("key", SHOOTS_KEY).eq("deleted", false)
     .order("updated_at", { ascending: false }).limit(limit);
   if (error) throw new Error(error.message);
-  return (data || []).map(r => ({ id: r.id, updated_at: r.updated_at, ...(r.summary || {}) }));
+  // A shoot taken off the list (deleteShoot) keeps its row; it is only left out here.
+  return (data || []).filter(r => !r.summary?.removed).map(r => ({ id: r.id, updated_at: r.updated_at, ...(r.summary || {}) }));
 }
 
 export async function getShoot(id) {
@@ -74,9 +75,20 @@ async function upsertRow(key, item) {
 
 export async function saveShoot(shoot) {
   const next = { ...shoot, updated_at: new Date().toISOString() };
-  next.summary = summaryOf(next);
+  next.summary = { ...summaryOf(next), ...(next.removed_at ? { removed: true } : {}) };
   await upsertRow(SHOOTS_KEY, next);
   return next;
+}
+
+/* A shoot taken off the list. Nothing is erased: the shoot keeps its row with
+   a removed mark (the database's own delete would empty it for good), and the
+   pieces, the listings made from it and every photo stay as they are. */
+export async function deleteShoot(id, who = "") {
+  const s = await getShoot(id);
+  if (!s) return;
+  const next = { ...s, removed_at: new Date().toISOString(), removed_by: who, updated_at: new Date().toISOString() };
+  next.summary = { ...summaryOf(next), removed: true };
+  await upsertRow(SHOOTS_KEY, next);
 }
 
 export async function saveGroup(g) {
