@@ -325,6 +325,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     lastGroups.current = out;
     return out;
   }, [shoot]);
+  const groupsRef = useRef(groups); groupsRef.current = groups;
   const statusOf = g => details[g.id]?.status || shoot?.groupStatus?.[g.id] || "suggested";
   const lockedFile = useMemo(() => {
     const m = new Set();
@@ -724,18 +725,27 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     groups.filter(g => statusOf(g) === "approved" || (statusOf(g) === "skipped" && details[g.id]?.reshoot_listing_id)).slice(0, 60).forEach(g => checkListed(g));
   }, [shoot, groups]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The steps box closed: back to the shoot, or straight on to the next piece still to list.
+  /* Green at once (Sir, 18 Dec 2026): the piece is done the moment its publish
+     is sent, not when the platform answers a minute later, or the same piece
+     gets opened twice. If nothing is on sale or queued 20 minutes on, the
+     publish failed and it comes back to be listed. */
+  const justSent = d => !!d.sent_at && Date.now() - new Date(d.sent_at).getTime() < 20 * 60000;
+  useEffect(() => {
+    const h = e => {
+      const { id, keys = [] } = e.detail || {};
+      const g = groupsRef.current.find(x => detailsRef.current[x.id]?.listing_id === id);
+      if (g) setDetail(g, { sent_at: new Date().toISOString(), sent_keys: keys });
+    };
+    window.addEventListener("ng-listing-sent", h);
+    return () => window.removeEventListener("ng-listing-sent", h);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The steps box closed: back to the shoot. The next piece is picked by hand, where its photo shows.
   const listingClosed = reason => {
     const from = listingFor?.gid;
     setListingFor(x => x ? { ...x, id: "" } : x);
     const done = groups.find(g => g.id === from);
     if (done) [0, 15000, 45000, 120000, 300000, 600000].forEach(ms => setTimeout(() => checkListed(done), ms));
     if (reason === "missing") { flash("That piece's listing isn't saved yet: try again in a moment."); return; }
-    if (reason !== "next") return;
-    const i = groups.findIndex(g => g.id === from);
-    const next = groups.slice(i + 1).find(g => statusOf(g) === "suggested");
-    if (!next) { flash("That was the last piece still to list."); return; }
-    startListing(next);
   };
   // Every AI line is right: one press instead of one a piece.
   const guessed = () => groups.filter(g => statusOf(g) === "suggested" && details[g.id]?.note_ai && !details[g.id]?.note_ok && String(details[g.id]?.note || "").trim());
@@ -746,7 +756,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
   const listingsAsked = useRef(false);
   // Done with: on sale or queued somewhere, or its photos went onto a listing we already had.
   const isDone = g => { const d = details[g.id] || {}, st = statusOf(g);
-    return (st === "approved" && (d.listed || []).some(x => x.live || x.queued)) || (st === "skipped" && !!d.merged); };
+    return (st === "approved" && ((d.listed || []).some(x => x.live || x.queued) || justSent(d))) || (st === "skipped" && !!d.merged); };
   const [unfolded, setUnfolded] = useState(() => new Set());
   const unfold = (id, on) => { setUnfolded(s => { const n = new Set(s); on ? n.add(id) : n.delete(id); return n; });
     if (on) setTimeout(() => document.getElementById(`piece-${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60); };
@@ -996,7 +1006,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
                     <span style={{ position: "absolute", top: 5, left: 5, background: C.green, color: "#fff", borderRadius: 10, padding: "1px 7px", fontSize: 11, fontWeight: 800 }}>✓ {g.n}</span>
                     {(d.price_check?.pays || d.price_check?.listed) > 0 && <span title={d.price_check.status === "waiting" ? "Price waiting for Sir" : "Price approved"} style={{ position: "absolute", top: 5, right: 5, background: d.price_check.status === "waiting" ? C.amber : "rgba(20,60,35,.82)", color: "#fff", borderRadius: 10, padding: "1px 6px", fontSize: 10.5, fontWeight: 800 }}>₹{Math.round(d.price_check.pays || d.price_check.listed).toLocaleString("en-IN")}</span>}
                     <span style={{ position: "absolute", left: 0, right: 0, bottom: 0, background: "rgba(20,60,35,.82)", color: "#fff", fontSize: 10, fontWeight: 700, padding: "3px 5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {d.merged ? "Updated" : on.join(", ") || "Listed"}</span>
+                      {d.merged ? "Updated" : on.join(", ") || (d.sent_at ? "Publishing…" : "Listed")}</span>
                   </button>
                 );
               })}

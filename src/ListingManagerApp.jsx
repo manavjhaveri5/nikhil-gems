@@ -12773,7 +12773,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           admin={currentUser?.role === "admin"}
           startSteps={formSteps}
           startPick={formPick}
-          quick={!!embed} onWantNext={embed ? () => { wantNext.current = true; } : null} merge={embed?.merge || null}
+          quick={!!embed} onWantNext={null /* Sir, 18 Dec 2026: no jump to the next piece, he can't see which one it is. Close, then pick it. */} merge={embed?.merge || null}
           onSave={handleSave}
           onUnpublish={handleUnpublish}
           onPublishOne={async (listing, pkey, opts = {}) => {

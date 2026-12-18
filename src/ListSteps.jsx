@@ -495,10 +495,14 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     const pick = await chooseEtsyPublish(form, key);
     return pick ? { now: pick === "now" } : null;
   };
+  /* Told to whoever opened the steps (Photos) the moment a publish starts, so
+     the piece turns green there at once and not when the platform answers. */
+  const sent = keys => { try { if (form?.id && keys.length) window.dispatchEvent(new CustomEvent("ng-listing-sent", { detail: { id: form.id, keys } })); } catch {} };
   const publishOne = async key => {
     let go = null;
     if (isEtsyKey(key) && !(go = await etsyGo(key))) return;
     setOne(x => ({ ...x, [key]: { busy: true } }));
+    sent([key]);
     try {
       const out = await onPublishOne(pricesPatch(), key, { goLiveNow: !!go?.now });
       const url = typeof out === "string" ? out : out?.url;
@@ -538,6 +542,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
        a save updates everywhere the piece is linked. */
     const skipKeys = CHANNELS.filter(c => !pick[c.key] && linkOf(form, c.key).linked).map(c => c.key);
     askReview();
+    if (live) sent(liveKeys);
     onApply(patch, Object.fromEntries(chosen.map(c => [c.key, true])), { live: live && liveKeys.length > 0, liveKeys: live ? liveKeys : [], skipKeys, etsyNow: !!go?.now });
   };
 
