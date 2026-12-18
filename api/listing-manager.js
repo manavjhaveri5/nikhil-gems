@@ -2161,6 +2161,7 @@ async function listingHandler(req, res) {
       n(body.india_inr) ? `India: ${inr(body.india_inr)}` : "",
       "",
       n(body.cost) ? `Cost ${inr(body.cost)} · shipping ${inr(body.ship)} · we keep ${inr(body.keep)} on Etsy` : `No cost on its card · shipping ${inr(body.ship)}`,
+      n(body.lot) ? `Same lot: ${n(body.lot)} priced at about ${inr(body.lot_rate)} a kilo${kg ? `; this one is ${inr(n(body.listed) / kg)}` : ""}` : "",
       n(body.similar) ? `Our ${n(body.similar)} similar Etsy ${n(body.similar) === 1 ? "piece is" : "pieces are"} at about ${inr(body.similar_rate)} a kilo${kg ? `; this one is ${inr(n(body.listed) / kg)}` : ""}` : "No similar piece of ours on Etsy",
       n(body.market) && Array.isArray(body.market_usd) && body.market_usd.length === 3 ? `Other Etsy shops: ${n(body.market)} similar, $${n(body.market_usd[0])} to $${n(body.market_usd[2])}, middle $${n(body.market_usd[1])}` : "Other Etsy shops: nothing similar found",
       `Set by ${String(user?.email || "someone").split("@")[0]}`,

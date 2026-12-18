@@ -2506,7 +2506,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     const kgOf = l => { const w = String(l.weight || "").match(/([\d.]+)\s*(kg|kgs|g|gm|gms|grams?)\b/i) || String(l.title || "").match(/(\d+(?:\.\d+)?)\s*(kg|kgs|g|gm|gms|grams?)\b/i); return w && +w[1] > 0 ? (/^k/i.test(w[2]) ? +w[1] : +w[1] / 1000) : 0; };
     const norm = v => String(v || "").trim().toLowerCase();
     const mat = norm(form.material), shp = norm(form.shape);
-    if (!mat) return [];
+    if (!mat && !form.linked_stock_id) return [];
     const priced = l => +l.price_etsy > 0 || +l.price_store > 0 || +l.price_trade > 0;
     // Never the piece itself: by id, Etsy id or exact title.
     const selfEtsy = String(form.platforms?.etsy?.listing_id || ""), selfTitle = norm(form.title);
@@ -2517,7 +2517,9 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
        and the stone's own name alone will do ("scolecite"). */
     const words = mat.split(/[^a-z]+/).filter(w => w.length > 2 && !["and", "with", "the"].includes(w));
     const text = l => `${norm(l.material)} ${norm(l.title)}`;
-    const isStone = l => norm(l.material) === mat || (words.length > 0 && words.every(w => text(l).includes(w)));
+    const lotId = form.linked_stock_id || "";
+    const isLot = l => !!lotId && (l.linked_stock_id || l.stockId) === lotId;
+    const isStone = l => isLot(l) || norm(l.material) === mat || (words.length > 0 && words.every(w => text(l).includes(w)));
     const weighed = (listings || []).filter(l => notSelf(l) && kgOf(l) > 0 && priced(l));
     const exact = weighed.filter(isStone);
     const core = words[words.length - 1] || "";
@@ -2526,12 +2528,14 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     // The same stone and shape with no weight still compare by the piece.
     const byPiece = shp ? (listings || []).filter(l => notSelf(l) && norm(l.material) === mat && norm(l.shape) === shp && !kgOf(l) && priced(l)).slice(0, 6) : [];
     const rows = [...(same.length >= 3 ? same : [...same, ...pool.filter(l => norm(l.shape) !== shp)]), ...byPiece]
-      .map(l => ({ id: l.id, title: l.title, image: (l.images || []).find(u => typeof u === "string") || "", kg: kgOf(l), shape: l.shape || "", sameShape: norm(l.shape) === shp,
+      .map(l => ({ id: l.id, linked_stock_id: l.linked_stock_id || l.stockId || "", title: l.title, image: (l.images || []).find(u => typeof u === "string") || "", kg: kgOf(l), shape: l.shape || "", sameShape: norm(l.shape) === shp,
         price_etsy: +l.price_etsy || 0, price_store: +l.price_store || 0, price_store_inr: +l.price_store_inr || 0, price_trade: +l.price_trade || 0,
         sold: l.status === "sold" || +l.qty === 0, live: Object.values(l.platforms || {}).some(p => p?.status === "active") }))
       .sort((a, b) => (!!b.kg - !!a.kg) || (b.sameShape - a.sameShape) || Math.abs(a.kg - pieceKg) - Math.abs(b.kg - pieceKg));
-    return [...rows.filter(r => r.kg).slice(0, 12), ...rows.filter(r => !r.kg)];
-  }, [listings, form.id, form.title, form.platforms?.etsy?.listing_id, form.material, form.shape, pieceKg]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The same lot's pieces always come along, however many: they set the price.
+    const top = rows.filter(r => r.kg).slice(0, 12);
+    return [...top, ...rows.filter(r => r.kg && lotId && r.linked_stock_id === lotId && !top.includes(r)), ...rows.filter(r => !r.kg)];
+  }, [listings, form.linked_stock_id, form.id, form.title, form.platforms?.etsy?.listing_id, form.material, form.shape, pieceKg]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* What this piece cost, from its stock card. The card's cost price is per
      its first unit (stock is valued qty × cost price), so: per piece, it's

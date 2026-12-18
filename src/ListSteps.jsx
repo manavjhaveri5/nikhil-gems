@@ -554,6 +554,8 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
       id: form.id || "", title: form.title || "", weight_kg: weightKg || 0, cost, ship, sale, listed: etsyPrice, pays: etsyPays, keep: simpleKeep,
       ebay_usd: pick.ebay ? ebayUsd : 0, ee_usd: pick.store ? storeUsd : 0, india_inr: pick.store ? storeInr : 0,
       market: (rs?.etsy?.items || []).length, market_usd: (() => { const v = (rs?.etsy?.items || []).map(x => (+x.price || 0) * (x.currency === "INR" ? 1 / rate : MKT_USD[x.currency] || 0)).filter(Boolean).sort((x, y) => x - y); return v.length ? [Math.round(v[0]), Math.round(v[Math.floor((v.length - 1) / 2)]), Math.round(v[v.length - 1])] : []; })(),
+      lot: comparables.filter(c => c.kg > 0 && c.price_etsy > 0 && form.linked_stock_id && c.linked_stock_id === form.linked_stock_id).length,
+      lot_rate: (() => { const v = comparables.filter(c => c.kg > 0 && c.price_etsy > 0 && form.linked_stock_id && c.linked_stock_id === form.linked_stock_id).map(c => c.price_etsy / c.kg).sort((x, y) => x - y); return v.length ? Math.round(v[Math.floor((v.length - 1) / 2)]) : 0; })(),
       similar: like.length, similar_rate: like.length ? Math.round(like.map(c => c.price_etsy / c.kg).sort((x, y) => x - y)[Math.floor((like.length - 1) / 2)]) : 0 }) }).catch(() => {});
   };
   const saveClose = () => {
@@ -847,9 +849,6 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               const at = q => rates[Math.min(rates.length - 1, Math.max(0, Math.round(q * (rates.length - 1))))];
               const mid = rates.length ? at(.5) : 0;
               const byEtsy = mid > 0 && weightKg > 0;
-              const ownSteps = byEtsy
-                ? (rates.length >= 4 && at(.25) < mid && at(.75) > mid ? [["Low", at(.25)], ["Usual", mid], ["High", at(.75)]] : [["Low", mid * .85], ["Usual", mid], ["High", mid * 1.15]]).map(([n, r]) => [n, r * weightKg])
-                : [];
               /* Other shops first (Sir, 18 Dec 2026): pieces of about our size when
                  their titles give one, else by weight, else all that came back.
                  Their price is what a buyer pays, so ours is listed above it by the sale. */
@@ -862,17 +861,42 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
               if (sized.length >= 3) { const v = sized.map(x => x.inr); mkPaid = [q(v, .25), q(v, .5), q(v, .75)]; mkNote = `${sized.length} pieces about this size in other Etsy shops sell for ${inr(q(v, 0))} to ${inr(q(v, 1))}.`; }
               else if (weighed.length >= 3) { const v = weighed.map(x => x.inr / x.kg); mkPaid = [q(v, .25), q(v, .5), q(v, .75)].map(r => r * weightKg); mkNote = `${weighed.length} pieces of about this weight in other Etsy shops sell at about ${inr(q(v, .5))} a kilo.`; }
               else if (mk.length >= 3) { const v = mk.map(x => x.inr); mkPaid = [q(v, .25), q(v, .5), q(v, .75)]; mkNote = `${mk.length} similar pieces in other Etsy shops sell for ${inr(q(v, 0))} to ${inr(q(v, 1))} (sizes not known, so a rough guide).`; }
-              const mkSteps = mkPaid.length ? ["Low", "Usual", "High"].map((n, i) => [n, mkPaid[i] / (1 - sale / 100)]) : [];
-              const costSteps = cost > 0 ? [["Low", 3], ["Usual", 4], ["High", 5]].map(([n, k]) => [n, (cost * k + ship) / (1 - FEES.etsy) / (1 - sale / 100)]) : [];
-              const made = st => st.map(([name, v]) => {
-                const raw = v * (1 - sale / 100), unit = raw >= 20000 ? 500 : raw >= 2000 ? 50 : 10;
-                const paid = Math.round(raw / unit) * unit, listed = +listedFor(paid) || 0;
-                const m = money4("etsy", paid, "₹");
-                return { name, listed, paid, keep: Math.round(m?.profit || 0), shipPaid: Math.round(m?.shipPaid || 0) };
-              }).filter((o, i, all) => o.listed > 0 && (!cost || o.keep > 0) && all.findIndex(x => x.listed === o.listed) === i);
-              const tries = [[made(mkSteps), mkNote], [made(ownSteps), byEtsy ? `From our own Etsy prices: ${pool.length} pieces of about this weight, about ${inr(mid)} a kilo.` : ""], [made(costSteps), "Nothing similar found to go by, so these are 3, 4 and 5 times what it cost, plus the posting and Etsy's fees."]];
-              const [pick3, basis] = tries.find(t => t[0].length) || [[], ""];
-              const ownLine = pick3 === tries[0][0] && byEtsy ? ` Ours on Etsy: about ${inr(mid)} a kilo, so ${inr(Math.round(mid * weightKg * (1 - sale / 100) / 10) * 10)} for this one.` : "";
+              /* Everything we know about what it should sell for, each as "what the
+                 customer pays" for this piece (Sir, 18 Dec 2026): the same lot's
+                 pieces he has already priced count most, then the same vendor's,
+                 then our own Etsy pieces of about this weight and other shops'.
+                 The middle of each group is used, so one odd price doesn't drag it. */
+              const off = 1 - sale / 100, perKg = arr => q(arr.map(c => c.price_etsy / c.kg), .5) * off;
+              const vendorOf = id => { const k = stock.find(x => x.id === id); return k ? String(k.vendorId || k.vendor || "").toLowerCase() : ""; };
+              const myVendor = vendorOf(form.linked_stock_id);
+              const lot = weightKg > 0 && form.linked_stock_id ? like.filter(c => c.linked_stock_id === form.linked_stock_id) : [];
+              const ven = weightKg > 0 && myVendor ? like.filter(c => !lot.includes(c) && vendorOf(c.linked_stock_id) === myVendor) : [];
+              const venNear = ven.filter(c => c.kg >= weightKg / 2 && c.kg <= weightKg * 2);
+              const signals = [
+                lot.length && { key: "lot", label: `Same lot (${lot.length} priced)`, paid: perKg(lot) * weightKg, w: 5, color: "#7A3FB0" },
+                ven.length && { key: "ven", label: "Same vendor", paid: perKg(venNear.length ? venNear : ven) * weightKg, w: 3, color: "#B0611A" },
+                byEtsy && { key: "own", label: "Our Etsy", paid: mid * off * weightKg, w: 2, color: "#F1641E" },
+                mkPaid.length && { key: "mkt", label: "Other shops", paid: mkPaid[1], w: 2, color: "#2B6CB0" },
+              ].filter(Boolean);
+              const costPaid = cost > 0 ? (cost * 4 + ship) / (1 - FEES.etsy) : 0;
+              const evenAt = cost > 0 ? breakEven("etsy", "₹", cost) : 0;
+              const nice = v => { const u = v >= 20000 ? 500 : v >= 2000 ? 50 : 10; return Math.round(v / u) * u; };
+              let suggest = signals.length ? signals.reduce((t, x) => t + x.paid * x.w, 0) / signals.reduce((t, x) => t + x.w, 0) : costPaid;
+              const lifted = evenAt > 0 && suggest > 0 && suggest < evenAt * 1.15;
+              if (lifted) suggest = evenAt * 1.15;
+              suggest = nice(suggest);
+              const marks = [
+                evenAt > 0 && { key: "even", label: "No profit below", paid: evenAt, color: C.red },
+                ...signals.map(x => ({ ...x, paid: nice(x.paid) })),
+                !signals.length && costPaid > 0 && { key: "cost", label: "4× cost + posting", paid: nice(costPaid), color: C.inkMid },
+                suggest > 0 && { key: "sug", label: "Suggested", paid: suggest, color: C.green },
+              ].filter(Boolean);
+              const all = marks.map(x => x.paid), lo = all.length ? nice(Math.min(...all) * .6) : 0, hi = all.length ? nice(Math.max(...all) * 1.5) : 0;
+              const pos = v => Math.max(0, Math.min(100, (v - lo) / ((hi - lo) || 1) * 100));
+              const why = signals.length
+                ? `Suggested from ${signals.map(x => x.label.replace(/^(Same|Other|Our)/, w => w.toLowerCase())).join(", ")}${lifted ? ", raised so we still make money" : ""}.`
+                : costPaid ? "Nothing similar to go by yet, so the suggestion is 4 times the cost plus posting and fees." : "";
+              const payTo = v => { setTypedPay(""); setListed(+v ? +listedFor(+v) : 0); };
               const setListed = v => setP(x => ({ ...x, price_etsy: v ? String(v) : "", ...ruled(v), price_ebay: "" }));
               const even = cost > 0 ? breakEven("etsy", "₹", cost) : 0;
               const big = { fontFamily: serif, fontSize: 26, color: C.ink, lineHeight: 1.1 };
@@ -888,25 +912,32 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
                           style={{ width: 120, border: `1px solid ${C.border}`, borderRadius: 9, padding: "10px 10px", fontSize: 18, fontFamily: "inherit", background: C.surface, color: C.ink }} />
                       </label>}
                   {rsBusy === "etsy" && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 10 }}>Checking what other Etsy shops ask for pieces like it…</div>}
-                  {pick3.length > 0 && rsBusy !== "etsy" && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 10, lineHeight: 1.45 }}>{basis}{ownLine}</div>}
-                  {pick3.length > 0 && (
-                    <div style={{ display: "grid", gridTemplateColumns: `repeat(${pick3.length}, 1fr)`, gap: 8, marginTop: 8 }}>
-                      {pick3.map(o => {
-                        const on = etsyPrice === o.listed && !typedPay;
-                        return (
-                          <button key={o.name} type="button" aria-pressed={on} onClick={() => { setTypedPay(""); setListed(o.listed); }}
-                            style={{ textAlign: "center", padding: "12px 6px 11px", borderRadius: 14, cursor: "pointer", fontFamily: "inherit", border: `2.5px solid ${on ? C.green : C.border}`, background: on ? C.greenBg : C.surface, minHeight: 104 }}>
-                            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: .5, textTransform: "uppercase", color: on ? C.green : C.inkFaint }}>{on ? "✓ " : ""}{o.name}</div>
-                            <div style={{ ...big, marginTop: 4 }}>{inr(o.paid)}</div>
-                            {o.shipPaid > 0 && <div style={{ fontSize: 11, color: C.inkMid, marginTop: 2 }}>+ {inr(o.shipPaid)} shipping</div>}
-                            {cost > 0 && <div style={{ fontSize: 12, color: C.green, fontWeight: 700, marginTop: 5 }}>we keep {inr(o.keep)}</div>}
-                          </button>
-                        );
-                      })}
+                  {suggest > 0 && <>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginTop: 14, flexWrap: "wrap" }}>
+                      <span style={{ fontFamily: serif, fontSize: 34, color: C.ink, lineHeight: 1 }}>{inr(etsyPays || suggest)}</span>
+                      {!etsyPays
+                        ? <button type="button" onClick={() => payTo(suggest)} style={{ marginLeft: "auto", padding: "11px 16px", borderRadius: 10, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 14, cursor: "pointer", fontFamily: "inherit" }}>Use the suggested price</button>
+                        : etsyPays !== suggest && <button type="button" onClick={() => payTo(suggest)} style={{ marginLeft: "auto", background: "none", border: "none", padding: 0, fontSize: 13, color: C.green, fontWeight: 700, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit" }}>Back to suggested {inr(suggest)}</button>}
                     </div>
-                  )}
+                    <div style={{ position: "relative", marginTop: 10, padding: "0 2px" }}>
+                      <input type="range" className="ng-price-slide" aria-label="What the customer pays" min={lo} max={hi} step={10} value={Math.max(lo, Math.min(hi, etsyPays || suggest))}
+                        onChange={e => payTo(nice(+e.target.value))} style={{ width: "100%", height: 36, margin: 0, accentColor: C.green, cursor: "pointer" }} />
+                      <div style={{ position: "relative", height: 12, margin: "0 10px" }}>
+                        {marks.map(x => <span key={x.key} title={`${x.label} ${inr(x.paid)}`} style={{ position: "absolute", left: `${pos(x.paid)}%`, top: 0, width: 3, height: x.key === "sug" ? 12 : 9, marginLeft: -1.5, borderRadius: 2, background: x.color }} />)}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                      {marks.map(x => (
+                        <button key={x.key} type="button" onClick={() => payTo(x.paid)} title="Tap to set this price"
+                          style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 10px", borderRadius: 999, border: `1.5px solid ${etsyPays === x.paid ? x.color : C.border}`, background: C.surface, cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, color: C.ink, minHeight: 36 }}>
+                          <span style={{ width: 9, height: 9, borderRadius: 9, background: x.color, flex: "none" }} />{x.label} <b>{inr(x.paid)}</b>
+                        </button>
+                      ))}
+                    </div>
+                    {rsBusy !== "etsy" && why && <div style={{ fontSize: 12.5, color: C.inkMid, marginTop: 8, lineHeight: 1.45 }}>{why}{mkNote ? ` ${mkNote}` : ""}</div>}
+                  </>}
                   <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14, flexWrap: "wrap" }}>
-                    <span style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{pick3.length ? "Or type what the customer pays" : "Type what the customer pays"}</span>
+                    <span style={{ fontSize: 14, fontWeight: 700, color: C.ink }}>{suggest > 0 ? "Or type what the customer pays" : "Type what the customer pays"}</span>
                     <span style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto", flex: "none" }}><span style={{ fontSize: 18, color: C.inkMid }}>₹</span>
                     <input inputMode="numeric" value={typedPay} placeholder={etsyPays && !typedPay ? String(etsyPays) : "0"} onChange={e => { const v = e.target.value.replace(/[^\d]/g, ""); setTypedPay(v); setListed(+v ? +listedFor(+v) : 0); }}
                       style={{ width: 140, border: `1.5px solid ${typedPay ? C.green : C.border}`, borderRadius: 10, padding: "11px 12px", fontSize: 20, fontFamily: "inherit", background: C.surface, color: C.ink }} /></span>
