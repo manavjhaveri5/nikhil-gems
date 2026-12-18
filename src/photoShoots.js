@@ -153,6 +153,28 @@ export const orderFiles = files => [...files].sort((a, b) =>
   (a.seq ?? Infinity) - (b.seq ?? Infinity) || (a.kind === "video") - (b.kind === "video") ||
   String(a.name).localeCompare(String(b.name)) || (a.at || 0) - (b.at || 0));
 
+/* A shoot that came as folders, one per piece: the pieces are the folders.
+   Only when every file has a folder and there are at least two; the files are
+   put folder by folder (their place is kept in seq, so adding more later
+   doesn't scatter them), each folder closes a piece, and its name is the
+   piece's note unless it says nothing ("1", "New Folder"). Null otherwise. */
+export function splitByFolders(shoot) {
+  const files = (shoot?.files || []).filter(f => f.kind !== "live");
+  if (files.length < 2 || files.some(f => !f.dir)) return null;
+  const dirs = [...new Set(files.map(f => f.dir))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (dirs.length < 2) return null;
+  const ordered = dirs.flatMap(d => orderFiles(files.filter(f => f.dir === d)));
+  const breaks = [], notes = {};
+  dirs.forEach(d => {
+    const mine = ordered.filter(f => f.dir === d);
+    breaks.push(mine[mine.length - 1].id);
+    const name = d.split("/").pop().replace(/[_-]+/g, " ").trim();
+    const parent = dirs.some(x => x !== d && x.startsWith(`${d}/`));
+    if (!parent && /[a-z]{3}/i.test(name) && !/^(new|untitled) folder/i.test(name)) notes[mine[0].id] = name.slice(0, 140);
+  });
+  return { files: ordered.map((f, i) => ({ ...f, seq0: f.seq0 ?? f.seq ?? null, seq: i + 1 })), breaks, notes, n: dirs.length };
+}
+
 /* ── Media ────────────────────────────────────────────────────────────────── */
 const canvasJpeg = (src, w, h, edge, q) => {
   const k = Math.min(1, edge / Math.max(w, h));
@@ -243,6 +265,7 @@ export async function processFile(shootId, file, { onStep } = {}) {
   const kind = kindOf(file);
   const base = `shoots/${shootId}/${id}`;
   const rec = { id, name: file.name, size: file.size, seq: seqOf(file.name), at: file.lastModified || 0, kind: kind === "video" ? "video" : "photo" };
+  if (file._dir) rec.dir = String(file._dir).slice(0, 200);
   let ready;
   if (kind === "video") {
     onStep?.("1080p copy", 0);

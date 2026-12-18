@@ -37,7 +37,7 @@ import { KEYS } from "./constants.js";
 import { markStockFromListing } from "./stockMarks.js";
 import {
   listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
-  findLiveClips, processFile, warmVideo, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
+  findLiveClips, processFile, warmVideo, splitByFolders, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isSphere, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
 import { useShootSort, SortReview } from "./ShootSort.jsx";
@@ -259,7 +259,14 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
       setJob(j => j && ({ ...j, now: { ...j.now, [slot]: null } }));
     };
     await Promise.all(Array.from({ length: Math.min(WORKERS, todo.length) }, (_, i) => work(i)));
-    mutate(s => ({ ...s, status: "review" }), { now: true });
+    /* Dropped as folders, one per piece: the folders are the pieces, so there is
+       nothing to sort or number. Never once a piece has been approved or split by hand. */
+    mutate(s => {
+      const untouched = !Object.values(s.groupStatus || {}).some(x => x && x !== "suggested") && (s.sorted?.how?.folders || (!(s.breaks || []).length && !(s.seps || []).length && !s.sorted));
+      const f = untouched ? splitByFolders(s) : null;
+      return f ? { ...s, status: "review", files: f.files, breaks: f.breaks, seps: [], folder_notes: f.notes, sort_ok: true, sorted: { at: new Date().toISOString(), how: { folders: f.n }, n: f.n } }
+        : { ...s, status: "review" };
+    }, { now: true });
     setJob(j => j && ({ ...j, finished: true }));
   }, [mutate, flushSave]);
 
@@ -388,7 +395,7 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     finally { setNaming(false); }
   };
   useEffect(() => {
-    if (!shoot || sort.active || !shoot.sort_ok || shoot.named_at || shoot.status === "done" || namedOnce.current || !groups.length) return;
+    if (!shoot || sort.active || !shoot.sort_ok || shoot.named_at || shoot.status === "done" || namedOnce.current || !groups.length || shoot.sorted?.how?.folders) return;
     namedOnce.current = true;
     if (!unnamed().length) return;
     mutate(x => ({ ...x, named_at: new Date().toISOString() }), { now: true });   // by itself only once a shoot; the button asks again
@@ -617,6 +624,13 @@ function ShootView({ id, who, initialFiles, onBack, onOpenModule, currentUser })
     const pcNew = JSON.stringify(pc) !== JSON.stringify(d.price_check || null);
     if (was !== now || pcNew) setDetail(g, { ...(was !== now ? { listed, listed_at: listed.length ? new Date().toISOString() : "" } : {}), ...(pcNew ? { price_check: pc } : {}) });
   };
+  // A folder shoot: each piece starts with its folder's name, for him to confirm.
+  useEffect(() => {
+    const notes = shoot?.folder_notes;
+    if (!notes || sort.active) return;
+    for (const g of groups) if (notes[g.first] && statusOf(g) === "suggested" && !String(detailsRef.current[g.id]?.note || "").trim() && !detailsRef.current[g.id]?.folder_named)
+      setDetail(g, { note: notes[g.first], note_ai: true, note_ok: false, folder_named: true });
+  }, [shoot?.folder_notes, groups, sort.active]); // eslint-disable-line react-hooks/exhaustive-deps
   const checkedOnce = useRef(false);
   useEffect(() => { warmVideo(); }, []);
   /* A price waiting for Sir: approved here in one tap. The listing keeps who

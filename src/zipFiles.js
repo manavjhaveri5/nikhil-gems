@@ -83,7 +83,7 @@ export async function expandZips(files, { wanted = () => true, onStep } = {}) {
       for (const e of entries) {
         onStep?.(f.name, ++n, entries.length);
         if (e.locked) { problems.push(`${f.name}: it has a password`); break; }
-        try { out.push(await fileOf(f, e)); } catch (err) { problems.push(`${e.path.split("/").pop()}: ${err.message || err}`); }
+        try { const file = await fileOf(f, e); try { file._dir = e.path.split("/").slice(0, -1).join("/"); } catch {} out.push(file); } catch (err) { problems.push(`${e.path.split("/").pop()}: ${err.message || err}`); }
       }
     } catch (err) { problems.push(`${f.name}: ${err.message || err}`); }
   }
@@ -95,14 +95,16 @@ export async function expandZips(files, { wanted = () => true, onStep } = {}) {
 export function droppedFiles(e) {
   const items = [...(e.dataTransfer?.items || [])].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
   if (!items.some(i => i.isDirectory)) return Promise.resolve([...(e.dataTransfer?.files || [])]);
-  const walk = entry => new Promise(resolve => {
-    if (entry.isFile) return entry.file(f => resolve(/^\./.test(f.name) ? [] : [f]), () => resolve([]));
-    const reader = entry.createReader(), all = [];
+  /* Each file remembers the folder it sat in (_dir): a shoot dropped as a
+     folder of folders, one per stone, is split by them (Photos). */
+  const walk = (entry, dir = "") => new Promise(resolve => {
+    if (entry.isFile) return entry.file(f => { try { f._dir = dir; } catch {} resolve(/^\./.test(f.name) ? [] : [f]); }, () => resolve([]));
+    const reader = entry.createReader(), all = [], here = dir ? `${dir}/${entry.name}` : entry.name;
     const more = () => reader.readEntries(async batch => {
-      if (!batch.length) return resolve((await Promise.all(all.map(walk))).flat());
+      if (!batch.length) return resolve((await Promise.all(all.map(x => walk(x, here)))).flat());
       all.push(...batch); more();   // a folder is handed over a hundred entries at a time
     }, () => resolve([]));
     more();
   });
-  return Promise.all(items.map(walk)).then(lists => lists.flat());
+  return Promise.all(items.map(i => walk(i))).then(lists => lists.flat());
 }

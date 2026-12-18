@@ -263,6 +263,7 @@ export function wantsSort(shoot) {
 // In words, for the review: what the sort went by.
 export function howSaid(how) {
   if (!how) return "";
+  if (how.folders) return `Split by the ${how.folders} folders they came in, each named from its folder: check the names.`;
   if (how.ai) return `AI numbered them from the thumbnails${how.blanks ? ` and left out ${how.blanks} blank frame${how.blanks === 1 ? "" : "s"}` : ""}: a first pass, so check it.`;
   if (how.aiErr) return `The AI numbering didn't come through (${how.aiErr}), so this is only a rough guess. "Number again" tries it once more.`;
   if (how.rule) return `Split at the ${how.blanks} blank frames, which are left out.`;
