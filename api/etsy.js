@@ -1,5 +1,6 @@
 import { requireUser, hasStoreSecret, cronKeyOk, adminClient } from "../lib/auth.js";
 import { getEtsyAccessToken, etsyAuthHandler, etsyShop, etsyApiKey, withEtsyShop, shopKeyOf } from "../lib/etsy-auth.js";
+import { etsySafe, etsySafeTags } from "../lib/etsyWords.js";
 
 export const maxDuration = 45; // Vercel Pro: allow up to 45s for multi-page listing fetches
 
@@ -1293,15 +1294,15 @@ async function etsyHandler(req, res) {
       const { title, description, tags, state, materials, taxonomy_id, shop_section_id, should_auto_renew } = req.body || {};
       const payload = {};
       // The fields Raj's drafted fixes change (materials, category, section, auto-renew).
-      if (Array.isArray(materials)) payload.materials = [...new Set(materials.map(m => String(m).trim()).filter(Boolean))].slice(0, 13);
+      if (Array.isArray(materials)) payload.materials = [...new Set(materials.map(m => String(etsySafe(m)).trim()).filter(Boolean))].slice(0, 13);
       if (taxonomy_id) payload.taxonomy_id = +taxonomy_id;
       if (shop_section_id) payload.shop_section_id = +shop_section_id;
       if (typeof should_auto_renew === "boolean") payload.should_auto_renew = should_auto_renew;
-      if (title !== undefined) payload.title = String(title).slice(0, 140);
-      if (description !== undefined) payload.description = String(description);
+      if (title !== undefined) payload.title = String(etsySafe(title)).slice(0, 140);
+      if (description !== undefined) payload.description = String(etsySafe(description));
       if (state !== undefined) payload.state = state;
       if (Array.isArray(tags)) {
-        payload.tags = [...new Set(tags.map(t => String(t).trim()).filter(Boolean))].slice(0, 13);
+        payload.tags = [...new Set(etsySafeTags(tags).map(t => String(t).trim()).filter(Boolean))].slice(0, 13);
       }
       const url = `https://openapi.etsy.com/v3/application/shops/${sid}/listings/${listing_id}`;
 

@@ -15,6 +15,7 @@ import { isRowKey, readRows, upsertRow } from "../lib/app-rows.js";
 import { endEbayItem } from "./ebay.js";
 import { storeOrderRows } from "../lib/storeOrderRows.js";
 import { withStandLine } from "../lib/standLine.js";
+import { etsySafe, etsySafeTags } from "../lib/etsyWords.js";
 import { rajSnapshot, rajFallback } from "../lib/raj.js";
 import { runAgent } from "../lib/agents.js";
 import { rajAudit } from "../lib/raj-audit.js";
@@ -281,7 +282,7 @@ function normDimUnit(u) {
    those, and what else Etsy refuses is taken out ("Tiger's Eye" → "Tigers Eye"). */
 function etsyMaterials(material) {
   const out = [], seen = new Set();
-  for (const part of String(material || "").split(/\s*(?:[,;/&+|]|\band\b)\s*/i)) {
+  for (const part of String(etsySafe(material) || "").split(/\s*(?:[,;/&+|]|\band\b)\s*/i)) {
     const m = part.replace(/['’`]/g, "").replace(/[^\p{L}\p{Nd}\s]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 45).trim();
     if (!m || seen.has(m.toLowerCase())) continue;
     seen.add(m.toLowerCase());
@@ -1025,9 +1026,10 @@ export async function publishEtsy(listing, ai, { activate = true } = {}) {
     price_etsy, price_etsy_usd, images = [],
   } = listing;
 
-  const etsyTitle = ai?.etsy_title || title;
-  const etsyDesc  = withStandLine(ownShopText(stripWarehouseNote(ai?.etsy_description || listing.description || title)), "etsy", title);
-  const etsyTags  = curatedTags(listing.tags, ai?.etsy_tags).slice(0, 13);
+  // etsySafe: names Etsy must not see (lib/etsyWords.js) are swapped in everything sent.
+  const etsyTitle = etsySafe(ai?.etsy_title || title);
+  const etsyDesc  = etsySafe(withStandLine(ownShopText(stripWarehouseNote(ai?.etsy_description || listing.description || title)), "etsy", title));
+  const etsyTags  = etsySafeTags(curatedTags(listing.tags, ai?.etsy_tags)).slice(0, 13);
 
   // The numbered sections and the return policy below are Atyahara's; another shop goes by section name and its own policy.
   const own = etsyShop().key === "atyahara";
@@ -1291,9 +1293,9 @@ async function applyEtsyPlainInventory(listingId, listing, hdrs, readinessId, qu
 }
 
 async function updateEtsyListing(listingId, listing, ai, { forcePhotos = false } = {}) {
-  const etsyTitle = ai?.etsy_title || listing.title;
-  const etsyDesc  = withStandLine(ownShopText(stripWarehouseNote(ai?.etsy_description || listing.description || listing.title)), "etsy", listing.title);
-  const etsyTags  = curatedTags(listing.tags, ai?.etsy_tags).slice(0, 13);
+  const etsyTitle = etsySafe(ai?.etsy_title || listing.title);
+  const etsyDesc  = etsySafe(withStandLine(ownShopText(stripWarehouseNote(ai?.etsy_description || listing.description || listing.title)), "etsy", listing.title));
+  const etsyTags  = etsySafeTags(curatedTags(listing.tags, ai?.etsy_tags)).slice(0, 13);
   const quantity  = listing.type === "unique" ? 1 : Math.max(1, +listing.qty || 1);
   const dims      = listingDimensions(listing);
   const weight    = parseWeight(listing.weight);
