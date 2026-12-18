@@ -2462,13 +2462,19 @@ Answer with JSON only: {"pays_inr": number, "reason": "one plain sentence, under
             if (!r.ok) break;
             const d = await r.json().catch(() => ({}));
             /* A SKU the ERP made from this listing's own id belongs to this piece
-               alone, so a listing of any age carrying it is this one. A SKU typed
-               in by hand can be shared by pieces: then only one from the last
-               week counts. */
+               alone, so a listing of any age carrying it is this one. Any other
+               SKU is shared: every exact piece listed from Photos carries its
+               stock card's SKU, so a whole lot has one. "Same SKU, made this
+               week" then matched the piece published just before, and each
+               publish overwrote the last: 12 quartz pieces became one Etsy
+               listing (18 Dec 2026). A shared SKU now counts only when the Etsy
+               listing also has this piece's own title. */
             const ownSku = [listing.listing_order_id, listing.id].some(v => v && String(v).trim().toLowerCase() === sku);
             const cutoff = ownSku ? 0 : Date.now() - 7 * 864e5;
             const recent = (d.results || []).filter(l => (l.original_creation_timestamp || l.creation_timestamp || 0) * 1000 > cutoff);
-            const hit = recent.find(l => (l.skus || []).some(s => String(s).trim().toLowerCase() === sku));
+            const flat = t => String(t || "").toLowerCase().replace(/&[a-z#0-9]+;/g, " ").replace(/[^a-z0-9]+/g, "").slice(0, 80);
+            const mine = [...new Set([etsySafe(ai?.etsy_title || listing.title), listing.etsy_title, listing.title].map(flat).filter(t => t.length >= 12))];
+            const hit = recent.find(l => (l.skus || []).some(s => String(s).trim().toLowerCase() === sku) && (ownSku || mine.includes(flat(l.title))));
             if (hit) { listing = { ...listing, platforms: { ...(listing.platforms || {}), etsy: { ...(listing.platforms?.etsy || {}), listing_id: hit.listing_id } } }; break search; }
             if (recent.length < (d.results || []).length || (d.results || []).length < 100) break;
           }
