@@ -212,6 +212,42 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
     } catch (e) { setErr(e.message || String(e)); }
     setStep(""); setBusy(false);
   };
+  /* Several videos, one lot each: every video goes up to YouTube (unlisted) on
+     its own and becomes a lot named after its file, ticked for this mailer.
+     Weight and price are filled in afterwards with Edit. Saved once at the end
+     (or with what got done, if one fails). */
+  const bulkLots = async (files, { muted = false } = {}) => {
+    const list = [...files].filter(Boolean);
+    if (!list.length) return;
+    setBusy(true); setErr(""); setPendingVids([]);
+    const made = [];
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const tag = `Lot ${i + 1} of ${list.length}: `;
+        const step = t => setStep(tag + t);
+        const f = muted ? await joinVideos([list[i]], step, { muted: true }) : list[i];
+        const id = uid();
+        const name = list[i].name.replace(/\.[^.]+$/, "");
+        let poster = "";
+        try { step("taking a frame for the email…"); poster = await posterFromVideo(f, id); } catch {}
+        const d = await videoToYoutube(f, { title: name, onStep: step });
+        const vid = youtubeId(d.url);
+        if (!poster) poster = await makePoster(vid, id).catch(() => `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
+        const now = new Date().toISOString();
+        made.push({ ...blank(), id, title: name, videoId: vid, videoUrl: `https://youtu.be/${vid}`, poster, createdAt: now, updatedAt: now });
+      }
+    } catch (e) { setErr(`${made.length ? `${made.length} of ${list.length} lots made, then: ` : ""}${e.message || String(e)}`); }
+    if (made.length) {
+      try {
+        const next = [...made.slice().reverse(), ...lots];
+        await saveLots(next); setLots(next);
+        made.forEach(l => { if (!picked.has(l.id)) togglePick(l.id); });
+        onChange?.(); setEdit(null);
+        showToast?.(`✓ ${made.length} lot${made.length > 1 ? "s" : ""} made and added to this mailer — Edit each to add weight and price`, 7000);
+      } catch (e) { setErr(`Videos are on YouTube but the lots didn't save: ${e.message}`); }
+    }
+    setStep(""); setBusy(false);
+  };
   const remove = async l => {
     if (!window.confirm(`Delete the lot "${l.title}"? The YouTube video isn't touched.`)) return;
     const next = lots.filter(x => x.id !== l.id); await saveLots(next); setLots(next);
@@ -233,7 +269,8 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
             <div style={{ fontSize: 12, color: C.inkMid }}>{pendingVids.length} video{pendingVids.length > 1 ? "s" : ""} · {Math.round(pendingVids.reduce((n, f) => n + f.size, 0) / 1048576)} MB{pendingVids.length > 1 ? " — joined in this order" : ""}</div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button type="button" onClick={() => setEditorOpen(true)} style={{ background: C.ink, color: "#FAF0DC", border: "none", borderRadius: 7, padding: "7px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>✂ Trim / join in the editor</button>
-              <button type="button" onClick={() => uploadVideo(pendingVids, { muted: mute })} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 7, padding: "7px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Upload as is</button>
+              <button type="button" onClick={() => uploadVideo(pendingVids, { muted: mute })} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 7, padding: "7px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>{pendingVids.length > 1 ? "Join into one lot" : "Upload as is"}</button>
+              {pendingVids.length > 1 && <button type="button" onClick={() => bulkLots(pendingVids, { muted: mute })} style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 7, padding: "7px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Make {pendingVids.length} lots, one per video</button>}
               <button type="button" onClick={() => setPendingVids([])} style={{ background: "none", border: "none", color: C.inkMid, fontSize: 12, cursor: "pointer" }}>Cancel</button>
               <label style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 700, cursor: "pointer", marginLeft: "auto" }}><input type="checkbox" checked={mute} onChange={e => setMute(e.target.checked)} /> 🔇 Mute</label>
             </div>
@@ -280,7 +317,15 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8, minHeight: 0 }}>
       <div style={{ fontSize: 11, color: C.inkMid, lineHeight: 1.45 }}>Offers that aren't in stock, shown by video. Upload the video here and it goes to YouTube as <b>Unlisted</b> on your connected channel (or paste a link). The email shows the video's frame with a ▶ that opens it.</div>
-      <button type="button" onClick={() => setEdit(blank())} style={{ background: C.ink, color: "#FAF0DC", border: "none", borderRadius: 7, padding: "8px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>＋ New lot</button>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button type="button" onClick={() => setEdit(blank())} disabled={busy} style={{ flex: 1, background: C.ink, color: "#FAF0DC", border: "none", borderRadius: 7, padding: "8px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>＋ New lot</button>
+        <label style={{ flex: 1, background: C.card, border: `1px dashed ${C.border}`, borderRadius: 7, padding: "8px 12px", fontSize: 12.5, fontWeight: 700, cursor: busy ? "default" : "pointer", textAlign: "center", opacity: busy ? .6 : 1 }}>
+          ⬆ Several lots — one per video
+          <input type="file" accept="video/*" multiple disabled={busy} style={{ display: "none" }} onChange={e => { const fs = [...(e.target.files || [])]; e.target.value = ""; if (fs.length) bulkLots(fs); }} />
+        </label>
+      </div>
+      {step && <div style={{ fontSize: 12, color: C.inkMid }}>{step}</div>}
+      {err && <div style={{ fontSize: 12, color: C.red }}>{err}</div>}
       <div style={{ overflowY: "auto", display: "grid", gap: 6 }}>
         {!lots.length && <div style={{ fontSize: 12, color: C.inkFaint, textAlign: "center", padding: 16 }}>No lots yet.</div>}
         {lots.map(l => (
