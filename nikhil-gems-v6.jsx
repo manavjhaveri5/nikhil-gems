@@ -30,6 +30,7 @@ import AtyStockView from "./src/AtyStock.jsx";
 import NgStockBook from "./src/NgStockBook.jsx";
 import { reviewBillBeforeSave, saveBillK, takeMiscBillNumber, ensureVendorK } from "./src/billSave.js";
 import { billsOfVendor, vendorForName, mergeVendorRecords } from "./lib/billRules.js";
+import { makeBatch, billIdsOf, settleBills, ledgerPaidMap, withPaidTotal, billPaymentLines, findUnlinkedMatch, recordBillPaymentK, setBillPaidTotalK, removeBillPaymentK } from "./src/billPay.js";
 import { NG_LEDGER, expensesFromLedger, isExpenseLine, addExpenseLineK, patchExpenseLineK, deleteExpenseLineK } from "./src/expenseSave.js";
 import { requestAtyStockRebuild } from "./src/atyStockSync.js";
 import { isToAtyahara } from "./src/atyStock.js";
@@ -2116,8 +2117,9 @@ function VendorsApp({onHome,startVendor}){
   };
   const deleteLedgerRow=async(id,type)=>{if(type==="Expense"&&isNgVend){if(await ngDeleteExpenses([id]))showToast("Deleted");return;}if(type==="Expense"){const upd=expenses.filter(e=>e.id!==id);setExpenses(upd);await saveK(KEYS.expenses,upd);}else{const upd=purchases.filter(p=>p.id!==id);setPurchases(upd);await saveK(KEYS.purchases,upd);}showToast("Deleted");};
   const bulkDeleteLedgerRows=async(ids,rows)=>{const expIds=new Set(rows.filter(r=>ids.has(r.id)&&r.type==="Expense").map(r=>r.id));const purIds=new Set(rows.filter(r=>ids.has(r.id)&&r.type!=="Expense").map(r=>r.id));if(expIds.size>0&&isNgVend){await ngDeleteExpenses([...expIds]);}else if(expIds.size>0){const upd=expenses.filter(e=>!expIds.has(e.id));setExpenses(upd);await saveK(KEYS.expenses,upd);}if(purIds.size>0){const upd=purchases.filter(p=>!purIds.has(p.id));setPurchases(upd);await saveK(KEYS.purchases,upd);}setSelectedLedgerIds(new Set());setLedgerSelectMode(false);showToast(`${ids.size} row${ids.size>1?"s":""} deleted`);};
-  const saveLedgerEdit=async(id,type,draft)=>{if(type==="Expense"&&isNgVend){const out=await ngPatchExpense(id,draft);if(out){setEditingRow(null);showToast(out.bankKept?"Saved · date and amount stay as the bank shows them":"Saved");}return;}if(type==="Expense"){const upd=expenses.map(e=>e.id===id?{...e,...draft}:e);setExpenses(upd);await saveK(KEYS.expenses,upd);}else{const upd=purchases.map(p=>p.id===id?{...p,...draft}:p);setPurchases(upd);await saveK(KEYS.purchases,upd);}setEditingRow(null);showToast("Saved");};
-  const writeOffBill=async(id,writeOffAmt)=>{const upd=purchases.map(p=>p.id===id?{...p,paidAmount:+p.totalAmount||0,status:"paid",writtenOff:true,writtenOffAmount:writeOffAmt,writtenOffDate:today()}:p);setPurchases(upd);await saveK(KEYS.purchases,upd);showToast(`₹${writeOffAmt.toLocaleString("en-IN",{maximumFractionDigits:2})} written off`);};
+  const saveLedgerEdit=async(id,type,draft)=>{if(type==="Expense"&&isNgVend){const out=await ngPatchExpense(id,draft);if(out){setEditingRow(null);showToast(out.bankKept?"Saved · date and amount stay as the bank shows them":"Saved");}return;}if(type==="Expense"){const upd=expenses.map(e=>e.id===id?{...e,...draft}:e);setExpenses(upd);await saveK(KEYS.expenses,upd);}else{const upd=purchases.map(p=>p.id!==id?p:isNgVend&&p.type!=="po"?withPaidTotal(p,draft.paidAmount!=null&&draft.paidAmount!==""?+draft.paidAmount:+p.paidAmount||0,ngLedgerPaid(id),{...draft,paidAmount:p.paidAmount,status:p.status}):{...p,...draft});setPurchases(upd);await saveK(KEYS.purchases,upd);}setEditingRow(null);showToast("Saved");};
+  const ngLedgerPaid=id=>ledgerPaidMap(finTxns,purchases).get(id)||0;
+  const writeOffBill=async(id,writeOffAmt)=>{const upd=purchases.map(p=>p.id!==id?p:isNgVend?withPaidTotal(p,+p.totalAmount||0,ngLedgerPaid(id),{writtenOff:true,writtenOffAmount:writeOffAmt,writtenOffDate:today()}):{...p,paidAmount:+p.totalAmount||0,status:"paid",writtenOff:true,writtenOffAmount:writeOffAmt,writtenOffDate:today()});setPurchases(upd);await saveK(KEYS.purchases,upd);showToast(`₹${writeOffAmt.toLocaleString("en-IN",{maximumFractionDigits:2})} written off`);};
 
   if(selected){
     const nm=selected.name?.toLowerCase()||"";
@@ -4656,13 +4658,32 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
     const next=txns.map(t=>t.id===id?{...t,...patch,updatedAt:new Date().toISOString()}:t);
     await saveTxns(next);
   };
+  /* One save for everything a handler changed (Nikhil Gems). If it does not go through,
+     nothing was saved: say so and show what the server holds. */
+  const commitBatch=async batch=>{
+    try{await batch.commit();return true;}
+    catch(e){
+      alert((e?.code==="STALE_LIST"?"Someone else saved at the same moment, so nothing was saved. Please do it again.":"Nothing was saved.\n\n"+(e?.message||e))+"\n\nThe lists are being reloaded.");
+      const [t,p,v,i]=await Promise.all([loadKFresh(keys.transactions),loadKFresh(keys.purchases),loadKFresh(keys.vendors),loadKFresh(keys.invoices)]).catch(()=>[]);
+      if(Array.isArray(t))setTxns(t);if(Array.isArray(p))setPurchases(p);if(Array.isArray(v))setVendors(v);if(Array.isArray(i))setInvoices(i);
+      return false;
+    }
+  };
   const deleteTxn=async id=>{
     const txn=txns.find(t=>t.id===id);
     if(!txn)return;
     const label=txn.payee||txn.category||"this transaction";
     if(!window.confirm(`Delete ${label}? This removes it from the Finance ledger too.`))return;
     const next=txns.filter(t=>t.id!==id);
-    await saveTxns(next);
+    const paidBills=company==="ng"?billIdsOf(txn,purchases):[];
+    if(paidBills.length){
+      // The bills this payment was linked to are worked out again in the same save.
+      const batch=makeBatch();
+      const nextPurchases=settleBills(purchases,next,paidBills,{prevTxns:txns});
+      setTxns(next);setPurchases(nextPurchases);
+      batch.put(keys.transactions,txns,next);batch.put(keys.purchases,purchases,nextPurchases);
+      if(!(await commitBatch(batch)))return;
+    }else await saveTxns(next);
     const nextVisible=next.filter(t=>!isHiddenCashTxn(t)).sort((a,b)=>(b.date||"").localeCompare(a.date||"")||(b.createdAt||"").localeCompare(a.createdAt||""))[0];
     setSelectedId(nextVisible?.id||"");
     showToast?.("Transaction deleted");
@@ -4684,7 +4705,10 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
       // Snapshot the fields the classification was based on, so reclassifying only re-runs
       // the AI when the payee/notes/type/attachments have changed since.
       classifiedSnapshot:{payee:(sideEffects.txnPatch?.payee)||t.payee||"",notes:(sideEffects.txnPatch?.notes)||t.notes||"",type:(sideEffects.txnPatch?.type)||t.type||"debit",att:attSig(mergedAttachments.length?mergedAttachments:txnAttachments(t))}}:t);
-    await saveTxns(nextTxns);
+    /* Nikhil Gems: every list this classification touches is saved together at the end
+       (one batched save, lib/saveMany.js). Other companies keep their own saves. */
+    const batch=company==="ng"?makeBatch():null;
+    if(batch){setTxns(nextTxns);batch.put(keys.transactions,txns,nextTxns);}else await saveTxns(nextTxns);
     // Learn from every confirmed classification — the dataset future suggestions train on.
     // Flag corrections (user overruled the AI) as high-signal so retrieval up-weights them.
     const finalCat=classifiedAs==="expense"?normalizedRef.cat:"";
@@ -4711,7 +4735,18 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
     let nextPurchases=purchases; let purchasesDirty=false;
     // A bill added with "+ Add bill" in the classify box is part of this save (Nikhil Gems).
     const addedBills=company==="ng"?(sideEffects.newBills||[]):[];
-    if(sideEffects.billUpdates?.length||addedBills.length){
+    if(batch){
+      /* Paid on a bill is worked out from the ledger lines linked to it plus what was paid
+         outside the ledger (lib/billPayments.js), never added to or taken off by hand. */
+      const addedIds=new Set(addedBills.map(b=>b.id));
+      const withAdded=addedBills.length?[...addedBills,...purchases.filter(p=>!addedIds.has(p.id))]:purchases;
+      const affected=new Set([...(sideEffects.billUpdates||[]).map(u=>u.id),...billIdsOf(selected,purchases),...billIdsOf(savedTxn,withAdded)]);
+      if(affected.size||addedBills.length){
+        const outsideAdd=Object.fromEntries((sideEffects.billUpdates||[]).filter(u=>+u.advanceApplied>0).map(u=>[u.id,+u.advanceApplied]));
+        nextPurchases=settleBills(withAdded,nextTxns,affected,{prevTxns:txns,outsideAdd,payDate:selected.date});
+        purchasesDirty=true;
+      }
+    }else if(sideEffects.billUpdates?.length||addedBills.length){
       const map=Object.fromEntries((sideEffects.billUpdates||[]).map(u=>[u.id,u]));
       const addedIds=new Set(addedBills.map(b=>b.id));
       nextPurchases=[...addedBills,...nextPurchases.filter(p=>!addedIds.has(p.id))].map(p=>map[p.id]?{...p,...map[p.id]}:p);
@@ -4753,7 +4788,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
         const cb=+v.creditBalance||0;const used=Math.min(cb,rem);rem=+(rem-used).toFixed(2);
         return {...v,creditBalance:+(cb-used).toFixed(2)};
       });
-      if(nextVendors.some((v,i)=>v!==vendors[i])){setVendors(nextVendors);await saveK(keys.vendors,nextVendors);}
+      if(nextVendors.some((v,i)=>v!==vendors[i])){setVendors(nextVendors);if(batch)batch.put(keys.vendors,vendors,nextVendors);else await saveK(keys.vendors,nextVendors);}
       if(rem>0.005){
         nextPurchases=nextPurchases.map(p=>{
           if(rem<=0.005||p.type!=="po"||["paid","closed","cancelled"].includes(p.status||""))return p;
@@ -4769,27 +4804,29 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
         purchasesDirty=true;
       }
     }
-    if(purchasesDirty){setPurchases(nextPurchases);await saveK(keys.purchases,nextPurchases);}
+    if(purchasesDirty){setPurchases(nextPurchases);if(batch)batch.put(keys.purchases,purchases,nextPurchases);else await saveK(keys.purchases,nextPurchases);}
     if(sideEffects.vendorCredit){
       const {vendorId,amount}=sideEffects.vendorCredit;
-      const next=vendors.map(v=>v.id===vendorId?{...v,creditBalance:(+v.creditBalance||0)+(+amount||0)}:v);
-      setVendors(next);await saveK(keys.vendors,next);
+      const vendorsNow=batch?batch.get(keys.vendors,vendors):vendors;
+      const next=vendorsNow.map(v=>v.id===vendorId?{...v,creditBalance:(+v.creditBalance||0)+(+amount||0)}:v);
+      setVendors(next);if(batch)batch.put(keys.vendors,vendors,next);else await saveK(keys.vendors,next);
     }
     if(sideEffects.poUpdate){
       const next=nextPurchases.map(p=>p.id===sideEffects.poUpdate.id?{...p,...sideEffects.poUpdate}:p);
-      setPurchases(next);await saveK(keys.purchases,next);
+      setPurchases(next);if(batch)batch.put(keys.purchases,purchases,next);else await saveK(keys.purchases,next);
     }
     if(sideEffects.invoiceUpdates?.length){
       const map=Object.fromEntries(sideEffects.invoiceUpdates.map(u=>[u.id,u]));
       const fresh=await loadKFresh(keys.invoices);
       const base=Array.isArray(fresh)?fresh:invoices;
       const next=base.map(inv=>map[inv.id]?{...inv,...map[inv.id]}:inv);
-      setInvoices(next);await saveK(keys.invoices,next);
+      setInvoices(next);if(batch)batch.put(keys.invoices,base,next);else await saveK(keys.invoices,next);
     }
     // Inter-company is deliberately LINK-ONLY: a company's invoices are only ever
     // updated by that company's own ledger, when it classifies the receipt. Writing
     // into the other company's books from the payer's side would record the same
     // money twice, so there is intentionally no cross-company invoice write here.
+    if(batch&&!(await commitBatch(batch)))return;
 	    setClassifyOpen(false);
 	    showToast?.("✓ Classified");
 	  };
@@ -4867,7 +4904,9 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
       classifiedSnapshot:null,
       ...(billAttCount?{attachments:ownAtts,attachmentUrl:ownAtts[0]?.url||null,attachmentName:ownAtts[0]?.name||null}:{}),
     };
-    await patchTxn(selected.id,patch);
+    const batch=company==="ng"?makeBatch():null;
+    const nextTxns=txns.map(t=>t.id===selected.id?{...t,...patch,updatedAt:new Date().toISOString()}:t);
+    if(batch){setTxns(nextTxns);batch.put(keys.transactions,txns,nextTxns);}else await patchTxn(selected.id,patch);
     if(wasCustomerReceipt&&prevInvoiceIds.length){
       const fresh=await loadKFresh(keys.invoices);
       const base=Array.isArray(fresh)?fresh:invoices;
@@ -4888,9 +4927,13 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
         return{...inv,paidAmount:+paid.toFixed(2),status,paidDate:paid>0?inv.paidDate:undefined};
       });
       setInvoices(next);
-      await saveK(keys.invoices,next);
+      if(batch)batch.put(keys.invoices,base,next);else await saveK(keys.invoices,next);
     }
-    if(wasVendorBill&&prevBillIds.length){
+    if(batch){
+      const ids=billIdsOf(selected,purchases);
+      if(ids.length){const next=settleBills(purchases,nextTxns,ids,{prevTxns:txns});setPurchases(next);batch.put(keys.purchases,purchases,next);}
+      if(!(await commitBatch(batch)))return;
+    }else if(wasVendorBill&&prevBillIds.length){
       const next=purchases.map(p=>{
         if(!prevBillIds.includes(p.id))return p;
         const total=+p.totalAmount||0;
@@ -10703,7 +10746,7 @@ IMPORTANT: supplierName must be the FULL business name. Extract every line item 
       )}
       {loaded&&view==="list"&&detail&&(detail.type==="po"
         ?<PODetail po={detail} onBack={()=>setDetail(null)} onEdit={()=>{setDraft({...detail});setDetail(null);setView("po");}} onUpdate={handleUpdatePO} onConvertToBill={handleConvertToBill} onDelete={async()=>{const upd=purchases.filter(p=>p.id!==detail.id);setPurchases(upd);await savePurchasesK(upd,KEYS.purchases);setDetail(null);showToast("Order deleted");}}/>
-        :<BillDetail bill={detail} onBack={()=>setDetail(null)} onUpdatePayment={updatePayment} onAttachBill={attachBillDocument} onExpand={()=>{setExpandBill(detail);setDetail(null);setView("expand");}} onEdit={()=>{setDraft({...detail});setDetail(null);setView("verify");}} onGoToVendor={onGoToVendor} onDelete={async()=>{
+        :<BillDetail bill={detail} ngPay={company==="ng"?{bills:purchases,accounts:finAccounts,showToast,onChanged:r=>{const b=r?.bill||r?.bills?.find(x=>x.id===detail.id);if(!b)return;setPurchases(list=>list.map(p=>p.id===b.id?b:p));setDetail(b);}}:null} onBack={()=>setDetail(null)} onUpdatePayment={updatePayment} onAttachBill={attachBillDocument} onExpand={()=>{setExpandBill(detail);setDetail(null);setView("expand");}} onEdit={()=>{setDraft({...detail});setDetail(null);setView("verify");}} onGoToVendor={onGoToVendor} onDelete={async()=>{
           const upd=purchases.filter(p=>p.id!==detail.id);
           setPurchases(upd);await savePurchasesK(upd,KEYS.purchases);
           // Cascade: remove physical stock items created from this bill
@@ -10791,7 +10834,102 @@ function PurchaseList({purchases,filtered,tab,totalBilled,totalPaid,unpaidBills,
 }
 
 // ── BILL DETAIL ───────────────────────────────────────────────────
-function BillDetail({bill,onBack,onUpdatePayment,onAttachBill,onExpand,onEdit,onGoToVendor,onDelete}){
+/* Nikhil Gems: the payments behind a bill, and the Record Payment box.
+   Paid = the ledger lines linked to the bill + what was paid outside the ledger
+   (lib/billPayments.js). Recording a payment here adds one ledger line linked to
+   the bill; if that payment is already in the ledger, it is linked instead. */
+function NgBillPayments({bill,allBills,accounts,onChanged,showToast}){
+  const [txns,setTxns]=useState(()=>readCache(NG_LEDGER)||[]);
+  const outstanding=Math.max(0,+((+bill.totalAmount||0)-(+bill.paidAmount||0)).toFixed(2));
+  const [amount,setAmount]=useState(outstanding?String(outstanding):"");
+  const [payDate,setPayDate]=useState(today());
+  const [account,setAccount]=useState("");
+  const [note,setNote]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [match,setMatch]=useState(null);
+  useEffect(()=>{loadK(NG_LEDGER).then(v=>Array.isArray(v)&&setTxns(v));},[bill.id]);
+  useEffect(()=>onCacheRefresh(keys=>{if(keys.includes(NG_LEDGER))loadK(NG_LEDGER).then(v=>Array.isArray(v)&&setTxns(v));}),[]);
+  useEffect(()=>{setAmount(outstanding?String(outstanding):"");setMatch(null);},[bill.id,bill.paidAmount]);
+  const payAccounts=(accounts||[]).filter(a=>(a.currency||"INR")===(bill.currency||"INR"));
+  useEffect(()=>{if(!account&&payAccounts.length)setAccount((payAccounts.find(a=>a.type==="cash")||payAccounts[0]).id);},[payAccounts.length]);
+  const bills=allBills&&allBills.length?allBills:[bill];
+  const lines=billPaymentLines(bill,txns,bills);
+  const ledgerPaid=lines.reduce((a,l)=>a+l.amount,0);
+  const outside=bill.paidOutsideLedger!=null?(+bill.paidOutsideLedger||0):Math.max(0,+((+bill.paidAmount||0)-ledgerPaid).toFixed(2));
+  const accName=id=>(accounts||[]).find(a=>a.id===id)?.name||"No account";
+  const run=async(fn,done)=>{
+    if(busy)return;setBusy(true);
+    try{const r=await fn();if(r?.txns)setTxns(r.txns);onChanged?.(r);if(done)showToast?.(done(r));}
+    catch(e){alert((e?.code==="STALE_LIST"?"Someone else saved at the same moment, so nothing was saved. Please do it again.":"Nothing was saved.\n\n"+(e?.message||e)));}
+    finally{setBusy(false);}
+  };
+  const markTotal=(want,extra,msg)=>run(()=>setBillPaidTotalK(bill.id,want,extra),r=>msg(r));
+  // The ledger begins on its first entry; a payment dated before that is kept on the bill only.
+  const ledgerStart=useMemo(()=>txns.reduce((m,t)=>t.date&&(!m||t.date<m)?t.date:m,""),[txns]);
+  const save=(amt,linkTxnId)=>run(()=>recordBillPaymentK(bill.id,{amount:amt,date:payDate,accountFrom:account,note,linkTxnId}),r=>linkTxnId?"Linked the ledger entry to this bill":`Payment saved · ${inr(r.txn.amount)} added to the ledger`).then(()=>{setMatch(null);setNote("");});
+  const trySave=amt=>{
+    if(!(+amt>0)){alert("Enter the amount paid.");return;}
+    if(ledgerStart&&payDate<ledgerStart){markTotal((+bill.paidAmount||0)+(+amt),{paymentDate:payDate,paymentNote:note||bill.paymentNote},()=>`Saved on the bill only · the ledger begins ${fmtDate(ledgerStart)}`);return;}
+    if(!account){alert("Choose the account it was paid from.");return;}
+    const m=findUnlinkedMatch(txns,{amount:amt,date:payDate});
+    if(m){setMatch({...m,payAmount:+amt});return;}
+    save(amt);
+  };
+  const lbl={fontSize:10,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.6,marginBottom:8};
+  return(
+    <>
+      {(lines.length>0||outside>0)&&(
+        <div style={{marginTop:10,borderTop:`1px solid ${C.border}`,paddingTop:9}}>
+          <div style={lbl}>Payments</div>
+          {lines.map(l=>(
+            <div key={l.txnId} style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"baseline",padding:"4px 0",borderBottom:`1px solid ${C.border}`}}>
+              <div style={{minWidth:0}}>
+                <div style={{fontSize:11,color:C.ink}}>{fmtDate(l.date)} · {accName(l.accountFrom)}</div>
+                {(l.lineAmount-l.amount>0.005||l.typed)&&<div style={{fontSize:9,color:C.inkFaint}}>{l.lineAmount-l.amount>0.005?`part of a ${inr(l.lineAmount)} payment`:""}{l.lineAmount-l.amount>0.005&&l.typed?" · ":""}{l.typed?"recorded on this bill":""}</div>}
+              </div>
+              <div style={{display:"flex",gap:6,alignItems:"center",flexShrink:0}}>
+                <span style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:13,fontWeight:600}}>{inr(l.amount)}</span>
+                {l.typed&&<button title="Remove this payment" disabled={busy} onClick={()=>{if(window.confirm(`Remove the ${inr(l.amount)} payment of ${fmtDate(l.date)}? Its ledger entry is deleted too.`))run(()=>removeBillPaymentK(l.txnId),()=>"Payment removed");}} style={{border:"none",background:"none",color:C.inkFaint,cursor:"pointer",fontSize:13,padding:"0 2px"}}>×</button>}
+              </div>
+            </div>
+          ))}
+          {outside>0&&(
+            <div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"baseline",padding:"4px 0"}}>
+              <div style={{fontSize:11,color:C.inkMid}}>Paid outside the ledger{bill.writtenOff?" (incl. write-off)":""}</div>
+              <span style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:13,fontWeight:600,color:C.inkMid}}>{inr(outside)}</span>
+            </div>
+          )}
+        </div>
+      )}
+      <div style={{marginTop:14,borderTop:`1px solid ${C.border}`,paddingTop:11}}>
+        <div style={lbl}>Record Payment</div>
+        <div style={{display:"grid",gap:9}}>
+          <Field label="Amount paid now (₹)"><input type="number" value={amount} onChange={e=>{setAmount(e.target.value);setMatch(null);}} style={FI} placeholder="0.00"/></Field>
+          <Field label="Date"><input type="date" value={payDate} onChange={e=>{setPayDate(e.target.value);setMatch(null);}} style={FI}/></Field>
+          <Field label="Paid from"><select value={account} onChange={e=>setAccount(e.target.value)} style={{...FI,cursor:"pointer"}}>{payAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+          <Field label="Reference"><input value={note} onChange={e=>setNote(e.target.value)} style={FI} placeholder="NEFT / cheque..."/></Field>
+          {match?(
+            <div style={{background:C.amberBg||C.card,border:`1px solid ${C.border}`,borderRadius:6,padding:"9px 10px",fontSize:11,color:C.ink,lineHeight:1.45}}>
+              A payment of {inr(match.amount)} on {fmtDate(match.date)}{match.payee?` to ${match.payee}`:""} ({accName(match.accountFrom)}) is already in the ledger and not classified. Is it this payment?
+              <div style={{display:"flex",gap:7,marginTop:8,flexWrap:"wrap"}}>
+                <button className="bp" style={{fontSize:11}} disabled={busy} onClick={()=>save(match.payAmount,match.id)}>Yes, link it</button>
+                <button className="bs" style={{fontSize:11}} disabled={busy} onClick={()=>save(match.payAmount)}>No, add a new entry</button>
+                <button className="bs" style={{fontSize:11}} disabled={busy} onClick={()=>setMatch(null)}>Cancel</button>
+              </div>
+            </div>
+          ):<button className="bp" disabled={busy} onClick={()=>trySave(amount)}>{busy?"Saving…":"Save Payment"}</button>}
+          <div style={{fontSize:10,color:C.inkFaint,lineHeight:1.4}}>This adds an entry to the ledger, linked to this bill.</div>
+          <div style={{display:"flex",gap:7}}>
+            <button className="bs" style={{flex:1,fontSize:11}} disabled={busy} onClick={()=>markTotal(0,{paymentNote:"Marked unpaid"},r=>r.ledgerPaid>0.005?`${inr(r.ledgerPaid)} is still paid through the ledger — unclassify it there to remove it`:"Marked unpaid")}>Unpaid</button>
+            <button className="bs" style={{flex:1,fontSize:11,color:C.green,background:C.greenBg,borderColor:C.greenBg}} disabled={busy} onClick={()=>{if(!(outstanding>0)){showToast?.("This bill is already fully paid");return;}setAmount(String(outstanding));trySave(outstanding);}}>Fully Paid ✓</button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function BillDetail({bill,onBack,onUpdatePayment,onAttachBill,onExpand,onEdit,onGoToVendor,onDelete,ngPay=null}){
   const [paid,setPaid]=useState(String(bill.paidAmount||""));const [payDate,setPayDate]=useState(bill.paymentDate||today());const [payNote,setPayNote]=useState(bill.paymentNote||"");const [showDoc,setShowDoc]=useState(false);const [confirmDelete,setConfirmDelete]=useState(false);const [downloading,setDownloading]=useState(false);const [attaching,setAttaching]=useState(false);const billDocRef=useRef(null);
   const sub=billSubtotal(bill.items||[]);const gstAmt=billGST(bill.items||[]);const outstanding=(bill.totalAmount||0)-(bill.paidAmount||0);const prog=pct(bill.paidAmount||0,bill.totalAmount||1);
   const needsExpand=["confirmed","pending"].includes(bill.status)&&bill.physicalStockReviewed!==true;
@@ -11009,8 +11147,9 @@ ${panSection}
             <div style={{height:6,background:C.card,borderRadius:3,overflow:"hidden",marginBottom:5}}><div style={{height:"100%",width:`${prog}%`,background:`linear-gradient(90deg,${C.green},${C.greenBright})`,borderRadius:3}}/></div>
             <div style={{display:"flex",justifyContent:"space-between",marginBottom:10}}><span style={{fontSize:10,color:C.green,fontWeight:600}}>{prog}% paid</span><span style={{fontSize:10,color:C.red}}>{inr(outstanding)} left</span></div>
             {bill.paidAmount>0&&<div style={{background:C.greenBg,borderRadius:5,padding:"7px 10px",marginBottom:4}}><div style={{fontSize:8,color:C.green,fontWeight:700,marginBottom:1}}>PAID</div><div style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:15,fontWeight:600,color:C.green}}>{inr(bill.paidAmount)}</div>{bill.paymentDate&&<div style={{fontSize:10,color:C.green,opacity:.7}}>{fmtDate(bill.paymentDate)}{bill.paymentNote?` · ${bill.paymentNote}`:""}</div>}</div>}
+            {ngPay&&<NgBillPayments bill={bill} allBills={ngPay.bills} accounts={ngPay.accounts} onChanged={ngPay.onChanged} showToast={ngPay.showToast}/>}
           </div>
-          <div style={{background:C.surface,border:`1.5px solid ${C.border}`,borderRadius:9,boxShadow:"0 1px 4px rgba(26,19,8,.04)",padding:"15px 17px"}}>
+          {!ngPay&&<div style={{background:C.surface,border:`1.5px solid ${C.border}`,borderRadius:9,boxShadow:"0 1px 4px rgba(26,19,8,.04)",padding:"15px 17px"}}>
             <div style={{fontSize:10,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.6,marginBottom:11}}>Record Payment</div>
             <div style={{display:"grid",gap:9}}>
               <Field label="Amount (₹)"><input type="number" value={paid} onChange={e=>setPaid(e.target.value)} style={FI} placeholder="0.00"/></Field>
@@ -11022,7 +11161,7 @@ ${panSection}
                 <button className="bs" style={{flex:1,fontSize:11,color:C.green,background:C.greenBg,borderColor:C.greenBg}} onClick={()=>{setPaid(String(bill.totalAmount));onUpdatePayment(bill.id,bill.totalAmount,payDate,payNote||"Full payment");}}>Fully Paid ✓</button>
               </div>
             </div>
-          </div>
+          </div>}
         </div>
       </div>
     </div>
@@ -25874,9 +26013,26 @@ function MiscBillsDashboard({showToast,onNewBill,onEdit,company="nikhil",hideTot
   // Live updates: refresh when bills change on any device.
   useEffect(()=>onCacheRefresh(keys=>{if(keys.includes(KEYS.purchases))loadKFresh(KEYS.purchases).then(apply);}),[company]);
 
+  const [payAccounts,setPayAccounts]=useState([]);
+  useEffect(()=>{if(company==="nikhil")loadK("ng-fin-accounts-v1").then(a=>setPayAccounts((a||[]).filter(x=>x.active!==false&&(x.currency||"INR")==="INR")));},[company]);
   const markPaid=async()=>{
     if(!payModal)return;
     const {bill,amount,note}=payModal;
+    if(company==="nikhil"){
+      // One ledger line linked to the bill; the bill is worked out again in the same save.
+      const account=payModal.account||(payAccounts.find(a=>a.type==="cash")||payAccounts[0])?.id||"";
+      if(!(+amount>0)){alert("Enter the amount paid.");return;}
+      // The same payment may already be in the ledger from the bank: offer to link it.
+      const ledger=await loadK(NG_LEDGER)||[];
+      const m=findUnlinkedMatch(ledger,{amount,date:today()});
+      const link=m&&window.confirm(`A payment of ${inr(m.amount)} on ${fmtDate(m.date)}${m.payee?` to ${m.payee}`:""} is already in the ledger and not classified.\n\nOK = it is this payment, link it to the bill.\nCancel = add a new ledger entry.`);
+      try{await recordBillPaymentK(bill.id,{amount,date:today(),accountFrom:account,note,linkTxnId:link?m.id:undefined});}
+      catch(e){alert("Nothing was saved.\n\n"+(e?.message||e));return;}
+      showToast(link?"✓ Linked the ledger entry to this bill":"✓ Payment recorded · added to the ledger");
+      setPayModal(null);
+      load();
+      return;
+    }
     const all=await loadKFresh(KEYS.purchases)||[];
     const updated=all.map(b=>{
       if(b.id!==bill.id)return b;
@@ -26038,6 +26194,14 @@ function MiscBillsDashboard({showToast,onNewBill,onEdit,company="nikhil",hideTot
                 <input value={payModal.note} onChange={e=>setPayModal(p=>({...p,note:e.target.value}))} style={FI} placeholder="NEFT, cheque no., etc."/>
               </Field>
             </div>
+            {company==="nikhil"&&payAccounts.length>0&&(
+              <div style={{marginTop:10}}>
+                <Field label="Paid from">
+                  <select value={payModal.account||(payAccounts.find(a=>a.type==="cash")||payAccounts[0]).id} onChange={e=>setPayModal(p=>({...p,account:e.target.value}))} style={{...FI,cursor:"pointer"}}>{payAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
+                </Field>
+                <div style={{fontSize:10,color:C.inkFaint,marginTop:5}}>This adds an entry to the ledger, linked to this bill.</div>
+              </div>
+            )}
             <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:18}}>
               <button className="bs" onClick={()=>setPayModal(null)}>Cancel</button>
               <button className="bp" onClick={markPaid} style={{background:C.green,borderColor:C.green}}>Save Payment</button>
@@ -26270,6 +26434,7 @@ function PurchaseBillMaker({showToast,onSaved,editBill=null,defaultCompany="nikh
         billDate:form.billDate,currency:"INR",items:billItems,notes:form.notes,shipping:+form.shipping||0,totalAmount:total,
         status:editBill?(existingBill.status||"pending"):"pending",
         paidAmount:editBill?(+existingBill.paidAmount||0):0,
+        ...(existingBill.paidOutsideLedger!=null?{paidOutsideLedger:existingBill.paidOutsideLedger}:{}),
         paymentDate:existingBill.paymentDate,
         paymentNote:existingBill.paymentNote,
         source:"misc-bill-maker",

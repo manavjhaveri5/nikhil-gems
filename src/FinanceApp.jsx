@@ -6,6 +6,7 @@ import { isDematStatement, parseDematStatement, applyDematStatement } from "./de
 import { supabase } from "./supabase.js";
 import { loadK, loadKFresh, saveK, onCacheRefresh } from "./utils.js";
 import ClassifyTransactionModal from "./ClassifyTransaction.jsx";
+import { makeBatch, billIdsOf, settleBills } from "./billPay.js";
 
 // ─── Utils ────────────────────────────────────────────────────────────────────
 const mob = window.innerWidth < 700;
@@ -4863,17 +4864,44 @@ export default function FinanceApp({ onHome }) {
       setView("dashboard");
     }
   };
+  /* Nikhil Gems: one save for everything a handler changed (src/billPay.js). If it
+     does not go through, nothing was saved: say so and show what the server holds. */
+  const commitBatch = async batch => {
+    try { await batch.commit(); return true; }
+    catch (e) {
+      alert((e?.code === "STALE_LIST" ? "Someone else saved at the same moment, so nothing was saved. Please do it again." : "Nothing was saved.\n\n" + (e?.message || e)) + "\n\nThe lists are being reloaded.");
+      const k = companyKeys(company);
+      const [t, p, v, i] = await Promise.all([loadKFresh(k.transactions), loadKFresh(k.purchases), loadKFresh(k.vendors), loadKFresh(k.invoices)]).catch(() => []);
+      if (Array.isArray(t)) setTxns(t); if (Array.isArray(p)) setPurchases(p); if (Array.isArray(v)) setVendors(v); if (Array.isArray(i)) setInvoices(i);
+      return false;
+    }
+  };
+  // A ledger line that pays bills was removed or changed: the bills are worked out
+  // again in the same save (Nikhil Gems). Returns false when it was not needed.
+  const saveTxnsWithBills = async (list, ids) => {
+    if (company !== "ng" || !ids.length) return false;
+    const k = companyKeys(company);
+    const batch = makeBatch();
+    const nextPurch = settleBills(purchases, list, ids, { prevTxns: txns });
+    setTxns(list); setPurchases(nextPurch);
+    batch.put(k.transactions, txns, list); batch.put(k.purchases, purchases, nextPurch);
+    return (await commitBatch(batch)) ? "saved" : "failed";
+  };
   const deleteTxn = async id => {
     const list = txns.filter(t => t.id !== id);
-    setTxns(list);
-    await saveK(companyKeys(company).transactions, list);
+    const gone = txns.find(t => t.id === id);
+    const done = await saveTxnsWithBills(list, gone ? billIdsOf(gone, purchases) : []);
+    if (done === "failed") return;
+    if (!done) { setTxns(list); await saveK(companyKeys(company).transactions, list); }
     showToast("Deleted");
   };
 
   const updateTxn = async (id, patch) => {
     const list = txns.map(t => t.id === id ? { ...t, ...patch } : t);
-    setTxns(list);
-    await saveK(companyKeys(company).transactions, list);
+    const was = txns.find(t => t.id === id), now = list.find(t => t.id === id);
+    const done = await saveTxnsWithBills(list, was ? [...new Set([...billIdsOf(was, purchases), ...billIdsOf(now, purchases)])] : []);
+    if (done === "failed") return;
+    if (!done) { setTxns(list); await saveK(companyKeys(company).transactions, list); }
     showToast("Saved");
   };
 
@@ -4912,7 +4940,10 @@ export default function FinanceApp({ onHome }) {
     // the Ledger still reads as "unclassified" in Classify / Money Flow.
     const newTxns = baseTxns.map(t => t.id === txnId ? { ...t, category: classifiedAs === "expense" ? (classifiedRef?.cat || t.category) : classifiedAs, classifiedAs, classifiedRef, classifiedAt: new Date().toISOString(), ...(_accountPatch || {}) } : t);
     setTxns(newTxns);
-    await saveK(keys.transactions, newTxns);
+    /* Nikhil Gems: every list this classification touches is saved together at the end
+       (one batched save). Other companies keep their own saves. */
+    const batch = company === "ng" ? makeBatch() : null;
+    if (batch) batch.put(keys.transactions, baseTxns, newTxns); else await saveK(keys.transactions, newTxns);
 
     // Nikhil Gems: the ledger line is the expense, so nothing is copied to the old list.
     if (sideEffects.newExpense && company !== "ng") {
@@ -4923,7 +4954,20 @@ export default function FinanceApp({ onHome }) {
     // Bill payments + advance draw-down both touch `purchases`; build one array so neither
     // write clobbers the other.
     let nextPurch = purchases; let purchDirty = false;
-    if (sideEffects.billUpdates?.length || sideEffects.newBills?.length) {
+    if (batch) {
+      // Paid on a bill is worked out from its ledger lines plus what was paid outside
+      // the ledger (lib/billPayments.js), never added to or taken off by hand.
+      const added = sideEffects.newBills || [];
+      const newIds = new Set(added.map(b => b.id));
+      const withAdded = added.length ? [...added, ...purchases.filter(p => !newIds.has(p.id))] : purchases;
+      const before = baseTxns.find(t => t.id === txnId), after = newTxns.find(t => t.id === txnId);
+      const affected = new Set([...(sideEffects.billUpdates || []).map(u => u.id), ...(before ? billIdsOf(before, purchases) : []), ...(after ? billIdsOf(after, withAdded) : [])]);
+      if (affected.size || added.length) {
+        const outsideAdd = Object.fromEntries((sideEffects.billUpdates || []).filter(u => +u.advanceApplied > 0).map(u => [u.id, +u.advanceApplied]));
+        nextPurch = settleBills(withAdded, newTxns, affected, { prevTxns: baseTxns, outsideAdd, payDate: after?.date });
+        purchDirty = true;
+      }
+    } else if (sideEffects.billUpdates?.length || sideEffects.newBills?.length) {
       const updateMap = Object.fromEntries((sideEffects.billUpdates || []).map(u => [u.id, u]));
       const newIds = new Set((sideEffects.newBills || []).map(b => b.id));
       const basePurchases = [...(sideEffects.newBills || []), ...purchases.filter(p => !newIds.has(p.id))];
@@ -4965,7 +5009,7 @@ export default function FinanceApp({ onHome }) {
         const cb = +v.creditBalance || 0; const used = Math.min(cb, rem); rem = +(rem - used).toFixed(2);
         return { ...v, creditBalance: +(cb - used).toFixed(2) };
       });
-      if (newVendors.some((v, i) => v !== vendors[i])) { setVendors(newVendors); await saveK(keys.vendors, newVendors); }
+      if (newVendors.some((v, i) => v !== vendors[i])) { setVendors(newVendors); if (batch) batch.put(keys.vendors, vendors, newVendors); else await saveK(keys.vendors, newVendors); }
       if (rem > 0.005) {
         nextPurch = nextPurch.map(p => {
           if (rem <= 0.005 || p.type !== "po" || ["paid", "closed", "cancelled"].includes(p.status || "")) return p;
@@ -4981,36 +5025,40 @@ export default function FinanceApp({ onHome }) {
         purchDirty = true;
       }
     }
-    if (purchDirty) { setPurchases(nextPurch); await saveK(keys.purchases, nextPurch); }
+    if (purchDirty) { setPurchases(nextPurch); if (batch) batch.put(keys.purchases, purchases, nextPurch); else await saveK(keys.purchases, nextPurch); }
     // legacy single-bill update (backwards compat)
-    if (sideEffects.billUpdate) {
+    if (sideEffects.billUpdate && !batch) {
       const newPurch = nextPurch.map(p => p.id === sideEffects.billUpdate.id ? { ...p, ...sideEffects.billUpdate } : p);
       setPurchases(newPurch);
       await saveK(keys.purchases, newPurch);
     }
     if (sideEffects.vendorCredit) {
       const { vendorId, amount } = sideEffects.vendorCredit;
-      const newVendors = vendors.map(v => v.id === vendorId ? { ...v, creditBalance: (+v.creditBalance || 0) + amount } : v);
+      const vendorsNow = batch ? batch.get(keys.vendors, vendors) : vendors;
+      const newVendors = vendorsNow.map(v => v.id === vendorId ? { ...v, creditBalance: (+v.creditBalance || 0) + amount } : v);
       setVendors(newVendors);
-      await saveK(keys.vendors, newVendors);
+      if (batch) batch.put(keys.vendors, vendors, newVendors); else await saveK(keys.vendors, newVendors);
     }
     if (sideEffects.poUpdate) {
       const newPurch = nextPurch.map(p => p.id === sideEffects.poUpdate.id ? { ...p, ...sideEffects.poUpdate } : p);
       setPurchases(newPurch);
-      await saveK(keys.purchases, newPurch);
+      if (batch) batch.put(keys.purchases, purchases, newPurch); else await saveK(keys.purchases, newPurch);
     }
     if (sideEffects.invoiceUpdates?.length) {
       const updateMap = Object.fromEntries(sideEffects.invoiceUpdates.map(u => [u.id, u]));
       const freshInvs = await loadKFresh(keys.invoices);
-      const newInvs = (Array.isArray(freshInvs) ? freshInvs : invoices).map(inv => updateMap[inv.id] ? { ...inv, ...updateMap[inv.id] } : inv);
+      const baseInvs = Array.isArray(freshInvs) ? freshInvs : invoices;
+      const newInvs = baseInvs.map(inv => updateMap[inv.id] ? { ...inv, ...updateMap[inv.id] } : inv);
       setInvoices(newInvs);
-      await saveK(keys.invoices, newInvs);
+      if (batch) batch.put(keys.invoices, baseInvs, newInvs); else await saveK(keys.invoices, newInvs);
     } else if (sideEffects.invoiceUpdate) {
       const freshInv = await loadKFresh(keys.invoices);
-      const newInvs = (Array.isArray(freshInv) ? freshInv : invoices).map(inv => inv.id === sideEffects.invoiceUpdate.id ? { ...inv, ...sideEffects.invoiceUpdate } : inv);
+      const baseInvs = Array.isArray(freshInv) ? freshInv : invoices;
+      const newInvs = baseInvs.map(inv => inv.id === sideEffects.invoiceUpdate.id ? { ...inv, ...sideEffects.invoiceUpdate } : inv);
       setInvoices(newInvs);
-      await saveK(keys.invoices, newInvs);
+      if (batch) batch.put(keys.invoices, baseInvs, newInvs); else await saveK(keys.invoices, newInvs);
     }
+    if (batch && !(await commitBatch(batch))) return;
     showToast("✓ Classified");
   };
 

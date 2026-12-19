@@ -1286,7 +1286,10 @@ async function execRecordPayment({ id, amount, currency, date, notes }) {
   const status = totalAmount > 0 && newPaid >= totalAmount ? "paid" : newPaid > 0 ? "partial" : item.status;
 
   const updated = purchases.map(p => p.id === id
-    ? { ...p, paidAmount: newPaid, paymentDate: date || todayStr(), paymentNote: notes || "", status, updatedAt: new Date().toISOString() }
+    ? { ...p, paidAmount: newPaid, paymentDate: date || todayStr(), paymentNote: notes || "", status, updatedAt: new Date().toISOString(),
+        // Nikhil Gems: paid = ledger lines + paid outside the ledger (lib/billPayments.js). A payment
+        // told to the bot has no ledger line, so it is added to the outside part.
+        ...(!_ctx.isAT && p.type !== "po" && p.paidOutsideLedger != null ? { paidOutsideLedger: Math.round(((+p.paidOutsideLedger || 0) + (+amount || 0)) * 100) / 100 } : {}) }
     : p
   );
   await saveK(_ctx.purchases, updated);
