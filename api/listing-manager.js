@@ -1482,7 +1482,11 @@ async function updateEtsyListing(listingId, listing, ai, { forcePhotos = false }
     const live = await etsyListingVideos(listingId, hdrs);
     // As on Shopify: no record of what was sent means leave it be, unless the
     // clip was edited here and the listing is holding the older cut.
-    const changed = videoSrc ? videoSrc !== listing.video : !!listing.videoEdit?.at;
+    /* Resync sends the video again too. A piece that landed on another piece's
+       listing (the shared-SKU fault, Dec 2026) had no record of a video sent, so
+       it kept the other stone's clip for good: the scolecite sold under the
+       apophyllite's video. */
+    const changed = forcePhotos || (videoSrc ? videoSrc !== listing.video : !!listing.videoEdit?.at);
     if (!live.length || changed) {
       if (changed) for (const v of live) await deleteEtsyVideo(listingId, v.video_id || v.listing_video_id, hdrs);
       if (await uploadEtsyVideo(listingId, listing.video, hdrs, etsyTitle)) videoSrc = listing.video;

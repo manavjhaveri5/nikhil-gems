@@ -4178,7 +4178,7 @@ function ListingCard({ listing, stock, orders, onEdit, onDelete, onPublish, onSa
   const handleResyncPhotos = async () => {
     if (!photoTargets.length) return;
     const names = photoTargets.map(p => p.label).join(", ");
-    if (!window.confirm(`Send these ${listing.images?.length || 0} photos again to ${names}?\n\nThe photos already there are replaced. Prices and text are left alone.`)) return;
+    if (!window.confirm(`Send these ${listing.images?.length || 0} photos${listing.video ? " and the video" : ""} again to ${names}?\n\nThe photos already there are replaced${listing.video ? ", and on Etsy the video too" : ""}. Prices and text are left alone.`)) return;
     setPublishing(p => ({ ...p, _photos: true }));
     const failed = [];
     for (const p of photoTargets) {
