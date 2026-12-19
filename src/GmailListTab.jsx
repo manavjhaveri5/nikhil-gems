@@ -5,6 +5,7 @@ import { useState, useEffect, useCallback } from "react";
 import { C, FI, mob } from "./lmTheme.js";
 import { mailApi, useGmailRunner, ProgressBar } from "./GmailSend.jsx";
 import WeeklyCard from "./WeeklyCard.jsx";
+import CampaignStats from "./CampaignStats.jsx";
 
 const fmt = v => {
   const d = new Date(v);
@@ -22,6 +23,7 @@ export default function GmailListTab({ showToast }) {
   const [status, setStatus] = useState("");
   const [contacts, setContacts] = useState(null);
   const [open, setOpen] = useState("");
+  const [statsFor, setStatsFor] = useState("");
   const [live, setLive] = useState({});
   const m = mob();
 
@@ -96,14 +98,17 @@ export default function GmailListTab({ showToast }) {
                 {p.status !== "ready" ? <ProgressBar p={p} /> : <div style={{ fontSize: 11.5, color: C.inkFaint }}>Prepared, not sent{s.testedAt ? " (test sent)" : ""}.</div>}
                 <div style={{ fontSize: 11.5, color: C.inkMid, display: "flex", gap: 12, flexWrap: "wrap" }}>
                   <span>💬 {replies.filter(r => r.kind !== "auto").length} replies{replies.some(r => r.kind === "interested") ? ` (${replies.filter(r => r.kind === "interested").length} interested)` : ""}</span>
+                  {p.status !== "ready" && <span>👁 {s.opened || 0} opened</span>}
                   <span>👆 {s.clicks?.people || 0} clicked</span>
                   <span>🚫 {(s.unsubs || []).length} unsubscribed</span>
                   <span>↩ {(s.bounces || []).length} bounced</span>
+                  {p.status !== "ready" && <button onClick={() => setStatsFor(o => o === s.id ? "" : s.id)} style={{ ...small, padding: "2px 9px", background: statsFor === s.id ? C.tealBg : undefined, color: statsFor === s.id ? C.teal : undefined }}>{statsFor === s.id ? "Hide stats" : "📊 Stats"}</button>}
                   {replies.length > 0 && <button onClick={() => setOpen(o => o === s.id ? "" : s.id)} style={{ ...small, padding: "2px 9px" }}>{open === s.id ? "Hide replies" : "Show replies"}</button>}
                 </div>
                 {s.clicks?.top?.length > 0 && (
                   <div style={{ fontSize: 11.5, color: C.inkMid }}>Most clicked: {s.clicks.top.map(([t, n]) => `${t} (${n})`).join(" · ")}</div>
                 )}
+                {statsFor === s.id && <CampaignStats id={s.id} />}
                 {open === s.id && (
                   <div style={{ display: "grid", gap: 6 }}>
                     {replies.slice().reverse().map(r => (
