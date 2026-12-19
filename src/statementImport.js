@@ -100,8 +100,11 @@ export async function applyStatementImport({ company, accounts, txns, add = [], 
     const { patches, expenses } = classifyCardEmis(nextTxns, { only: new Set(add.map(t => t.id)), expenseKey: expKey });
     if (expenses.length) {
       nextTxns = nextTxns.map(t => (patches[t.id] ? { ...t, ...patches[t.id] } : t));
-      const prevEx = await loadKFresh(expKey).catch(() => []);
-      await saveK(expKey, [...expenses, ...(Array.isArray(prevEx) ? prevEx : [])]);
+      // Nikhil Gems: the classified ledger line is the expense; no copy goes to the old list.
+      if (company !== "ng") {
+        const prevEx = await loadKFresh(expKey).catch(() => []);
+        await saveK(expKey, [...expenses, ...(Array.isArray(prevEx) ? prevEx : [])]);
+      }
       emiMsg = ` · ${expenses.length} EMI line${expenses.length === 1 ? "" : "s"} booked`;
     }
   }

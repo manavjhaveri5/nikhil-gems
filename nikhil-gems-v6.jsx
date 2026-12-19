@@ -30,6 +30,7 @@ import AtyStockView from "./src/AtyStock.jsx";
 import NgStockBook from "./src/NgStockBook.jsx";
 import { reviewBillBeforeSave, saveBillK, takeMiscBillNumber, ensureVendorK } from "./src/billSave.js";
 import { billsOfVendor, vendorForName, mergeVendorRecords } from "./lib/billRules.js";
+import { NG_LEDGER, expensesFromLedger, isExpenseLine, addExpenseLineK, patchExpenseLineK, deleteExpenseLineK } from "./src/expenseSave.js";
 import { requestAtyStockRebuild } from "./src/atyStockSync.js";
 import { isToAtyahara } from "./src/atyStock.js";
 import GmailFinder from "./src/GmailFinder.jsx";
@@ -1172,11 +1173,11 @@ function Welcome({onEnter,onSignOut,allowedMods,todoKey="ng-todos-v1",isAdmin=tr
   useEffect(()=>{
     Promise.all([
       loadK(KEYS.purchases),loadK(INV_KEYS.invoices),
-      loadK(KEYS.expenses),loadK(SHOWS_KEY),loadK(CAL_KEY),loadK(KEYS.stock),loadK(INV_KEYS.buyers),
+      Promise.resolve(null),loadK(SHOWS_KEY),loadK(CAL_KEY),loadK(KEYS.stock),loadK(INV_KEYS.buyers),
       loadK("ng-recurring-v1"),loadK("ng-fin-accounts-v1"),loadK("ng-fin-txns-v1"),loadK("ng-fin-rates-v1")
     ]).then(([p,i,e,s,c,st,b,rec,finAccs,finTxns,finRatesData])=>{
       setFinRates(finRatesData||{});
-      setStats({purchases:p||[],invoices:i||[],expenses:e||[],shows:s&&s.length>0?s:DEFAULT_SHOWS});
+      setStats({purchases:p||[],invoices:i||[],expenses:expensesFromLedger(finTxns),shows:s&&s.length>0?s:DEFAULT_SHOWS});
       setCalEvents(c||[]);
       setBuyers(b||[]);
       setRecurring(rec||[]);
@@ -1969,7 +1970,7 @@ function VendorsApp({onHome,startVendor}){
   const KEYS={vendors:vk.vendors,purchases:vk.purchases,expenses:vk.expenses,stock:company==="ng"?"ng-stock-v5":"",accStock:company==="ng"?"":vk.accStock};
   const [vendors,setVendors]=useState(()=>readCache(KEYS.vendors)||[]);
   const [purchases,setPurchases]=useState(()=>readCache(KEYS.purchases)||[]);
-  const [expenses,setExpenses]=useState(()=>readCache(KEYS.expenses)||[]);
+  const [expensesList,setExpenses]=useState(()=>readCache(KEYS.expenses)||[]);
   const [finTxns,setFinTxns]=useState([]);const [accStock,setAccStock]=useState([]);
   const [form,setForm]=useState(null);const [selected,setSelected]=useState(null);const [selTab,setSelTab]=useState("ledger");const [toast,setToast]=useState("");
   const [loaded,setLoaded]=useState(()=>readCache(KEYS.vendors)!==null);
@@ -1980,7 +1981,7 @@ function VendorsApp({onHome,startVendor}){
   useEffect(()=>{if(!KEYS.stock){setVendorStock([]);return;}loadK(KEYS.stock).then(s=>setVendorStock(Array.isArray(s)?s:[]));}, [company]);
   useEffect(()=>{
     setSelected(null);setForm(null);
-    Promise.all([loadK(KEYS.vendors),loadK(KEYS.purchases),loadK(KEYS.expenses),loadK(vk.transactions),KEYS.accStock?loadK(KEYS.accStock):Promise.resolve([])])
+    Promise.all([loadK(KEYS.vendors),loadK(KEYS.purchases),company==="ng"?Promise.resolve([]):loadK(KEYS.expenses),loadK(vk.transactions),KEYS.accStock?loadK(KEYS.accStock):Promise.resolve([])])
       .then(([v,p,e,ft,ac])=>{
         const vList=v||[];
         setVendors(vList);setPurchases(p||[]);setExpenses(e||[]);setFinTxns(ft||[]);setAccStock(ac||[]);
@@ -2016,6 +2017,25 @@ function VendorsApp({onHome,startVendor}){
      rename or merge is one save of every list it touches. Other companies are as before. */
   const isNgVend=company==="ng";
   const lcv=x=>String(x||"").trim().toLowerCase();
+  /* Nikhil Gems expenses are the ledger's expense lines; the old list is an archive. */
+  const expenses=useMemo(()=>isNgVend?expensesFromLedger(finTxns):expensesList,[isNgVend,finTxns,expensesList]);
+  const ngExpenseRow=id=>isNgVend?expenses.find(e=>e.id===id):null;
+  const ngPatchExpense=async(id,draft)=>{
+    const row=ngExpenseRow(id);if(!row)return false;
+    if(row.receiptCharge){alert("This charge comes from the customer receipt.\n\nChange it on the receipt in the Ledger.");return false;}
+    try{const out=await patchExpenseLineK(row.ledgerTxnId,draft);setFinTxns(l=>l.map(x=>x.id===out.txn.id?out.txn:x));return out;}
+    catch(e){alert("The expense was not saved.\n\n"+(e?.message||e));return false;}
+  };
+  const ngDeleteExpenses=async ids=>{
+    let done=0;
+    for(const id of ids){
+      const row=ngExpenseRow(id);if(!row)continue;
+      if(row.receiptCharge){alert("A bank charge on a customer receipt cannot be deleted here. Change it on the receipt in the Ledger.");continue;}
+      try{await deleteExpenseLineK(row.ledgerTxnId);setFinTxns(l=>l.filter(x=>x.id!==row.ledgerTxnId));done++;}
+      catch(e){alert(e?.message||String(e));if(e?.code==="BANK_LINE")break;}
+    }
+    return done;
+  };
   const billsOf=v=>isNgVend?billsOfVendor(purchases,v,vendors):purchases.filter(p=>p.supplier?.toLowerCase()===v.name?.toLowerCase());
   const saveVendor=async v=>{
     const prev=vendors.find(x=>x.id===v.id);
@@ -2026,13 +2046,13 @@ function VendorsApp({onHome,startVendor}){
     if(isNgVend&&prev&&String(prev.name||"").trim()!==String(v.name||"").trim()){
       const clean={...v,name:String(v.name||"").trim()};
       const billIds=new Set(billsOfVendor(purchases,prev,vendors).map(b=>b.id));
-      const expIds=new Set(expenses.filter(e=>e.vendorId===v.id||(e.party&&lcv(e.party)===lcv(prev.name))).map(e=>e.id));
+      const expTxnIds=new Set(finTxns.filter(t=>isExpenseLine(t)&&(t.classifiedRef?.vendorId===v.id||lcv(t.classifiedRef?.party||t.payee)===lcv(prev.name))).map(t=>t.id));
       const editBills=list=>list.map(b=>b&&billIds.has(b.id)?{...b,supplier:clean.name,vendorId:clean.id}:b);
-      const editExp=list=>list.map(e=>e&&expIds.has(e.id)?{...e,party:clean.name,vendorId:clean.id}:e);
+      const editTxns=list=>list.map(t=>t&&expTxnIds.has(t.id)?{...t,classifiedRef:{...(t.classifiedRef||{}),party:clean.name,vendorId:clean.id}}:t);
       try{
-        await saveManyK([{key:KEYS.vendors,upserts:[clean]},...(billIds.size?[{key:KEYS.purchases,edit:editBills}]:[]),...(expIds.size?[{key:KEYS.expenses,edit:editExp}]:[])]);
+        await saveManyK([{key:KEYS.vendors,upserts:[clean]},...(billIds.size?[{key:KEYS.purchases,edit:editBills}]:[]),...(expTxnIds.size?[{key:vk.transactions,edit:editTxns}]:[])]);
       }catch(e){alert("The vendor was not saved.\n\n"+(e?.message||e));return;}
-      setVendors(vendors.map(x=>x.id===clean.id?clean:x));setPurchases(editBills(purchases));setExpenses(editExp(expenses));
+      setVendors(vendors.map(x=>x.id===clean.id?clean:x));setPurchases(editBills(purchases));setFinTxns(editTxns(finTxns));
       showToast(billIds.size?`Vendor saved · ${billIds.size} bill${billIds.size!==1?"s":""} now under ${clean.name}`:"Vendor saved");setForm(null);
       return;
     }
@@ -2052,16 +2072,20 @@ function VendorsApp({onHome,startVendor}){
   if(!source||!target)return;
   if(isNgVend){
     const billIds=new Set(billsOfVendor(purchases,source,vendors).map(b=>b.id));
-    const expIds=new Set(expenses.filter(e=>e.vendorId===sourceId||(e.party&&lcv(e.party)===lcv(source.name))).map(e=>e.id));
+    const expTxnIds=new Set(finTxns.filter(t=>isExpenseLine(t)&&!t.classifiedRef?.vendorId&&lcv(t.classifiedRef?.party||t.payee)===lcv(source.name)).map(t=>t.id));
     const txnIds=new Set(finTxns.filter(t=>t?.classifiedRef?.vendorId===sourceId).map(t=>t.id));
     const merged=mergeVendorRecords(target,source);
     const editBills=list=>list.map(b=>b&&billIds.has(b.id)?{...b,supplier:target.name,vendorId:target.id}:b);
-    const editExp=list=>list.map(e=>e&&expIds.has(e.id)?{...e,party:target.name,vendorId:target.id}:e);
-    const editTxns=list=>list.map(t=>t&&txnIds.has(t.id)?{...t,classifiedRef:{...t.classifiedRef,vendorId:target.id,...(t.classifiedRef.vendorName?{vendorName:target.name}:{})}}:t);
+    const editTxns=list=>list.map(t=>{
+      if(!t)return t;
+      if(txnIds.has(t.id))return{...t,classifiedRef:{...t.classifiedRef,vendorId:target.id,...(t.classifiedRef.vendorName?{vendorName:target.name}:{}),...(isExpenseLine(t)&&t.classifiedRef.party?{party:target.name}:{})}};
+      if(expTxnIds.has(t.id))return{...t,classifiedRef:{...(t.classifiedRef||{}),party:target.name,vendorId:target.id}};
+      return t;
+    });
     try{
-      await saveManyK([{key:KEYS.vendors,upserts:[merged],deletes:[sourceId]},...(billIds.size?[{key:KEYS.purchases,edit:editBills}]:[]),...(expIds.size?[{key:KEYS.expenses,edit:editExp}]:[]),...(txnIds.size?[{key:vk.transactions,edit:editTxns}]:[])]);
+      await saveManyK([{key:KEYS.vendors,upserts:[merged],deletes:[sourceId]},...(billIds.size?[{key:KEYS.purchases,edit:editBills}]:[]),...(txnIds.size||expTxnIds.size?[{key:vk.transactions,edit:editTxns}]:[])]);
     }catch(e){alert("The vendors were not merged.\n\n"+(e?.message||e));return;}
-    setVendors(vendors.filter(v=>v.id!==sourceId).map(v=>v.id===targetId?merged:v));setPurchases(editBills(purchases));setExpenses(editExp(expenses));setFinTxns(editTxns(finTxns));
+    setVendors(vendors.filter(v=>v.id!==sourceId).map(v=>v.id===targetId?merged:v));setPurchases(editBills(purchases));setFinTxns(editTxns(finTxns));
     setSelected(merged);setMerging(false);setMergeTargetId("");
     showToast(`Merged into ${target.name} — ${billIds.size} bill${billIds.size!==1?"s":""} moved`);
     return;
@@ -2086,12 +2110,13 @@ function VendorsApp({onHome,startVendor}){
   const attachDocToExpense=async(expId,dataUrl,fileName)=>{
     let receipt=dataUrl;
     try{receipt=await uploadExpenseFile(expId,uid(),dataUrl,fileName);}catch(e){}
+    if(isNgVend){if(await ngPatchExpense(expId,{receipt,receiptName:fileName}))showToast("File attached");return;}
     const upd=expenses.map(e=>e.id!==expId?e:{...e,receipt,receiptName:fileName});
     setExpenses(upd);await saveK(KEYS.expenses,upd);showToast("File attached");
   };
-  const deleteLedgerRow=async(id,type)=>{if(type==="Expense"){const upd=expenses.filter(e=>e.id!==id);setExpenses(upd);await saveK(KEYS.expenses,upd);}else{const upd=purchases.filter(p=>p.id!==id);setPurchases(upd);await saveK(KEYS.purchases,upd);}showToast("Deleted");};
-  const bulkDeleteLedgerRows=async(ids,rows)=>{const expIds=new Set(rows.filter(r=>ids.has(r.id)&&r.type==="Expense").map(r=>r.id));const purIds=new Set(rows.filter(r=>ids.has(r.id)&&r.type!=="Expense").map(r=>r.id));if(expIds.size>0){const upd=expenses.filter(e=>!expIds.has(e.id));setExpenses(upd);await saveK(KEYS.expenses,upd);}if(purIds.size>0){const upd=purchases.filter(p=>!purIds.has(p.id));setPurchases(upd);await saveK(KEYS.purchases,upd);}setSelectedLedgerIds(new Set());setLedgerSelectMode(false);showToast(`${ids.size} row${ids.size>1?"s":""} deleted`);};
-  const saveLedgerEdit=async(id,type,draft)=>{if(type==="Expense"){const upd=expenses.map(e=>e.id===id?{...e,...draft}:e);setExpenses(upd);await saveK(KEYS.expenses,upd);}else{const upd=purchases.map(p=>p.id===id?{...p,...draft}:p);setPurchases(upd);await saveK(KEYS.purchases,upd);}setEditingRow(null);showToast("Saved");};
+  const deleteLedgerRow=async(id,type)=>{if(type==="Expense"&&isNgVend){if(await ngDeleteExpenses([id]))showToast("Deleted");return;}if(type==="Expense"){const upd=expenses.filter(e=>e.id!==id);setExpenses(upd);await saveK(KEYS.expenses,upd);}else{const upd=purchases.filter(p=>p.id!==id);setPurchases(upd);await saveK(KEYS.purchases,upd);}showToast("Deleted");};
+  const bulkDeleteLedgerRows=async(ids,rows)=>{const expIds=new Set(rows.filter(r=>ids.has(r.id)&&r.type==="Expense").map(r=>r.id));const purIds=new Set(rows.filter(r=>ids.has(r.id)&&r.type!=="Expense").map(r=>r.id));if(expIds.size>0&&isNgVend){await ngDeleteExpenses([...expIds]);}else if(expIds.size>0){const upd=expenses.filter(e=>!expIds.has(e.id));setExpenses(upd);await saveK(KEYS.expenses,upd);}if(purIds.size>0){const upd=purchases.filter(p=>!purIds.has(p.id));setPurchases(upd);await saveK(KEYS.purchases,upd);}setSelectedLedgerIds(new Set());setLedgerSelectMode(false);showToast(`${ids.size} row${ids.size>1?"s":""} deleted`);};
+  const saveLedgerEdit=async(id,type,draft)=>{if(type==="Expense"&&isNgVend){const out=await ngPatchExpense(id,draft);if(out){setEditingRow(null);showToast(out.bankKept?"Saved · date and amount stay as the bank shows them":"Saved");}return;}if(type==="Expense"){const upd=expenses.map(e=>e.id===id?{...e,...draft}:e);setExpenses(upd);await saveK(KEYS.expenses,upd);}else{const upd=purchases.map(p=>p.id===id?{...p,...draft}:p);setPurchases(upd);await saveK(KEYS.purchases,upd);}setEditingRow(null);showToast("Saved");};
   const writeOffBill=async(id,writeOffAmt)=>{const upd=purchases.map(p=>p.id===id?{...p,paidAmount:+p.totalAmount||0,status:"paid",writtenOff:true,writtenOffAmount:writeOffAmt,writtenOffDate:today()}:p);setPurchases(upd);await saveK(KEYS.purchases,upd);showToast(`₹${writeOffAmt.toLocaleString("en-IN",{maximumFractionDigits:2})} written off`);};
 
   if(selected){
@@ -2105,6 +2130,7 @@ function VendorsApp({onHome,startVendor}){
     // Finance payments classified against this vendor (must be declared before use)
     const vendorFinTxns=finTxns.filter(t=>{
       if(!t.classifiedRef)return false;
+      if(isNgVend&&isExpenseLine(t))return false; // already listed above as an Expense row
       const ref=t.classifiedRef;
       if(ref.vendorId&&ref.vendorId===selected.id)return true;
       const refName=(ref.vendorName||t.payee||"").toLowerCase();
@@ -4338,7 +4364,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
       }
       setLoaded(true);
     }).catch(e=>{setLoaded(true);showToast?.("Ledger load failed: "+e.message);});
-    Promise.allSettled([loadK(keys.vendors),loadK(keys.purchases),loadK(keys.invoices),loadK(keys.buyers),loadK(keys.expenses)]).then(results=>{
+    Promise.allSettled([loadK(keys.vendors),loadK(keys.purchases),loadK(keys.invoices),loadK(keys.buyers),company==="ng"?Promise.resolve([]):loadK(keys.expenses)]).then(results=>{
       const [v,p,i,b,e]=results.map(r=>r.status==="fulfilled"?r.value:[]);
       setVendors(Array.isArray(v)?v:[]);
       setPurchases(Array.isArray(p)?p:[]);
@@ -4669,7 +4695,10 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
       if(r?.memory)setLearnMem(r.memory);
       if(r?.rec)embedAndStore(company,r.rec).then(e=>{if(e?.vec)setEmbMap(s=>({...s,[e.id]:e.vec}));}).catch(()=>{});
     }).catch(()=>{});
-    if(sideEffects.newExpense){
+    /* Nikhil Gems: an expense is the ledger line itself (lib/expenseLines.js), so no
+       copy is written to the old expenses list. Other companies still keep theirs. */
+    if(company==="ng"){/* nothing to mirror */}
+    else if(sideEffects.newExpense){
       const newExpense=classifiedAs==="expense"?{...sideEffects.newExpense,cat:normalizedRef.cat}:sideEffects.newExpense;
       const next=[newExpense,...expenses.filter(e=>e.ledgerTxnId!==selected.id&&e.id!==newExpense.id)];
       setExpenses(next);await saveK(keys.expenses,next);
@@ -4871,7 +4900,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
       setPurchases(next);
       await saveK(keys.purchases,next);
     }
-    if(selected.classifiedAs==="expense"){
+    if(selected.classifiedAs==="expense"&&company!=="ng"){
       const next=expenses.filter(e=>e.ledgerTxnId!==selected.id);
       setExpenses(next);
       await saveK(keys.expenses,next);
@@ -11792,14 +11821,17 @@ function ExpenseCharts({expenses,topCat,totalSpend}){
 
 function ExpensesApp({onHome}){
   const t=useT();
-  const [expenses,setExpenses]=useState(()=>readCache(KEYS.expenses)||[]);
+  /* Expenses are the ledger's expense lines (lib/expenseLines.js). The old list
+     ng-expenses-v1 is an archive now: this screen neither reads nor writes it. */
+  const [ledgerTxns,setLedgerTxns]=useState(()=>readCache(NG_LEDGER)||[]);
+  const expenses=useMemo(()=>expensesFromLedger(ledgerTxns),[ledgerTxns]);
   const [vendors,setVendors]=useState(()=>readCache(KEYS.vendors)||[]);
   const [recurring,setRecurring]=useState(()=>readCache("ng-recurring-v1")||[]);
   const [form,setForm]=useState(null);
   const [recForm,setRecForm]=useState(null);
   const [tab,setTab]=useState("list");
   const [filterCat,setFilterCat]=useState("All");
-  const [loaded,setLoaded]=useState(()=>readCache(KEYS.expenses)!==null);
+  const [loaded,setLoaded]=useState(()=>readCache(NG_LEDGER)!==null);
   const [toast,setToast]=useState("");
   const [confirmDel,setConfirmDel]=useState(null);
   const [extracting,setExtracting]=useState(false);
@@ -11813,7 +11845,8 @@ function ExpensesApp({onHome}){
   const photoRef=useRef();
   const bulkRef=useRef();
   const showToast=m=>{setToast(m);setTimeout(()=>setToast(""),3000);};
-  useEffect(()=>{Promise.all([loadK(KEYS.expenses),loadK("ng-recurring-v1"),loadK(KEYS.vendors),loadK("ng-fin-accounts-v1")]).then(([e,r,v,fa])=>{setExpenses(e||[]);setRecurring(r||[]);setVendors(v||[]);setFinAccounts((fa||[]).filter(a=>a.active!==false));setLoaded(true);});},[]);
+  useEffect(()=>onCacheRefresh(keys=>{if(keys.includes(NG_LEDGER))loadK(NG_LEDGER).then(v=>Array.isArray(v)&&setLedgerTxns(v));}),[]);
+  useEffect(()=>{Promise.all([loadK(NG_LEDGER),loadK("ng-recurring-v1"),loadK(KEYS.vendors),loadK("ng-fin-accounts-v1")]).then(([e,r,v,fa])=>{setLedgerTxns(Array.isArray(e)?e:[]);setRecurring(r||[]);setVendors(v||[]);setFinAccounts((fa||[]).filter(a=>a.active!==false));setLoaded(true);});},[]);
 
   // Include any custom categories already used on expenses (e.g. created from the
   // accounting-journal "Other → specify" flow) so they show in the dropdown here too.
@@ -11835,35 +11868,35 @@ function ExpensesApp({onHome}){
       const match=vendors.find(v=>v.name?.toLowerCase()===finalItem.party.toLowerCase());
       if(match)finalItem.vendorId=match.id;
     }
-    const list=[finalItem,...expenses.filter(x=>x.id!==finalItem.id)];
-    setExpenses(list);await saveK(KEYS.expenses,list);
-    // Auto-create debit transaction in Finance if account selected
-    if(finalItem.payFromAccount&&finalItem.amount){
-      const acc=finAccounts.find(a=>a.id===finalItem.payFromAccount);
-      const totalAmt=(+finalItem.amount||0)*(1+(+finalItem.gst||0)/100);
-      const txn={
-        id:uid(),date:finalItem.date||today(),type:"debit",
-        accountFrom:finalItem.payFromAccount,
-        amount:+totalAmt.toFixed(2),
-        currency:acc?.currency||"INR",
-        payee:finalItem.party||"",
-        category:finalItem.cat||"Expense",
-        notes:finalItem.notes||"",
-        refType:"expense",refId:finalItem.id,
-        createdAt:new Date().toISOString()
-      };
-      const txns=await loadK("ng-fin-txns-v1")||[];
-      // Avoid duplicate if editing: remove old txn with same refId
-      const filtered=txns.filter(t=>!(t.refType==="expense"&&t.refId===finalItem.id));
-      await saveK("ng-fin-txns-v1",[txn,...filtered]);
-    }
+    // One ledger line and nothing else. A row that is already in the ledger is edited
+    // there; a new one is added (on the account picked, or on none for a cash payment).
+    const row=item.ledgerTxnId?expenses.find(x=>x.id===item.id):null;
+    if(row?.receiptCharge){showToast("This charge comes from the customer receipt. Change it on the receipt in the Ledger.");return;}
+    let bankKept=false;
+    try{
+      if(row){
+        // The ledger holds what left the account, so GST typed on an edit is added in.
+        const gross=+finalItem.gst>0?Math.round((+finalItem.amount||0)*(1+(+finalItem.gst)/100)*100)/100:finalItem.amount;
+        const out=await patchExpenseLineK(row.ledgerTxnId,{...finalItem,amount:gross});bankKept=out.bankKept;
+        setLedgerTxns(l=>l.map(x=>x.id===out.txn.id?out.txn:x));
+      }else{
+        const acc=finAccounts.find(a=>a.id===finalItem.payFromAccount);
+        const line=await addExpenseLineK({...finalItem,currency:acc?.currency||"INR"});
+        setLedgerTxns(l=>[line,...l.filter(x=>x.id!==line.id)]);
+        finalItem={...finalItem,id:"led-"+line.id};
+      }
+    }catch(e){alert("The expense was not saved.\n\n"+(e?.message||e));return;}
     logActivity({user:"Admin",action:"created",module:"expenses",label:`Expense: ${finalItem.cat||"Other"} · ${finalItem.amount?inr(finalItem.amount):""}${finalItem.party?" · "+finalItem.party:""}`,targetId:finalItem.id,targetMod:"expenses"});
-    showToast("Expense saved"+(finalItem.payFromAccount?" · Finance debited":""));setForm(null);
+    showToast(bankKept?"Saved · date, amount and account stay as the bank shows them":row?"Expense saved":"Expense saved · added to the ledger");setForm(null);
   };
   const del=async id=>{
-    const list=expenses.filter(x=>x.id!==id);
-    setExpenses(list);await saveK(KEYS.expenses,list);
-    setConfirmDel(null);showToast("Deleted");
+    const row=expenses.find(x=>x.id===id);
+    setConfirmDel(null);
+    if(!row)return;
+    if(row.receiptCharge){alert("This charge comes from the customer receipt.\n\nChange it on the receipt in the Ledger.");return;}
+    try{await deleteExpenseLineK(row.ledgerTxnId);}catch(e){alert(e?.message||String(e));return;}
+    setLedgerTxns(l=>l.filter(x=>x.id!==row.ledgerTxnId));
+    showToast("Deleted");
   };
 
   const extractFromReceipt=async(dataUrl)=>{
@@ -12137,7 +12170,7 @@ notes = brief description of what the expense is for.`}
                         <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
                           <button className="bs" style={{fontSize:10,padding:"4px 10px",minHeight:32,color:C.green,borderColor:C.green}} title="Record now" onClick={async()=>{
                             const exp={id:uid(),date:today(),cat:r.cat,party:r.party||r.emiBank,amount:r.amount,gst:r.gst||"0",notes:`${r.title||r.cat} (recurring)`,receipt:"",createdAt:new Date().toISOString()};
-                            const list=[exp,...expenses];setExpenses(list);await saveK(KEYS.expenses,list);
+                            let line;try{line=await addExpenseLineK(exp);}catch(e){alert("The expense was not saved.\n\n"+(e?.message||e));return;}setLedgerTxns(l=>[line,...l]);
                             const nd=new Date(r.nextDue);
                             if(r.frequency==="weekly")nd.setDate(nd.getDate()+7);
                             else if(r.frequency==="monthly")nd.setMonth(nd.getMonth()+1);
@@ -12189,7 +12222,7 @@ notes = brief description of what the expense is for.`}
                           <div style={{display:"flex",gap:5}}>
                             <button className="bs" style={{fontSize:10,padding:"3px 7px",color:C.green,borderColor:C.green}} title="Record now" onClick={async()=>{
                               const exp={id:uid(),date:today(),cat:r.cat,party:r.party||r.emiBank,amount:r.amount,gst:r.gst||"0",notes:`${r.title||r.cat} (recurring)`,receipt:"",createdAt:new Date().toISOString()};
-                              const list=[exp,...expenses];setExpenses(list);await saveK(KEYS.expenses,list);
+                              let line;try{line=await addExpenseLineK(exp);}catch(e){alert("The expense was not saved.\n\n"+(e?.message||e));return;}setLedgerTxns(l=>[line,...l]);
                               const nd=new Date(r.nextDue);
                               if(r.frequency==="weekly")nd.setDate(nd.getDate()+7);
                               else if(r.frequency==="monthly")nd.setMonth(nd.getMonth()+1);
@@ -24393,9 +24426,9 @@ function AIAssistantApp({onHome}){
       // Load all data once
       const [stock,purchases,vendors,expenses,jobwork,finance,txns]=await Promise.all([
         loadK(KEYS.stock),loadK(KEYS.purchases),loadK(KEYS.vendors),
-        loadK(KEYS.expenses),loadK("ng-jobwork-v1"),loadK("ng-fin-accounts-v1"),loadK("ng-fin-txns-v1"),
+        Promise.resolve(null),loadK("ng-jobwork-v1"),loadK("ng-fin-accounts-v1"),loadK("ng-fin-txns-v1"),
       ]);
-      const data={stock,purchases,vendors,expenses,jobwork,finance,txns};
+      const data={stock,purchases,vendors,expenses:expensesFromLedger(txns),jobwork,finance,txns};
       const ctx=await agent.buildContext(data,q);
       const agentMemory=memory[activeAgent]||[];
       const systemContent=agent.systemPrompt(ctx,agentMemory);

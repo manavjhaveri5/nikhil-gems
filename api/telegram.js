@@ -4,6 +4,7 @@ import { aiFetch } from "../lib/ai-meter.js";
 import { createClient } from "@supabase/supabase-js";
 import { isRowKey, readRows, saveRows, upsertRow } from "../lib/app-rows.js";
 import { findBillClash, billLabel } from "../lib/billRules.js";
+import { expensesFromLedger, buildExpenseTxn } from "../lib/expenseLines.js";
 import { ETSY_CATEGORIES, categoryByValue, sectionIdForCategory, inferCategoryValue } from "../lib/listingCategories.js";
 import { LISTING_USD_INR, usdInrRate, LISTING_CMD_RE, LISTING_WORD_RE, parseListingCaption, cleanListingTags, aiListingDraft, buildListingDraft } from "../lib/listingDraft.js";
 
@@ -798,8 +799,15 @@ async function execGetPurchases({ vendor, limit = 10, latest_only = false }) {
   return results.slice(0, limit).map(p => ({ id: p.id, vendor: p.vendorName || p.supplier, date: p.date || p.billDate, currency: p.currency || "INR", items_count: (p.items || []).length, totalAmount: p.totalAmount, paidAmount: p.paidAmount, status: p.status }));
 }
 
+// Nikhil Gems expenses are the ledger's expense lines (lib/expenseLines.js); the old
+// list is an archive. Atyahara still keeps its own list.
+async function loadExpenses() {
+  if (_ctx.isAT) return (await loadK(_ctx.expenses)) || [];
+  return expensesFromLedger((await loadK(_ctx.finTxns)) || []);
+}
+
 async function execGetExpenses({ category, days_back, limit = 15 }) {
-  const expenses = (await loadK(_ctx.expenses)) || [];
+  const expenses = await loadExpenses();
   let results = [...expenses].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   if (category) {
     const cq = category.toLowerCase();
@@ -831,7 +839,7 @@ async function execGetShows() {
 
 async function execGetBusinessSummary({ period_days = 30 } = {}) {
   const [stock, purchases, expenses, invoices] = await Promise.all([
-    loadK(_ctx.stock), loadK(_ctx.purchases), loadK(_ctx.expenses), loadK(_ctx.invoices)
+    loadK(_ctx.stock), loadK(_ctx.purchases), loadExpenses(), loadK(_ctx.invoices)
   ]);
   const s = stock || [];
   const unsold = s.filter(x => !x.soldDate);
@@ -1342,6 +1350,15 @@ async function execCreatePurchase(data) {
 }
 
 async function execCreateExpense(data) {
+  if (!_ctx.isAT) {
+    // Nikhil Gems: one ledger line on no account, saved as a single record.
+    const line = buildExpenseTxn({ date: data.date || todayStr(), cat: data.category || "Other", party: "", amount: data.amount, currency: data.currency || "INR", notes: data.description || "Added via Telegram" }, { id: uid(), source: "telegram-expense" });
+    const { error } = await withTimeout(sb().rpc("app_data_upsert_item", { p_key: _ctx.finTxns, p_item: line, p_prepend: true }), 25000, "Saving the expense");
+    if (error) throw new Error(error.message || "The expense was not saved.");
+    await withTimeout(broadcastInvalidate(_ctx.finTxns), 4000, "Refresh signal").catch(() => {});
+    await logActivity({ user: "Telegram", action: "created", module: "expenses", label: `Expense: ${line.category} · ${fmtMoney(line.amount)}`, targetId: "led-" + line.id, targetMod: "expenses" });
+    return { success: true, expense_id: "led-" + line.id, category: line.category, amount: String(line.amount), currency: line.currency };
+  }
   const expenses = (await loadK(_ctx.expenses)) || [];
   const expense = {
     id: uid(), date: data.date || todayStr(), cat: data.category || "Other",

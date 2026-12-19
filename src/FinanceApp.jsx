@@ -4914,7 +4914,8 @@ export default function FinanceApp({ onHome }) {
     setTxns(newTxns);
     await saveK(keys.transactions, newTxns);
 
-    if (sideEffects.newExpense) {
+    // Nikhil Gems: the ledger line is the expense, so nothing is copied to the old list.
+    if (sideEffects.newExpense && company !== "ng") {
       const newExps = [...expenses, sideEffects.newExpense];
       setExpenses(newExps);
       await saveK(keys.expenses, newExps);

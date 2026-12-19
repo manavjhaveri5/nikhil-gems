@@ -24,12 +24,15 @@ export async function quickClassifyExpense({ company, txn, cat }) {
   };
   await saveK(txnsKey(company), list.map(t => (t.id === txn.id ? saved : t)));
 
-  const exFresh = await loadKFresh(expensesKey(company));
-  const expenses = (Array.isArray(exFresh) ? exFresh : []).filter(e => e.ledgerTxnId !== txn.id);
-  await saveK(expensesKey(company), [{
-    id: "exp-" + uid(), date: latest.date, cat, party, amount: +latest.amount || 0, currency: latest.currency || "INR",
-    notes: latest.notes || "", payFromAccount: latest.accountFrom, createdAt: now, ledgerTxnId: txn.id,
-  }, ...expenses]);
+  // Nikhil Gems: the classified ledger line is the expense; no copy goes to the old list.
+  if (company !== "ng") {
+    const exFresh = await loadKFresh(expensesKey(company));
+    const expenses = (Array.isArray(exFresh) ? exFresh : []).filter(e => e.ledgerTxnId !== txn.id);
+    await saveK(expensesKey(company), [{
+      id: "exp-" + uid(), date: latest.date, cat, party, amount: +latest.amount || 0, currency: latest.currency || "INR",
+      notes: latest.notes || "", payFromAccount: latest.accountFrom, createdAt: now, ledgerTxnId: txn.id,
+    }, ...expenses]);
+  }
 
   recordDecision(company, saved, { classifiedAs: "expense", cat, party }).catch(() => {});
   return { saved, before: latest };
@@ -40,6 +43,7 @@ export async function undoQuickClassify({ company, before }) {
   const fresh = await loadKFresh(txnsKey(company));
   const list = Array.isArray(fresh) ? fresh : [];
   await saveK(txnsKey(company), list.map(t => (t.id === before.id ? { ...before, updatedAt: new Date().toISOString() } : t)));
+  if (company === "ng") return;
   const exFresh = await loadKFresh(expensesKey(company));
   await saveK(expensesKey(company), (Array.isArray(exFresh) ? exFresh : []).filter(e => e.ledgerTxnId !== before.id));
 }
