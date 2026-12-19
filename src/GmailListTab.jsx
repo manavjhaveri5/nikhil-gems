@@ -47,10 +47,15 @@ export default function GmailListTab({ showToast }) {
     onError: e => setErr(e.message),
   });
 
-  const importOmni = async () => {
-    if (!window.confirm("Copy every contact from Omnisend into the ERP's list? Anyone already unsubscribed or bounced here stays that way.")) return;
-    setBusy("import"); setErr("");
-    try { const r = await mailApi({ action: "gmail_list_import" }); showToast?.(`✓ ${r.imported} contacts imported`); load(); }
+  // Add someone by hand (a buyer who asked in person or on WhatsApp to get the list).
+  const addOne = async () => {
+    const email = (window.prompt("Email address to add to the list") || "").trim();
+    if (!email) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setErr(`"${email}" isn't an email address`); return; }
+    const firstName = (window.prompt("First name (optional)") || "").trim();
+    const tags = (window.prompt("Tags, comma separated (e.g. trade, show-customer)", "trade") || "").split(",").map(t => t.trim()).filter(Boolean);
+    setBusy("add"); setErr("");
+    try { await mailApi({ action: "gmail_list_set", email, status: "subscribed", firstName, addTags: tags }); showToast?.(`✓ ${email} is on the list`); load(); }
     catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
   const setOne = async (email, st) => {
@@ -70,7 +75,7 @@ export default function GmailListTab({ showToast }) {
         ))}
         <div style={{ flex: 1 }} />
         <div style={{ display: "grid", gap: 6, justifyItems: "end" }}>
-          <button onClick={importOmni} disabled={!!busy} style={small}>{busy === "import" ? "Importing…" : "⇣ Import from Omnisend"}</button>
+          <button onClick={addOne} disabled={!!busy} style={small}>{busy === "add" ? "Adding…" : "+ Add someone"}</button>
           <div style={{ fontSize: 11, color: C.inkFaint }}>Sends from {sum?.from || "team@eartheditions.co"} · up to {sum?.dayCap || 1200} a day</div>
         </div>
       </div>

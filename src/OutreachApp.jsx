@@ -5,7 +5,7 @@
    Email only (Sir, 20 Nov 2026: no Instagram DMs). Sejal opens a draft in Gmail and marks it here, or ticks several and
    presses Send: those go one at a time, a little apart, from the ERP's Gmail (through the
    Gmail bridge, lib/outreach.js), and each shop is first checked against everyone we already
-   know (customers, trade buyers, Omnisend, past Gmail). Follow-ups come due 4 and 10 days
+   know (customers, trade buyers, our mailing list, past Gmail). Follow-ups come due 4 and 10 days
    later, then stop, and are skipped automatically if the shop replied or the email bounced. */
 import { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "./supabase.js";
@@ -293,7 +293,7 @@ export default function OutreachApp({ onHome }) {
       <button onClick={() => { stopRef.current = true; setRun(r => ({ ...r, stopping: true })); }} disabled={run.stopping} style={btn(C.redBg, C.red)}>{run.stopping ? "Stopping…" : "Stop"}</button>
     </div> : <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
       <div style={{ flex: 1, minWidth: 180, fontSize: 13 }}><b>{sel.length} selected</b>{sel.length > sendable.length ? <span style={sub}> · {sel.length - sendable.length} can't be emailed (no email, DM-only country, or nothing due)</span> : null}</div>
-      {sendable.length > 0 && <button onClick={() => { if (window.confirm(`Send ${sendable.length} email${sendable.length > 1 ? "s" : ""} from the ERP's Gmail?\n\nEach shop is checked against customers, trade buyers, Omnisend and past Gmail first, and skipped if we already know them. Follow-ups are skipped if the shop replied. It takes about half a minute per email.`)) bulk("gmail_outreach_send", sendable.map(l => l.id)); }} style={btn(C.ink, "#fff")}>Send {sendable.length} email{sendable.length > 1 ? "s" : ""}</button>}
+      {sendable.length > 0 && <button onClick={() => { if (window.confirm(`Send ${sendable.length} email${sendable.length > 1 ? "s" : ""} from the ERP's Gmail?\n\nEach shop is checked against customers, trade buyers, our mailing list and past Gmail first, and skipped if we already know them. Follow-ups are skipped if the shop replied. It takes about half a minute per email.`)) bulk("gmail_outreach_send", sendable.map(l => l.id)); }} style={btn(C.ink, "#fff")}>Send {sendable.length} email{sendable.length > 1 ? "s" : ""}</button>}
       {checkable.length > 0 && <button onClick={() => bulk("gmail_outreach_check", checkable.map(l => l.id))} style={btn()}>Check history only</button>}
       <button onClick={async () => { for (const l of sel) await save({ ...l, stage: "skip", next_followup: null, history: [...(l.history || []), { day: today, what: "skip", via: "" }] }); setPicked(new Set()); }} style={btn()}>Skip</button>
       <button onClick={() => setPicked(new Set())} style={btn()}>Clear</button>

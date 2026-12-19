@@ -45,7 +45,7 @@ const TeamBoard         = React.lazy(() => import("./src/TeamBoard.jsx"));
 const ImageLibraryApp   = React.lazy(() => import("./src/ImageLibraryApp.jsx"));
 const ExportReconciliationApp = React.lazy(() => import("./src/ExportReconciliationApp.jsx"));
 const BgRemoveSandbox   = React.lazy(() => import("./src/BgRemoveSandbox.jsx"));
-const OmnisendApp       = React.lazy(() => import("./src/OmnisendApp.jsx"));
+const MailingApp        = React.lazy(() => import("./src/MailingApp.jsx"));
 const DocumentsApp      = React.lazy(() => import("./src/DocumentsApp.jsx"));
 const TradeSiteApp      = React.lazy(() => import("./src/TradeSiteApp.jsx"));
 const StoreApp          = React.lazy(() => import("./src/StoreApp.jsx"));
@@ -765,7 +765,7 @@ const MODS=[
   {id:"images",icon:"🖼️",title:"Image Library",desc:"Shape diagrams, material photos, cut references",group:"studio",ready:true},
   {id:"bgremove",icon:"✂️",title:"Background Remover",desc:"Phone photo → clean white background (sandbox)",group:"studio",ready:true},
   {id:"misc",icon:"🗂️",title:"Miscellaneous",desc:"Purchase bill maker, utilities",group:"admin",ready:true},
-  {id:"omnisend",icon:"📣",title:"Omnisend",desc:"Email campaigns, subscribers and mailing lists",group:"marketing",ready:true},
+  {id:"mailing",icon:"📣",title:"Mailing list",desc:"Campaigns from our Gmail and the list they go to",group:"marketing",ready:true},
   {id:"trade",icon:"🤝",title:"Trade Site",desc:"Wholesale buyers, WhatsApp carts, trade.eartheditions.co",group:"selling",ready:true},
   {id:"outreach",icon:"📨",title:"Wholesale Outreach",desc:"Crystal shops abroad to contact — drafts, follow-ups, replies",group:"selling",ready:true},
   {id:"store",icon:"🛒",title:"Store",desc:"eartheditions.co — orders, products, shipping",group:"selling",ready:true},
@@ -984,7 +984,7 @@ function MorningStandup({todoKey="ng-todos-v1",onClose}){
    without a second set of styles to keep in step. */
 /* Each module's tile colour. Module scope, not inside Welcome: the sidebar
    rows and the group pages draw the same tiles, and it is a constant. */
-const MOD_COLORS={raj:"#8B6F3E",girton:"#2F6FDE",soniya:"#8A5A2B",alex:"#1F5F5B",purchases:"#FF9500",vendors:"#34C759",stock:"#AF52DE",expenses:"#FF3B30",invoices:"#007AFF",shows:"#5AC8FA",recon:"#FF6B2C",finance:"#30D158",jobwork:"#8E8E93",etsy:"#FF9F0A",orders:"#FF9F0A",ai:"#5E5CE6",images:"#FF375F",misc:"#636366",journal:"#32ADE6",documents:"#A2845E",trade:"#1F8F4E",store:"#141210",social:"#E1306C",users:"#007AFF",datasets:"#5AC8FA",ledger:"#0A84FF",labels:"#AF52DE",bgremove:"#5AC8FA",omnisend:"#FF2D55"};
+const MOD_COLORS={raj:"#8B6F3E",girton:"#2F6FDE",soniya:"#8A5A2B",alex:"#1F5F5B",purchases:"#FF9500",vendors:"#34C759",stock:"#AF52DE",expenses:"#FF3B30",invoices:"#007AFF",shows:"#5AC8FA",recon:"#FF6B2C",finance:"#30D158",jobwork:"#8E8E93",etsy:"#FF9F0A",orders:"#FF9F0A",ai:"#5E5CE6",images:"#FF375F",misc:"#636366",journal:"#32ADE6",documents:"#A2845E",trade:"#1F8F4E",store:"#141210",social:"#E1306C",users:"#007AFF",datasets:"#5AC8FA",ledger:"#0A84FF",labels:"#AF52DE",bgremove:"#5AC8FA",mailing:"#FF2D55"};
 
 function SideModule({m,hov,setHov,onEnter,t,small=false}){
   const mc=MOD_COLORS[m.id]||"#8E8E93";
@@ -17856,7 +17856,7 @@ const showInvMethodDetail=(settings,key)=>{
     }).filter(Boolean));
 };
 
-/* The Omnisend tag for a show. "Denver Mineral Show" is what the show is called;
+/* The mailing-list tag for a show. "Denver Mineral Show" is what the show is called;
    "denver-2026" is what a segment is called — so the words every show shares get
    dropped and the year, which is the whole point of the tag, stays. */
 const showTagSlug=show=>{
@@ -18552,10 +18552,10 @@ function ShowInvoiceTab({show,atShow=[],invoices=[],settings,customers=[],ngBuye
 
   const pickCustomer=c=>{
     const {_source,...rec}=c;
-    setCust({...rec,addToList:!c.omnisendTagged});
+    setCust({...rec,addToList:!c.listTagged});
     setCustQuery("");
     setCustOpen(false);
-    showToast?.(c.omnisendTagged?`${c.name||c.email} — already on the list`:`${c.name||c.email} loaded`);
+    showToast?.(c.listTagged?`${c.name||c.email} — already on the list`:`${c.name||c.email} loaded`);
   };
 
   // ── the document ─────────────────────────────────────────────────────────
@@ -18708,24 +18708,24 @@ function ShowInvoiceTab({show,atShow=[],invoices=[],settings,customers=[],ngBuye
   /* Tagging must never be able to hold up the document. It runs after the
      invoice is safely saved, and a failure is recorded on the invoice so the
      Saved list can offer it again once there is signal. */
-  const tagOmnisend=async inv=>{
+  const tagOnList=async inv=>{
     const email=String(inv.customer?.email||"").trim();
     if(!email)return;
     const parts=String(inv.customer?.name||"").trim().split(/\s+/).filter(Boolean);
     const tags=[inv.showSlug||slug,"show-customer"];
     try{
-      const r=await fetch("/api/omnisend",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      const r=await fetch("/api/campaigns",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
         action:"contact_tag",email,createIfMissing:true,
         firstName:parts[0]||"",lastName:parts.slice(1).join(" "),
         addTags:tags,createTags:tags,
       })});
       const d=await r.json().catch(()=>({}));
       if(!r.ok||d.error)throw new Error(d.error||`HTTP ${r.status}`);
-      await onSaveInvoice({...inv,omnisend:{tagged:true,at:new Date().toISOString(),tags}});
-      await onSaveCustomer?.({...inv.customer,omnisendTagged:true});
+      await onSaveInvoice({...inv,listTag:{tagged:true,at:new Date().toISOString(),tags}});
+      await onSaveCustomer?.({...inv.customer,listTagged:true});
       showToast?.(`✓ ${email} tagged ${tags[0]}`);
     }catch(e){
-      await onSaveInvoice({...inv,omnisend:{tagged:false,error:e.message||"failed",at:new Date().toISOString(),tags}});
+      await onSaveInvoice({...inv,listTag:{tagged:false,error:e.message||"failed",at:new Date().toISOString(),tags}});
       showToast?.("⚠ Mailing list tag failed — retry it from Saved");
     }
   };
@@ -18814,7 +18814,7 @@ function ShowInvoiceTab({show,atShow=[],invoices=[],settings,customers=[],ngBuye
       setView("list");
       showToast?.(`✓ ${saved.invNo} · ${showMoney(showInvTotals(saved).total,saved.currency)}`);
       printInv(saved);
-      if(saved.customer.addToList&&String(saved.customer.email||"").trim())tagOmnisend(saved);
+      if(saved.customer.addToList&&String(saved.customer.email||"").trim())tagOnList(saved);
     }catch(e){showToast?.("⚠ Could not issue: "+(e.message||e));}
     setBusy("");
   };
@@ -18985,7 +18985,7 @@ function ShowInvoiceTab({show,atShow=[],invoices=[],settings,customers=[],ngBuye
                         {c.name||c.email}
                         {c._source==="buyer"&&<span style={{marginLeft:6,fontSize:9,fontWeight:800,letterSpacing:.5,color:C.blue,background:C.blueBg,borderRadius:4,padding:"1px 5px"}}>BUYER</span>}
                       </div>
-                      <div style={{fontSize:10,color:C.inkFaint}}>{[c.company,c.email,c.phone,c.country,c.resaleNo||(c.resaleDocs||[]).length?"resale on file":"",c.omnisendTagged?"on the list":""].filter(Boolean).join(" · ")||"no details yet"}</div>
+                      <div style={{fontSize:10,color:C.inkFaint}}>{[c.company,c.email,c.phone,c.country,c.resaleNo||(c.resaleDocs||[]).length?"resale on file":"",c.listTagged?"on the list":""].filter(Boolean).join(" · ")||"no details yet"}</div>
                     </button>
                   ))}
                   {cq&&!custExact&&(
@@ -19450,15 +19450,15 @@ function ShowInvoiceTab({show,atShow=[],invoices=[],settings,customers=[],ngBuye
                   {inv.customer?.email&&<button onClick={()=>emailInv(inv)} disabled={busy==="email"} style={pill(false)}>{busy==="email"?"…":"✉ Email"}</button>}
                   {!voided&&<button onClick={()=>voidInv(inv)} style={{...pill(false),color:C.red,borderColor:C.border}}>Void</button>}
                   {inv.customer?.email&&(
-                    inv.omnisend?.tagged
-                      ?<span style={{fontSize:10,color:C.green,fontWeight:700}}>✓ {(inv.omnisend.tags||[])[0]||slug}</span>
+                    inv.listTag?.tagged
+                      ?<span style={{fontSize:10,color:C.green,fontWeight:700}}>✓ {(inv.listTag.tags||[])[0]||slug}</span>
                       :inv.customer?.addToList
-                        ?<button onClick={()=>tagOmnisend(inv)} style={{...pill(false),color:C.amber}}>↻ Retry tagging</button>
+                        ?<button onClick={()=>tagOnList(inv)} style={{...pill(false),color:C.amber}}>↻ Retry tagging</button>
                         :null
                   )}
                   {inv.pdfUrl&&<a href={inv.pdfUrl} target="_blank" rel="noreferrer" style={{fontSize:mob?12:10,color:C.blue,textDecoration:"none",...(mob?{minHeight:44,display:"inline-flex",alignItems:"center",padding:"0 8px"}:{})}}>pdf link</a>}
                 </div>
-                {inv.omnisend&&!inv.omnisend.tagged&&inv.omnisend.error&&<div style={{fontSize:10,color:C.red,marginTop:6}}>Tagging: {inv.omnisend.error}</div>}
+                {inv.listTag&&!inv.listTag.tagged&&inv.listTag.error&&<div style={{fontSize:10,color:C.red,marginTop:6}}>Tagging: {inv.listTag.error}</div>}
               </div>
             );
           })}
@@ -19482,7 +19482,7 @@ function ShowInvoiceTab({show,atShow=[],invoices=[],settings,customers=[],ngBuye
                 <input value={S.seller.signupUrl||""} onChange={e=>onSaveSettings({...S,seller:{...S.seller,signupUrl:e.target.value}})} placeholder="https://… — printed as a QR code" style={sIn}/>
               </Field>
               <div style={{gridColumn:mob?"auto":"1 / -1",fontSize:10.5,color:C.inkFaint}}>
-                The link becomes a QR at the foot of every invoice — paste the Omnisend sign-up form. Leave it empty and no code is printed.
+                The link becomes a QR at the foot of every invoice — paste the sign-up page link (studio.eartheditions.co/join). Leave it empty and no code is printed.
               </div>
             </div>
           </div>
@@ -19824,7 +19824,7 @@ function ShowsApp({onHome,isAdmin=true}){
     const email=String(cust.email||"").trim().toLowerCase();
     const cur=showCustomersRef.current;
     const hit=cur.find(c=>(email&&String(c.email||"").trim().toLowerCase()===email)||(cust.id&&c.id===cust.id));
-    const rec={...(hit||{}),...cust,id:hit?.id||cust.id||uid(),omnisendTagged:cust.omnisendTagged||hit?.omnisendTagged||false};
+    const rec={...(hit||{}),...cust,id:hit?.id||cust.id||uid(),listTagged:cust.listTagged||hit?.listTagged||false};
     const next=hit?cur.map(c=>c.id===hit.id?rec:c):[rec,...cur];
     showCustomersRef.current=next;setShowCustomers(next);
     await saveK(SHOW_CUSTOMERS_KEY,next);
@@ -26709,7 +26709,7 @@ const ALL_STAFF_MODS=[
   {id:"bgremove",label:"Background Remover"},
   {id:"misc",label:"Miscellaneous"},
   {id:"journal",label:"Stock Journal"},
-  {id:"omnisend",label:"Omnisend"},
+  {id:"mailing",label:"Mailing list"},
   {id:"trade",label:"Trade Site"},
   {id:"store",label:"Store"},
   {id:"labels",label:"Make Labels"},
@@ -27455,7 +27455,7 @@ export default function Root({onSignOut}){
     else if(mod==="jobwork")content=<JobWorkApp onHome={goHome}/>;
     else if(mod==="etsy")content=<React.Suspense fallback={<div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#8C7E66",fontSize:13}}>Loading…</div>}><ListingManagerApp currentUser={currentUser} onHome={goHome} startTab={startView==="renew"?"renew":undefined} onOpenInvoice={openInvoiceModuleTarget} onViewInvoicePdf={viewInvoicePdfTarget}/></React.Suspense>;
     else if(mod==="orders")content=<React.Suspense fallback={<div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#8C7E66",fontSize:13}}>Loading…</div>}><ListingManagerApp currentUser={currentUser} onHome={goHome} startTab="orders" onOpenInvoice={openInvoiceModuleTarget} onViewInvoicePdf={viewInvoicePdfTarget}/></React.Suspense>;
-    else if(mod==="omnisend")content=<React.Suspense fallback={<div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#8C7E66",fontSize:13}}>Loading…</div>}><OmnisendApp onHome={goHome}/></React.Suspense>;
+    else if(mod==="mailing")content=<React.Suspense fallback={<div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#8C7E66",fontSize:13}}>Loading…</div>}><MailingApp onHome={goHome}/></React.Suspense>;
     else if(mod==="trade")content=<React.Suspense fallback={<div style={{display:"flex",alignItems:"center",justifyContent:"center",height:"100vh",color:"#8C7E66",fontSize:13}}>Loading…</div>}><TradeSiteApp onHome={goHome} signOff={isAdmin?"Manav":String(currentUser?.name||"").split(" ")[0]} onMakeInvoice={enq=>{
       // A WhatsApp cart becomes a draft export invoice: the lines and prices
       // carry over; the buyer is picked in Invoicing (trade buyers aren't the

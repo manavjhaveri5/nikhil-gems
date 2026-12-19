@@ -11,7 +11,7 @@ import * as mstats from "../lib/mailStats.js";
 import { sirTelegram } from "../lib/girton.js";
 import * as weekly from "../lib/weekly.js";
 import { reviewTick, buildMail as reviewMail, dueOrders as reviewsDue } from "../lib/reviewAsk.js";
-import { omniList, rowsOf, buildCampaignHtml } from "./omnisend.js";
+import { buildCampaignHtml } from "../lib/campaignHtml.js";
 
 const STORE = "https://eartheditions.co";
 
@@ -67,23 +67,6 @@ export default async function handler(req, res) {
       const r = await bridgeCall()({ action: "send", to, subject: String(req.body.subject || "").slice(0, 200), body: String(req.body.body || "").slice(0, 8000), name: "Sejal · Earth Editions" });
       return res.json({ ok: true, messageId: r.messageId, threadId: r.threadId });
     } catch (e) { return res.status(502).json({ error: e.message }); }
-  }
-  // Read-only: is each subscribed ERP list contact on Omnisend, and subscribed there? (Raj key)
-  if (req.body?.action === "omni_audit" && await cronKeyOk(req, "raj")) {
-    const om = new Map(); let after = "", pages = 0;
-    do {
-      const r = await omniList("/contacts", { limit: 250, ...(after ? { after } : {}) });
-      if (!r.ok) return res.status(502).json({ error: r.error });
-      for (const c of rowsOf(r.data, "contacts")) {
-        const id = (c.identifiers || []).find(i => i.type === "email");
-        const e = String(c.email || id?.id || "").toLowerCase();
-        if (e) om.set(e, { status: c.status || id?.channels?.email?.status || "", tags: c.tags || [] });
-      }
-      after = r.data?.paging?.hasMore ? r.data?.paging?.cursors?.after : ""; pages++;
-    } while (after && pages < 400);
-    const st = {}; for (const v of om.values()) st[v.status] = (st[v.status] || 0) + 1;
-    const emails = (req.body.emails || []).map(e => String(e).toLowerCase());
-    return res.json({ total: om.size, byStatus: st, check: Object.fromEntries(emails.map(e => [e, om.get(e) || null])) });
   }
   if (req.body?.action === "lead_tick" && await cronKeyOk(req, "raj")) {
     try { return res.json(req.body.status ? await leadStatus() : await leadTick({ budgetMs: 240_000, force: !!req.body.force })); } catch (e) { return res.status(502).json({ error: e.message }); }
@@ -242,7 +225,7 @@ async function gmail(req, res) {
     if (b.action === "gmail_scan") {
       // Purchase bills with our GSTIN, remittance advices and shipping papers → Home's "This morning" card.
       const scan = await runInboxScan({ bridge: call, days: +b.days || 3, trigger: b.trigger === "manual" ? "manual" : "cron" });
-      // Outreach replies ride on the same morning job: sign-ups onto Omnisend, "no thanks" stopped, bounces marked.
+      // Outreach replies ride on the same morning job: sign-ups onto our list, "no thanks" stopped, bounces marked.
       let outreach, campaigns;
       try { outreach = await outreachScan({ bridge: call, trigger: "cron" }); } catch (e) { outreach = { error: e.message }; }
       // Replies, unsubscribes and bounces from Gmail campaigns.
@@ -280,10 +263,9 @@ async function gmail(req, res) {
       hit.sort((x, y) => String(y.updated || "").localeCompare(String(x.updated || "")));
       return res.json({ contacts: hit.slice(0, 200), count: hit.length });
     }
-    if (b.action === "gmail_list_import") return res.json(await list.importFromOmnisend({ omniList, rowsOf }));
     if (b.action === "gmail_list_set") {
       const st = String(b.status || "");
-      if (st === "subscribed") return res.json(await list.syncContact({ email: b.email, subscribe: "resubscribe", addTags: b.addTags || [] }));
+      if (st === "subscribed") return res.json(await list.syncContact({ email: b.email, firstName: String(b.firstName || "").slice(0, 100), subscribe: "resubscribe", addTags: (b.addTags || []).map(t => String(t).slice(0, 60)).slice(0, 20), ...(b.addTags ? { consent: { list: "trade-updates", at: new Date().toISOString(), how: `added by hand in the ERP by ${req.user?.email || "staff"}` } } : {}) }));
       if (!["unsubscribed", "nonSubscribed"].includes(st)) return res.status(400).json({ error: "Unknown status" });
       return res.json(await list.setStatus(b.email, st, "erp"));
     }

@@ -1,7 +1,7 @@
 /* The Campaign draft's language versions (lib/campaignLang.js). Subscribers in
    Japan get the email in Japanese, everyone else the English. Here each line is
    translated once (and kept in the draft), shown beside the English to check
-   and correct, and previewed. The Omnisend and Gmail sends read the result. */
+   and correct, and previewed. The Gmail send reads the result. */
 import { useState, useEffect } from "react";
 import { C, FI } from "./lmTheme.js";
 import { LANGS, DDP_RE } from "../lib/campaignLang.js";
@@ -35,7 +35,7 @@ export default function CampaignLanguages({ strings, tr, setTr, on, setOn, onPre
       <div>
         <div style={{ fontSize: 13, fontWeight: 700 }}>🌐 Languages</div>
         <div style={{ fontSize: 11, color: C.inkFaint, marginTop: 3, lineHeight: 1.5 }}>
-          Each subscriber's language comes from their country (or a .jp address). Anyone else gets the English. Both "Final — put it in Omnisend" and the Gmail send use the versions ticked here.
+          Each subscriber's language comes from their country (or a .jp address). Anyone else gets the English. The Gmail send uses the versions ticked here.
         </div>
       </div>
       {Object.entries(LANGS).map(([lang, L]) => {

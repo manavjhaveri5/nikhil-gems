@@ -15,7 +15,7 @@ built only when Sir says "build Girton's approved changes" in a session he start
 4. Then one deeper area per day, rotating by weekday, so the whole ERP gets covered:
    - Mon: Supabase load — large app_data writes, chained upserts, loops that save, polling intervals, realtime use, storage uploads, image transforms (quota: see never-exceed-plan-quotas).
    - Tue: API routes in `api/` — auth (`requireUser`), timeouts, retries that can storm, unbounded fetches.
-   - Wed: Etsy / eBay / Shopify / Omnisend integrations — API budget (Etsy 5,000/day shared), duplicate posts, error handling.
+   - Wed: Etsy / eBay / Shopify / Gmail mailing list integrations — API budget (Etsy 5,000/day shared), duplicate posts, error handling.
    - Thu: Accounting and ledger — correctness risks, rounding, safe-writes rule (one batched save + rev check).
    - Fri: Front end — slow screens, huge components, bundle size, things that re-fetch too often.
    - Sat: AI calls — every one through `aiFetch` / `/api/claude` with `x-ai-feature`, model choice, prompt size.
@@ -36,7 +36,7 @@ Write a JSON array to `/tmp/girton-review.json` and run
   "id": "short-kebab-id",
   "title": "Plain sentence, under 80 chars",
   "why": "What goes wrong today and when, in plain words for Sir (2–3 sentences). Cite file:line.",
-  "area": "Supabase | API | Etsy | eBay | Shopify | Omnisend | Ledger | Front end | AI | Cron",
+  "area": "Supabase | API | Etsy | eBay | Shopify | Mail | Ledger | Front end | AI | Cron",
   "effort": "small | medium | large",
   "risk": "none | low | medium",
   "plan": "Exactly what a Claude session should change, file by file, and how to check it.",

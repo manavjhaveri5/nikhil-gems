@@ -284,10 +284,9 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
   };
 
   /* Approve = the whole welcome in one click: open the account, make the
-     set-password link, put an opted-in buyer on the mailing list, and fire the
-     same Omnisend event the Shopify approvals used, now carrying the link, so
-     the existing automation sends it. The link also stays on screen for
-     WhatsApp in case the email is slow or filtered. */
+     set-password link, send the welcome email, and put the buyer on our
+     mailing list. The link also stays on screen for WhatsApp in case the
+     email is slow or filtered. */
   const approve = async b => {
     setBusy(true);
     try {
@@ -309,10 +308,10 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
       setRows(r => r.map(x => x.id === b.id ? { ...x, status: "approved", approved_at: ad.buyer?.approved_at } : x));
       setLinks(l => ({ ...l, [b.id]: link }));
       setJustApproved(x => ({ ...x, [b.id]: true }));
-      const omni = async payload => {
-        const r = await fetch("/api/omnisend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const listTag = async payload => {
+        const r = await fetch("/api/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         const d = await r.json().catch(() => ({}));
-        if (!r.ok || d.error) throw new Error(d.error || `Omnisend ${r.status}`);
+        if (!r.ok || d.error) throw new Error(d.error || `Mailing list ${r.status}`);
         return d;
       };
       const first = String(b.name || "").split(" ")[0];
@@ -320,11 +319,8 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
       /* Every approved buyer is tagged active (Sir, 16 Nov 2026: Natureka was
          missing from the active segment because they hadn't opted in). Only
          an opted-in buyer is subscribed, so campaigns still go only to them. */
-      await omni({ action: "contact_tag", email: b.email, addTags: ["approved", "active", "trade"], subscribe: !!b.marketing_opt_in, firstName: first, lastName: String(b.name || "").split(" ").slice(1).join(" ") })
-        .then(() => notes.push(b.marketing_opt_in ? "added to the mailing list" : "tagged active in Omnisend (not subscribed — no opt-in)")).catch(e => notes.push(`⚠ Omnisend: ${e.message}`));
-      // The approval email: sent by the ERP itself through Resend (from
-      // eartheditions.co, so it reaches the inbox); until that's set up, the
-      // Omnisend automation on wholesale_approved sends it.
+      await listTag({ action: "contact_tag", email: b.email, addTags: ["approved", "active", "trade"], subscribe: !!b.marketing_opt_in, firstName: first, lastName: String(b.name || "").split(" ").slice(1).join(" ") })
+        .then(() => notes.push(b.marketing_opt_in ? "added to the mailing list" : "tagged active on the list (not subscribed — no opt-in)")).catch(e => notes.push(`⚠ Mailing list: ${e.message}`));
       // The welcome email already went from the server; if it failed, the 15-minute sweep retries it.
       notes.push(ad.emailed ? "approval email sent" : `⚠ email didn't go (${ad.emailError}) — it retries automatically, or send the link on WhatsApp`);
       showToast(`✓ ${b.company || b.name} approved — ${notes.join(", ")}`);
@@ -333,8 +329,7 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
   };
 
   /* Email a set-up link from the business, as Approve does: the ERP's own mail
-     (Resend, from eartheditions.co) when it's set up, else the Omnisend
-     "wholesale_approved" automation, which sends from the shop's address. */
+     from team@eartheditions.co. */
   const emailSetupLink = async (b, link) => {
     setBusy(true);
     try {
@@ -342,14 +337,7 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
         body: JSON.stringify({ template: "trade_approved", to: b.email, name: b.name, setup_url: link, site_url: siteUrl }) })
         .then(async r => ({ ok: r.ok, status: r.status, d: await r.json().catch(() => ({})) })).catch(e => ({ ok: false, d: { error: e.message } }));
       if (mailed.ok) showToast(`✓ Set-up link emailed to ${b.email} from Earth Editions`);
-      else if (mailed.status === 503) {
-        const r = await fetch("/api/omnisend", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "trigger_event", eventName: "wholesale_approved", email: b.email,
-            properties: { setup_url: link, first_name: String(b.name || "").split(" ")[0], company: b.company || "", site_url: siteUrl } }) });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok || d.error) throw new Error(d.error || `Omnisend ${r.status}`);
-        showToast(`✓ Sent to Omnisend — its approval email goes to ${b.email} from Earth Editions`);
-      } else throw new Error(mailed.d?.error || `Mail ${mailed.status}`);
+      else throw new Error(mailed.d?.error || `Mail ${mailed.status}`);
     } catch (e) { showToast(`⚠ Couldn't email it: ${e.message} — copy the link instead`); }
     setBusy(false);
   };
@@ -357,7 +345,7 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
   const bulkInvites = async () => {
     const list = (rows || []).filter(b => b.status === "approved" && !b.has_password);
     if (!list.length) { showToast("Every approved buyer already has a password"); return; }
-    if (!window.confirm(`Make fresh set-up links for ${list.length} buyers without a password? Any older links stop working. You'll get a CSV (email, name, link) to import into Omnisend or mail-merge.`)) return;
+    if (!window.confirm(`Make fresh set-up links for ${list.length} buyers without a password? Any older links stop working. You'll get a CSV (email, name, link) for a mail-merge.`)) return;
     setBusy(true);
     try {
       const out = [["email", "name", "company", "link"]];
@@ -566,14 +554,13 @@ function BuyersTab({ showToast, siteUrl, signOff }) {
                     href={`https://wa.me/${waNum(b.phone)}?text=${encodeURIComponent(welcome(b)
                       ? `Hi ${String(b.name || "").split(" ")[0] || "there"}, you've been approved for an Earth Editions trade account.\n\nSet your password here to see our wholesale prices and order: ${links[b.id]}\n\nAfter that, visit ${siteUrl} any time. If you have any questions, just message us here.\n\nThanks!\n${signOff ? `${signOff}, Earth Editions` : "Earth Editions"}`
                       : `Hi ${b.name || ""}, Earth Editions' trade catalogue has moved to its own site. Set your password here to see trade prices and order: ${links[b.id]}`)}`}>{welcome(b) ? "💬 Send welcome on WhatsApp" : "Send on WhatsApp"}</a>}
-                  {/* Sent by the business (Resend, else the Omnisend automation), never
+                  {/* Sent by the business (team@eartheditions.co), never
                       from whoever is signed in — a mailto: link went out from their own inbox. */}
                   <button disabled={busy} onClick={() => emailSetupLink(b, links[b.id])} style={btn()}>✉ Email from Earth Editions</button>
                 </div>
                 <div style={{ color: C.inkFaint, marginTop: 6 }}>Works once, for 14 days. Only shown now — make a new one if it's lost.</div>
                 {/* The welcome email, written out with this buyer's link, to send
-                    from your own inbox: the automated one can't send while
-                    Omnisend's free plan is full (15 Nov 2026). */}
+                    from your own inbox if the automatic one doesn't arrive. */}
                 {welcome(b) && (() => { const m = welcomeMail(b, links[b.id], signOff); return (
                   <div style={{ marginTop: 12, borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
                     <div style={{ fontWeight: 800, marginBottom: 6 }}>Email to send from your inbox</div>

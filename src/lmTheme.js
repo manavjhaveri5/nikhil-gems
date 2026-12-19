@@ -1,4 +1,4 @@
-/* Shared look-and-feel for the Listing Manager, Omnisend and the campaign composer.
+/* Shared look-and-feel for the Listing Manager, the Mailing list and the campaign composer.
    These screens were built together and read as one surface, so the palette and the
    input style live here rather than being copied per module. */
 export const C = {

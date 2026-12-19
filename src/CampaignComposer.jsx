@@ -13,9 +13,8 @@ import LotsPanel, { loadLots, saveLots, lotToProduct, videoToYoutube, posterFrom
 // A stored video sent to YouTube for a mailer, kept so it goes up once: { [stored url]: { url, poster } }.
 const CAMPAIGN_VIDEOS_KEY = "ng-campaign-videos-v1";
 /* Campaigns are drafted in the ERP: the whole composer is saved here as you
-   work ({ id, name, subject, count, updatedAt, status: draft | sent,
-   omnisendId, state }), reopened from the Omnisend page, and only goes to
-   Omnisend at the final step. */
+   work ({ id, name, subject, count, updatedAt, status: draft | sent, state }),
+   reopened from the Mailing list page, and sent from our Gmail. */
 export const CAMPAIGN_DRAFTS_KEY = "ng-campaign-drafts-v1";
 
 const STORE_SITE = "https://eartheditions.co";
@@ -25,7 +24,7 @@ const STORE_SITE = "https://eartheditions.co";
    shown to the list. */
 const LIST_KEY = "ng-listings-v1";
 
-/* Campaign composer — shared by the Omnisend module (primary home) and the
+/* Campaign composer — shared by the Mailing list page (primary home) and the
    Listing Manager's contextual "Campaign" button, so both drive one implementation.
    Campaigns are only ever created as drafts here; sending is a separate, confirmed
    action because a blast to the subscriber list cannot be undone. */
@@ -165,7 +164,6 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     "You're receiving this email as part of the Nikhil Gems broadcast list, where we share weekly updates on new stones, carvings, and special lots available for order."
   );
   const [senderName, setSenderName] = useState(ds.senderName ?? "Nikhil Gems");
-  const [senderEmail, setSenderEmail] = useState(ds.senderEmail ?? "");
   // The list is trade buyers: trade prices and the trade site's pages unless another storefront is chosen.
   const [priceMode, setPriceMode] = useState(ds.priceMode || "trade");
   /* Design lives in one object so preview and the created draft can never drift
@@ -177,22 +175,13 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     return d;
   });
   const [designOpen, setDesignOpen] = useState(false);
-  const [segments, setSegments] = useState([]);
-  const [segIds, setSegIds] = useState(() => new Set(ds.segIds || []));
-  const [configured, setConfigured] = useState(null); // null=checking
   const [previewHtml, setPreviewHtml] = useState("");
-  const [campaignId, setCampaignId] = useState(draft?.omnisendId || "");
-  // The Omnisend draft made last, kept after an edit so the final step replaces it rather than adding another.
-  const [pushedId, setPushedId] = useState(draft?.omnisendId || "");
   /* Language versions (lib/campaignLang.js): which are on, the translations
-     (English line → translated line, kept in the draft), and the Omnisend
-     campaign made for each language. */
+     (English line → translated line, kept in the draft). */
   const [langOn, setLangOn] = useState(() => ds.langOn || { ja: true });
   const [tr, setTr] = useState(() => ds.tr || {});
-  const [langCampaigns, setLangCampaigns] = useState(() => draft?.omnisendLang || {});
   const [gmailFields, setGmailFields] = useState({});
   const [testTo, setTestTo] = useState("");
-  const [testedOk, setTestedOk] = useState(false);
   const [busy, setBusy] = useState("");
   // Stamps written this session, so a row updates the moment the send lands
   // rather than waiting for the listings prop to come back around.
@@ -200,8 +189,8 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   const [err, setErr] = useState("");
   // Lots: offers by video that aren't stock (src/CampaignLots.jsx). Picked ones print after the pieces.
   const [lots, setLots] = useState([]);
-  /* Pieces already mailed: the sent ledger, back-filled from Omnisend and the
-     Gmail log as the composer opens (reads only, never sends). */
+  /* Pieces already mailed: the sent ledger, back-filled from the Gmail log as
+     the composer opens (reads only, never sends). */
   const [ledger, setLedger] = useState([]);
   const [hideSent, setHideSent] = useState(() => localStorage.getItem("cc-hide-sent") === "1");
   const [unsentFirst, setUnsentFirst] = useState(() => localStorage.getItem("cc-unsent-first") !== "0");
@@ -209,13 +198,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   useEffect(() => {
     let live = true;
     loadSent().then(v => live && setLedger(v));
-    const omni = async payload => {
-      const r = await fetch("/api/omnisend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-      return d;
-    };
-    backfillSent({ omni }).then(({ added }) => { if (live && added.length) setLedger(l => [...added, ...l]); }).catch(() => {});
+    backfillSent().then(({ added }) => { if (live && added.length) setLedger(l => [...added, ...l]); }).catch(() => {});
     return () => { live = false; };
   }, []);
   const [lotSel, setLotSel] = useState(() => new Set(ds.lotSel || []));
@@ -246,24 +229,12 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   const toggleLot = id => setLotSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   const post = async payload => {
-    const r = await fetch("/api/omnisend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const r = await fetch("/api/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || d.error) throw new Error(d.error || `Request failed (${r.status})`);
     return d;
   };
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const s = await post({ action: "status" });
-        setConfigured(!!s.configured && s.valid !== false);
-        if (s.configured && s.valid === false) setErr(s.error || "Omnisend rejected the API key.");
-        if (s.configured && s.valid !== false) {
-          try { const g = await post({ action: "segments" }); setSegments(g.segments || []); } catch {}
-        }
-      } catch (e) { setConfigured(false); setErr(e.message); }
-    })();
-  }, []);
 
   /* Where each piece's price lives, read once the composer opens: the store
      products on eartheditions.co, the trade site's products and the stock
@@ -466,7 +437,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     if (isNaN(d)) return "";
     return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
   };
-  const viaLabel = s => s.via === "gmail" ? "Gmail" : s.via === "omnisend" ? "Omnisend" : "";
+  const viaLabel = s => s.via === "gmail" ? "Gmail" : s.via === "earlier" ? "earlier mailer" : "";
 
   const ql = q.toLowerCase();
   const matched = source === "lots" ? [] : (source === "trade" ? tradeView : source === "stock" ? stockView : pool.slice(0, listings.length)).filter(l => !ql || `${l.title || ""} ${l.material || ""} ${l.sku || ""}`.toLowerCase().includes(ql));
@@ -486,11 +457,8 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
 
   const toggle = id => setSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const toggleDeal = id => { setDeals(d => { const n = new Set(d); n.has(id) ? n.delete(id) : n.add(id); return n; }); invalidate(); };
-  // Any edit invalidates the draft that's already in Omnisend.
-  const invalidate = () => { setCampaignId(""); setTestedOk(false); };
-  /* After an edit the language campaigns in Omnisend are out of date too; they
-     stay recorded so the next Final deletes them (like pushedId). */
-  // Any design change invalidates the draft already sitting in Omnisend.
+  // Kept for the editors that call it on a change (the preview is re-rendered on demand).
+  const invalidate = () => {};
   const setD = (k, v) => { setDesign(d => ({ ...d, [k]: v })); invalidate(); };
 
   /* Saved in the ERP as you work, a moment after each change. */
@@ -499,9 +467,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   const draftRow = (extra = {}) => ({
     id: draftId, name: CAMPAIGN_NAME, subject, count: sel.size + lotSel.size, status: "draft",
     createdAt: draft?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString(),
-    omnisendId: pushedId || "",
-    omnisendLang: langCampaigns,
-    state: { sel: [...sel], deals: [...deals], overrides, source, brand, heading, subject, preheader, intro, senderName, senderEmail, priceMode, design, segIds: [...segIds], lotSel: [...lotSel], langOn, tr },
+    state: { sel: [...sel], deals: [...deals], overrides, source, brand, heading, subject, preheader, intro, senderName, priceMode, design, lotSel: [...lotSel], langOn, tr },
     ...extra,
   });
   const sent = useState({ v: draft?.status === "sent" })[0];
@@ -519,7 +485,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     if (firstRun.v) { firstRun.v = false; return; } // opening isn't a change
     const t = setTimeout(() => saveDraft(), 1500);
     return () => clearTimeout(t);
-  }, [sel, deals, overrides, brand, heading, subject, preheader, intro, senderName, senderEmail, priceMode, design, segIds, lotSel, pushedId, langOn, tr, langCampaigns]);
+  }, [sel, deals, overrides, brand, heading, subject, preheader, intro, senderName, priceMode, design, lotSel, langOn, tr]);
 
   const saveAndClose = async () => { await saveDraft(); onClose(); };
 
@@ -533,56 +499,10 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     try { const d = await post({ action: "preview", ...payloadBase() }); setPreviewHtml(d.html || ""); }
     catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
-  // The final step: the campaign goes to Omnisend as a draft there, replacing the one sent before.
-  const doCreate = async () => {
-    setBusy("create"); setErr("");
-    try {
-      if (langMissing.length) throw new Error(`Translate the ${langMissing.map(l => LANGS[l].label).join(", ")} version first (Languages, below) — or untick it`);
-      if (pushedId && pushedId !== campaignId) await post({ action: "delete_campaign", campaignId: pushedId }).catch(() => {});
-      for (const id of Object.values(langCampaigns)) if (id) await post({ action: "delete_campaign", campaignId: id }).catch(() => {});
-      await post({ action: "sync_products", products: products.filter(p => !p.isLot && !p.noSync) }).catch(() => {}); // catalog sync is best-effort
-      /* Each language's subscribers are tagged in Omnisend and put in a
-         segment; the English campaign leaves that segment out. */
-      const segOf = {};
-      for (const l of langsReady) {
-        for (let i = 0; i < 60; i++) {
-          const r = await post({ action: "lang_prepare", lang: l });
-          if (r.segmentId) { segOf[l] = r.segmentId; break; }
-          showToast?.(`Marking ${LANGS[l].label} subscribers in Omnisend… ${r.total - r.todo} of ${r.total}`);
-        }
-        if (!segOf[l]) throw new Error(`Couldn't get the ${LANGS[l].label} subscribers ready in Omnisend`);
-      }
-      const d = await post({
-        action: "create_campaign", ...payloadBase(),
-        // Omnisend's campaign name is internal-only; the date alone is how the
-        // list has always been labelled there.
-        name: CAMPAIGN_NAME, subject, preheader, senderName, senderEmail: senderEmail || undefined,
-        segmentIds: [...segIds], excludeSegmentIds: Object.values(segOf),
-      });
-      const made = {};
-      for (const l of langsReady) {
-        const lp = langPayload(l);
-        const x = await post({ action: "create_campaign", ...lp, name: `${CAMPAIGN_NAME} (${LANGS[l].label})`, senderName, senderEmail: senderEmail || undefined, segmentIds: [segOf[l]] });
-        made[l] = x.campaignId;
-      }
-      setLangCampaigns(made);
-      setCampaignId(d.campaignId); setPushedId(d.campaignId); setTestedOk(false);
-      showToast?.(langsReady.length ? `✓ In Omnisend — English + ${langsReady.map(l => LANGS[l].label).join(", ")}. Send yourself a test, then send` : "✓ In Omnisend — send yourself a test, then send to the list");
-    } catch (e) { setErr(e.message); } finally { setBusy(""); }
-  };
-  const doTest = async () => {
-    setBusy("test"); setErr("");
-    try {
-      await post({ action: "test_email", campaignId, emails: [testTo] });
-      for (const id of Object.values(langCampaigns)) if (id) await post({ action: "test_email", campaignId: id, emails: [testTo] });
-      setTestedOk(true); showToast?.(`✓ Test${Object.keys(langCampaigns).length ? "s (every language)" : ""} sent to ${testTo}`);
-    }
-    catch (e) { setErr(e.message); } finally { setBusy(""); }
-  };
   /* A send is the only thing that marks a listing as mailed — a draft or a test
      is not, since neither reaches the list. Best-effort: the campaign is already
      out the door, so a failed stamp is reported, never thrown. */
-  const recordSend = async (sendId = campaignId, via = "omni") => {
+  const recordSend = async (sendId, via = "gmail") => {
     const campaignId = sendId;
     const sentAt = new Date().toISOString();
     const fresh = await loadK(LIST_KEY).catch(() => null);
@@ -601,7 +521,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     }
     setStamps(s => ({ ...s, ...done }));
     // Every piece, trade-only and stock cards included, goes in the sent ledger.
-    const row = { id: `${via}:${campaignId}`, via: via === "gmail" ? "gmail" : "omnisend", name: CAMPAIGN_NAME, subject, sentAt, draftId,
+    const row = { id: `${via}:${campaignId}`, via, name: CAMPAIGN_NAME, subject, sentAt, draftId,
       items: [...chosen.map(l => ({ id: l.id, title: l.title || "", url: linkOf(l), ...(l._trade ? { tradeId: l._trade.id } : {}), ...(l._stock ? { stockId: l._stock.id } : cardOf(l) ? { stockId: cardOf(l).id } : {}) })),
         ...pickedLots.map(l => ({ id: `lot:${l.id}`, title: l.title || "" }))] };
     try { await recordSent(row); } finally { setLedger(l => [row, ...l.filter(r => r.id !== row.id)]); }
@@ -612,25 +532,6 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     }
   };
 
-  const doSend = async () => {
-    const audience = (segIds.size ? `${segIds.size} segment(s)` : "ALL subscribers") + (Object.keys(langCampaigns).length ? ` (${Object.keys(langCampaigns).map(l => LANGS[l]?.label).join(", ")} subscribers get their own language)` : "");
-    if (!window.confirm(`Send "${subject}" to ${audience}?\n\nThis emails real people and cannot be undone.`)) return;
-    if (window.prompt('Type SEND to confirm:') !== "SEND") { showToast?.("Cancelled — nothing sent"); return; }
-    setBusy("send"); setErr("");
-    try {
-      await post({ action: "send", campaignId, confirm: "SEND" });
-      for (const [l, id] of Object.entries(langCampaigns)) if (id) {
-        try { await post({ action: "send", campaignId: id, confirm: "SEND" }); }
-        catch (e) { showToast?.(`⚠ English sent, but the ${LANGS[l]?.label || l} one failed: ${e.message} — send it from Omnisend`, 12000); }
-      }
-      showToast?.("📣 Campaign sent");
-      await saveDraft({ status: "sent", sentAt: new Date().toISOString(), omnisendId: campaignId }).catch(() => {});
-      try { await recordSend(); showToast?.(`✓ ${chosen.length + pickedLots.length} piece(s) marked as sent`); }
-      catch (e) { showToast?.(`Sent — but the listings weren't marked: ${e.message}`); }
-      onClose();
-    }
-    catch (e) { setErr(e.message); } finally { setBusy(""); }
-  };
 
   const m = mob();
   const card = { background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: m ? 11 : 14, minWidth: 0 };
@@ -652,12 +553,6 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
           {!m && <span style={{ fontSize: 11, color: saveErr ? C.red : C.inkFaint }}>{saveErr ? `⚠ Not saved: ${saveErr}` : savedAt ? `Saved in the ERP ${new Date(savedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : ""}</span>}
           {!m && <button onClick={saveAndClose} style={{ background: "transparent", border: `1px solid ${C.border}`, borderRadius: 8, padding: "6px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", color: C.ink }}>Save & close</button>}
         </div>
-
-        {configured === false && (
-          <div style={{ margin: 14, padding: "12px 14px", background: "#fff8e6", border: "1px solid #f0dfae", borderRadius: 10, fontSize: 12.5, color: "#8a6d1a", lineHeight: 1.55, flexShrink: 0 }}>
-            <strong>Omnisend isn't connected yet.</strong> Create an API key in Omnisend → <em>API Keys</em>, then add it in Vercel → Settings → Environment Variables as <code>OMNISEND_API_KEY</code> and redeploy. {err && <div style={{ marginTop: 6, color: C.red }}>{err}</div>}
-          </div>
-        )}
 
         <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: m || wide ? "minmax(0,1fr)" : "320px minmax(0,1fr)", alignContent: "start", gap: m ? 10 : 14, padding: m ? "10px 10px calc(14px + env(safe-area-inset-bottom))" : 14, overflowY: "auto", overflowX: "hidden", WebkitOverflowScrolling: "touch" }}>
           {/* Product picker */}
@@ -835,7 +730,6 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
               </div>
               <div><label style={lab}>Brand</label><input value={brand} onChange={e => { setBrand(e.target.value); invalidate(); }} style={FI()} /></div>
               <div><label style={lab}>Sender name *</label><input value={senderName} onChange={e => { setSenderName(e.target.value); invalidate(); }} style={FI()} /></div>
-              <div><label style={lab}>Sender email</label><input value={senderEmail} onChange={e => { setSenderEmail(e.target.value); invalidate(); }} placeholder="verified in Omnisend" style={FI()} /></div>
               <div>
                 <label style={lab}>Which price to print</label>
                 <select value={priceMode} onChange={e => { setPriceMode(e.target.value); invalidate(); }} style={FI()}>
@@ -1036,7 +930,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
                             <input value={design.instagramUrl} onChange={e => setD("instagramUrl", e.target.value)} placeholder="https://instagram.com/…" style={FI()} />
                           </div>
                           <div>
-                            <label style={lab}>Address line <span style={{ textTransform: "none", fontWeight: 400 }}>(Omnisend already prints one — leave empty)</span></label>
+                            <label style={lab}>Address line <span style={{ textTransform: "none", fontWeight: 400 }}>(printed under the footer — optional)</span></label>
                             <input value={design.addressLine} onChange={e => setD("addressLine", e.target.value)} placeholder="usually blank" style={FI()} />
                           </div>
                         </div>
@@ -1060,7 +954,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
                     )}
 
                     <div>
-                      <label style={lab}>Footer text <span style={{ textTransform: "none", fontWeight: 400 }}>(Omnisend adds ©, your postal address and the unsubscribe links below this)</span></label>
+                      <label style={lab}>Footer text <span style={{ textTransform: "none", fontWeight: 400 }}>(the unsubscribe link is added below this)</span></label>
                       <textarea value={design.footer} onChange={e => setD("footer", e.target.value)} rows={2}
                         placeholder="Studio address, reply-to, shipping note…" style={{ ...FI(), resize: "vertical" }} />
                     </div>
@@ -1074,7 +968,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
 
             </div>
 
-            {err && configured !== false && <div style={{ background: C.redBg, border: `1px solid ${C.red}55`, color: C.red, borderRadius: 10, padding: "9px 12px", fontSize: 12 }}>{err}</div>}
+            {err && <div style={{ background: C.redBg, border: `1px solid ${C.red}55`, color: C.red, borderRadius: 10, padding: "9px 12px", fontSize: 12 }}>{err}</div>}
 
             {previewHtml && (
               <div style={{ ...card, padding: 0, overflow: "hidden" }}>
@@ -1084,48 +978,11 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
 
             <CampaignLanguages strings={langStrings} tr={tr} setTr={setTr} on={langOn} setOn={setLangOn} onPreview={previewLang} invalidate={invalidate} showToast={showToast} />
 
-            {/* Draft → test → send. Each step gates the next.
-                Audience sits here rather than up in the copy: who it goes to is a
-                decision made at the point of sending, not while writing. */}
-            <div style={{ ...card, display: "grid", gap: 10 }}>
-              <div>
-                <label style={lab}>Audience {segments.length === 0
-                  ? <span style={{ textTransform: "none", fontWeight: 400 }}>— none loaded, will go to all subscribers</span>
-                  : segIds.size === 0 && <span style={{ textTransform: "none", fontWeight: 400 }}>— none picked, will go to all subscribers</span>}</label>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {segments.map(s => {
-                    const on = segIds.has(s.id);
-                    return <button key={s.id} type="button" onClick={() => { setSegIds(p => { const n = new Set(p); n.has(s.id) ? n.delete(s.id) : n.add(s.id); return n; }); invalidate(); }}
-                      style={{ background: on ? C.teal : C.card, color: on ? "#fff" : C.ink, border: `1px solid ${on ? C.teal : C.border}`, borderRadius: 20, padding: "5px 12px", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>
-                      {s.name}{s.count != null ? ` · ${s.count}` : ""}
-                    </button>;
-                  })}
-                </div>
-              </div>
-
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               <button onClick={doPreview} disabled={!products.length || !!busy}
                 style={{ background: C.card, color: C.ink, border: `1px solid ${C.border}`, borderRadius: 9, padding: "10px 16px", fontSize: 12.5, fontWeight: 700, cursor: products.length ? "pointer" : "not-allowed", opacity: products.length ? 1 : .5 }}>
                 {busy === "preview" ? "Rendering…" : "Preview"}
               </button>
-              <button onClick={doCreate} disabled={!products.length || !subject || !senderName || configured === false || !!busy}
-                style={{ background: C.ink, color: "#FAF0DC", border: "none", borderRadius: 9, padding: "10px 16px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", opacity: (!products.length || !subject || !senderName || configured === false) ? .4 : 1 }}>
-                {busy === "create" ? "Sending to Omnisend…" : campaignId ? "In Omnisend ✓ — put it in again" : pushedId ? "Final — update it in Omnisend" : "Final — put it in Omnisend"}
-              </button>
-              {campaignId && <>
-                <input value={testTo} onChange={e => setTestTo(e.target.value)} placeholder="you@example.com" style={{ ...FI(), width: m ? "100%" : 190 }} />
-                <button onClick={doTest} disabled={!testTo || !!busy}
-                  style={{ background: C.tealBg, color: C.teal, border: `1px solid ${C.teal}`, borderRadius: 9, padding: "10px 16px", fontSize: 12.5, fontWeight: 700, cursor: testTo ? "pointer" : "not-allowed", opacity: testTo ? 1 : .5 }}>
-                  {busy === "test" ? "Sending…" : "Send test"}
-                </button>
-                <div style={{ flex: 1 }} />
-                <button onClick={doSend} disabled={!testedOk || !!busy}
-                  title={testedOk ? "" : "Send yourself a test first"}
-                  style={{ background: testedOk ? C.red : C.card, color: testedOk ? "#fff" : C.inkFaint, border: `1px solid ${testedOk ? C.red : C.border}`, borderRadius: 9, padding: "10px 20px", fontSize: 12.5, fontWeight: 700, cursor: testedOk ? "pointer" : "not-allowed" }}>
-                  {busy === "send" ? "Sending…" : "Send to list →"}
-                </button>
-                </>}
-              </div>
             </div>
             <GmailSend payload={payloadBase} subject={subject} preheader={preheader} senderName={senderName} draftId={draftId}
               onFields={setGmailFields} langMissing={langMissing.map(l => LANGS[l].label)}
@@ -1136,7 +993,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
                 try { await recordSend(id, "gmail"); } catch (e) { showToast?.(`Sent — but the listings weren't marked: ${e.message}`); }
               }} />
             <div style={{ fontSize: 11, color: C.inkFaint, lineHeight: 1.6 }}>
-              Everything is saved in the ERP as you go — close it and carry on later from the Omnisend page. Nothing reaches Omnisend until "Final"; after an edit, "Final" replaces the draft there rather than adding another. Omnisend appends its own unsubscribe footer to campaigns; confirm it's present in the test email before sending. Sending is irreversible.
+              Everything is saved in the ERP as you go — close it and carry on later from the Mailing list page. Sending is irreversible: send yourself a test first.
             </div>
           </div>
         </div>

@@ -212,7 +212,7 @@ proposals.push({
   title: "Find what is still using Supabase image transforms",
   why: "This billing cycle used 1,516 image transforms against the 100 included, which is what can restrict the project. The ERP's code no longer uses them, so they come from somewhere else: the store site, old saved URLs, or emails.",
   saving_note: "Keeps the ERP from being restricted again",
-  plan: "Search the store site repo, Omnisend templates, the bot and stored URLs in app_data/app_rows/store_products for '/render/image/' or '/storage/v1/render'. Switch each to /img/sb (src/photoUrls.js sbThumb or the store's equivalent). Report what was found. Build, deploy, push.",
+  plan: "Search the store site repo, the campaign templates, the bot and stored URLs in app_data/app_rows/store_products for '/render/image/' or '/storage/v1/render'. Switch each to /img/sb (src/photoUrls.js sbThumb or the store's equivalent). Report what was found. Build, deploy, push.",
 });
 if (DRY) { console.log(JSON.stringify({ audit, proposals }, null, 1)); process.exit(0); }
 await upsert(sb, "girton-v1", audit, false);

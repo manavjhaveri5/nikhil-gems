@@ -10797,12 +10797,6 @@ function DealsDuePopup() {
   );
 }
 
-/* ── Omnisend campaign composer ───────────────────────────────────────────────
-   Pick listings → preview the exact HTML that will be sent → create a DRAFT in
-   Omnisend → send yourself a test → and only then, behind a typed confirmation,
-   send to the list. The send is the one irreversible step, so it is never the
-   default action and never happens without the draft + test existing first. */
-
 /* ══════════════════════════════════════════════════════════════════════════
    MAIN
 ══════════════════════════════════════════════════════════════════════════ */
@@ -12503,7 +12497,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
             ✍ {mob() ? "" : "Store descriptions"}
           </button>
           <button onClick={() => setCampaignOpen(true)}
-            title="Email a new-products campaign via Omnisend"
+            title="Email a new-products campaign from our Gmail"
             style={{ background: C.tealBg, color: C.teal, border: `1px solid ${C.teal}`, borderRadius: 7,
               padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", marginRight: 8 }}>
             📣 {mob() ? "" : "Campaign"}

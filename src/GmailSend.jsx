@@ -1,5 +1,4 @@
-/* Campaigns from our own Gmail (team@eartheditions.co), the free alternative to
-   Omnisend. The server side is lib/mailList.js: one email per person, with
+/* Campaigns from our own Gmail (team@eartheditions.co). The server side is lib/mailList.js: one email per person, with
    unsubscribe headers, sent through the Gmail bridge a small batch at a time.
    The open page paces the batches; closed, the 15-minute server job
    (driveSends) carries on at the same pace, so a send finishes either way.
@@ -58,7 +57,7 @@ export function ProgressBar({ p }) {
   );
 }
 
-const tagLabel = t => t.startsWith("seg:") ? `${t.slice(4)} (Omnisend segment)` : t === "replied" ? "💬 replied before" : t === "clicked" ? "👆 clicked before" : t;
+const tagLabel = t => t.startsWith("seg:") ? `${t.slice(4)} (old segment)` : t === "replied" ? "💬 replied before" : t === "clicked" ? "👆 clicked before" : t;
 const NOTE = "A few new pieces came in this week and I picked out the ones I thought you'd like.\n\nEach one is a single piece, so once it's gone it's gone.";
 const STYLES = [
   ["personal", "✉️ Personal note", "Looks like an email typed in Gmail: Hi [name], a short note, small photos, your signature. Best for the inbox and for replies."],
@@ -144,7 +143,7 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
         <div style={{ fontSize: 11, color: C.inkFaint, marginTop: 3, lineHeight: 1.5 }}>
           One email per person from the real mailbox, so replies come back to it. Unsubscribes and bounces are taken off the list automatically.
           {summary && <> List: {summary.counts.subscribed} subscribed{summary.counts.unsubscribed ? ` · ${summary.counts.unsubscribed} unsubscribed` : ""}{summary.counts.bounced ? ` · ${summary.counts.bounced} bounced` : ""}.</>}
-          {summary && !summary.total && <strong style={{ color: C.amber }}> The list is empty — import it from Omnisend on the Gmail list tab first.</strong>}
+          {summary && !summary.total && <strong style={{ color: C.amber }}> The list is empty — add people on the List & sends tab first.</strong>}
         </div>
       </div>
 

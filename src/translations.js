@@ -21,7 +21,7 @@ const translations = {
     trade: "Trade Site",
     store: "Store",
     labels: "Make Labels",
-    omnisend: "Omnisend",
+    mailing: "Mailing list",
     users: "Users",
     datasets: "Datasets",
 
@@ -371,7 +371,7 @@ const translations = {
     trade: "ट्रेड साइट",
     store: "स्टोअर",
     labels: "लेबल बनवा",
-    omnisend: "Omnisend",
+    mailing: "मेलिंग लिस्ट",
     users: "वापरकर्ते",
     datasets: "डेटासेट",
 

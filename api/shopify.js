@@ -7,7 +7,7 @@ const REDIRECT_BASE = "https://project-nine-tan-22.vercel.app";
 
 // Earth Editions' ERP-2 app. Kept identical to the Stock module's own connect button so
 // the two entry points mint interchangeable tokens — a token from one is used by every
-// screen. The customer scopes are what the Omnisend approvals tab reads and writes.
+// screen. The customer scopes are for the old Shopify trade approvals.
 const EARTH_SCOPES = "write_products,read_products,write_inventory,read_inventory,read_locations,read_all_orders,read_customers,write_customers,write_orders,read_orders";
 async function handleOAuthCallback(req, res) {
   const { code, shop, error } = req.query;
@@ -431,7 +431,7 @@ export default async function handler(req, res) {
     // Requesting scopes the app lacks fails the authorize, so these stay in step with each
     // app's configured scopes — Earth mirrors the Stock module's own ERP-2 connect button
     // (EARTH_SCOPES), which is the same app and already asks for the customer scopes the
-    // Omnisend approvals screen needs, so both buttons mint interchangeable tokens. Those
+    // old trade approvals screen needed, so both buttons mint interchangeable tokens. Those
     // are protected customer data, so the ERP-2 app must also have them enabled in the
     // Partner Dashboard. Atyahara is a different app and is left alone.
     const isEarth = store_key === "earth";
