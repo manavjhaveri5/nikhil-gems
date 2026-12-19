@@ -42,6 +42,7 @@ export default function CampaignStats({ id }) {
         {tile("unsubscribed", t.unsubs)}
         {tile("bounced", t.bounces)}
         {t.failed > 0 && tile("failed", t.failed)}
+        {t.linkVisitors > 0 && tile("new shops via link", t.linkVisitors, t.linkClicked ? `${t.linkClicked} clicked` : "")}
       </div>
       <div style={{ fontSize: 11, color: C.inkFaint }}>
         {t.opensTracked ? "Opens are approximate: iPhones load every email on arrival, and people who block pictures never show. Clicks and replies are exact." : "Opens are only counted for sends from 19 Dec onwards."}
@@ -81,7 +82,8 @@ export default function CampaignStats({ id }) {
                 {p.unsub && <span style={{ color: C.red }}>unsubscribed</span>}
                 {p.bounced && <span style={{ color: C.red }}>bounced</span>}
                 {p.failed && <span style={{ color: C.red }} title={p.failed}>failed</span>}
-                {!p.sentAt && !p.failed && <span style={{ color: C.inkFaint }}>not sent yet</span>}
+                {p.fromLink ? <span style={{ color: C.teal }}>new shop, from a follow-up link</span>
+                  : !p.sentAt && !p.failed && <span style={{ color: C.inkFaint }}>not sent yet</span>}
               </div>
               {p.clicked?.length > 0 && <div style={{ color: C.inkMid, marginTop: 2 }}>Clicked: {p.clicked.join(" · ")}</div>}
               {p.reply && p.reply.kind !== "auto" && (

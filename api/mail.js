@@ -32,6 +32,15 @@ export default async function handler(req, res) {
     res.setHeader("Cache-Control", "no-store");
     return res.redirect(302, c.url);
   }
+  // This week's catalogue as a page, linked from cold-outreach follow-ups (lib/mailStats.js).
+  if (req.query?.action === "cat") {
+    const email = mstats.readCatalogueParams(req.query);
+    const html = await mstats.catalogueHtml(email).catch(e => { console.error("cat", e.message); return null; });
+    res.setHeader("Cache-Control", "no-store");
+    if (!html) return res.redirect(302, "https://trade.eartheditions.co");
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.status(200).send(html);
+  }
   // The 1×1 open-tracking picture in a Gmail campaign (lib/mailStats.js).
   if (req.query?.action === "o") {
     const o = mstats.readOpenParams(req.query);
