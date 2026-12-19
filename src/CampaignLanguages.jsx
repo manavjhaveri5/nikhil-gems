@@ -21,7 +21,7 @@ export default function CampaignLanguages({ strings, tr, setTr, on, setOn, onPre
     if (!todo.length) return;
     setBusy(lang); setErr("");
     try {
-      const { dict } = await mailApi({ action: "campaign_translate", lang, strings: todo });
+      const { dict } = await mailApi({ action: "gmail_campaign_translate", lang, strings: todo });
       setTr(t => ({ ...t, [lang]: { ...(t[lang] || {}), ...dict } })); invalidate();
       setOpen(lang);
       showToast?.(`✓ ${todo.length} line${todo.length > 1 ? "s" : ""} translated — check them below`);

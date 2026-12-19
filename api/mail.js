@@ -306,7 +306,7 @@ async function gmail(req, res) {
       return res.json(await list.createSend({ html, style, links, subject: b.subject, preheader: b.preheader, senderName: b.senderName, tags: b.tags || [], excludeTags: b.excludeTags || [], draftId: b.draftId, variants }));
     }
     // A campaign's words in another language, for the Campaign draft's language review.
-    if (b.action === "campaign_translate") return res.json({ dict: await translateStrings(b.strings || [], String(b.lang || "")) });
+    if (b.action === "gmail_campaign_translate") return res.json({ dict: await translateStrings(b.strings || [], String(b.lang || "")) });
     if (b.action === "gmail_campaign_preview") {
       const html = list.buildPersonalHtml(b);
       return res.json({ html: list.fillName(html.replace(/\[\[name_sama\]\]/g, `${String(b.sampleName || "Sejal")}様`), { firstName: String(b.sampleName || "Sejal") }).replace(/\[\[unsubscribe_link\]\]/g, "#") });
