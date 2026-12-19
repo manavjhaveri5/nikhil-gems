@@ -193,6 +193,11 @@ const P = {
       return { ...t, access_token: d.access_token, expires_at: Date.now() + (d.expires_in || 3600) * 1000 };
     },
   },
+  /* A second channel, only for Campaign lot videos when the main one has hit
+     YouTube's daily upload limit. Same Google app and the same redirect as
+     youtube (state says which slot the login fills), so nothing changes in
+     Google Cloud. Picked on Google's account screen at Connect. */
+  get youtube2() { return { ...P.youtube, via: "youtube" }; },
   pinterest: {
     keys: ["PINTEREST_APP_ID", "PINTEREST_APP_SECRET"],
     login: (req, state) => `https://www.pinterest.com/oauth/?client_id=${env("PINTEREST_APP_ID")}&redirect_uri=${encodeURIComponent(redirectUri(req, "pinterest"))}&response_type=code&scope=${encodeURIComponent("boards:read,boards:write,pins:read,pins:write,user_accounts:read")}&state=${state}`,
@@ -465,9 +470,9 @@ async function postTikTok({ text, video, mode = "draft", tt = {} }) {
 
 // YouTube: a vertical video under 3 minutes is a Short; #Shorts in the title helps it along.
 // privacy "unlisted" (Campaign lots): an ordinary video only the link opens — no #Shorts, a youtu.be link back.
-async function postYouTube({ title, text, video, privacy }) {
+async function postYouTube({ title, text, video, privacy, channel }) {
   if (!video) fail(400, "YouTube needs a video");
-  const t = await token("youtube");
+  const t = await token(channel === "backup" ? "youtube2" : "youtube");
   const { buf, type } = await download(video);
   const unlisted = privacy === "unlisted";
   const name = String(title || text || "Earth Editions").replace(/\s+/g, " ").trim().slice(0, 90);
@@ -1194,12 +1199,13 @@ export default async function handler(req, res) {
     if (action === "callback") {
       const back = msg => { res.statusCode = 302; res.setHeader("Location", `/?social=${encodeURIComponent(msg)}`); res.end(); };
       const want = await getSecret(`state_${p}`);
+      const slot = want?.as && P[want.as] ? want.as : p;
       await setSecret(`state_${p}`, null);
       if (!P[p] || !u.searchParams.get("code") || !want || want.state !== u.searchParams.get("state") || Date.now() > want.until) return back(`${p}: login didn't finish — try Connect again`);
       try {
         const t = await P[p].token(req, u.searchParams.get("code"), want.verifier);
-        await setSecret(`tok_${p}`, t);
-        return back(`${p[0].toUpperCase() + p.slice(1)} connected${t.name ? ` (${t.name})` : ""}`);
+        await setSecret(`tok_${slot}`, t);
+        return back(`${slot === "youtube2" ? "YouTube backup" : p[0].toUpperCase() + p.slice(1)} connected${t.name ? ` (${t.name})` : ""}`);
       } catch (e) { return back(`${p}: ${e.message}`); }
     }
 
@@ -1297,7 +1303,7 @@ export default async function handler(req, res) {
       const state = crypto.randomBytes(16).toString("hex");
       const verifier = P[p].pkce ? crypto.randomBytes(32).toString("base64url") : "";
       const challenge = verifier ? crypto.createHash("sha256").update(verifier).digest("base64url") : "";
-      await setSecret(`state_${p}`, { state, verifier, until: Date.now() + 600000 });
+      await setSecret(`state_${P[p].via || p}`, { state, verifier, until: Date.now() + 600000, ...(P[p].via ? { as: p } : {}) });
       return res.json({ url: P[p].login(req, state, challenge) });
     }
 
@@ -1356,7 +1362,7 @@ export default async function handler(req, res) {
        hands back where to send the bytes. No storage in between, so no 50 MB
        cap and no copy made smaller. body: { title, text, privacy, size, type } */
     if (action === "youtube_session") {
-      const t = await token("youtube");
+      const t = await token(body.channel === "backup" ? "youtube2" : "youtube");
       const unlisted = body.privacy === "unlisted";
       const name = String(body.title || body.text || "Earth Editions").replace(/\s+/g, " ").trim().slice(0, 90);
       const meta = { snippet: { title: unlisted || /#shorts/i.test(name) ? name : `${name.slice(0, 91)} #Shorts`, description: String(body.text || "").slice(0, 4900), categoryId: "26" },

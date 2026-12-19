@@ -671,6 +671,14 @@ function Accounts({ st, reload, showToast }) {
         );
       })}
       <div style={card}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <b style={{ fontSize: 15, flex: 1 }}>▶️ YouTube backup (lot videos)</b>
+          {st?.youtube2?.connected ? <><span style={{ color: C.green, fontSize: 13, fontWeight: 650 }}>✓ {st.youtube2.name || "connected"}</span><button onClick={() => disconnect("youtube2")} style={btn()}>Disconnect</button></>
+            : st?.youtube2?.ready ? <button onClick={() => connect("youtube2")} style={btn(C.ink, "#FAF0DC")}>Connect</button> : <span style={{ fontSize: 12, color: C.inkFaint }}>needs YouTube set up first</span>}
+        </div>
+        <div style={{ fontSize: 12, color: C.inkMid, marginTop: 6, lineHeight: 1.6 }}>A second channel that takes Campaign lot videos (unlisted) when the main channel hits YouTube's daily upload limit. At Connect, pick the backup channel on Google's "choose an account or brand account" screen, not the main one. If this is full too, videos go to our own storage.</div>
+      </div>
+      <div style={card}>
         <b style={{ fontSize: 15 }}>📝 Journal (eartheditions.co/blog)</b> <span style={{ fontSize: 12.5, color: st?.journal?.ready ? C.green : C.inkFaint }}>{st?.journal?.ready ? "✓ ready" : "needs GITHUB_BLOG_TOKEN"}</span>
         <div style={{ fontSize: 12, color: C.inkFaint, marginTop: 4 }}>github.com → Settings → Developer settings → Fine-grained tokens → only earth-store → Contents: read and write.</div>
       </div>

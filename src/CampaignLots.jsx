@@ -91,13 +91,13 @@ export async function joinVideos(files, onStep, { muted = false } = {}) {
 /* The browser sends the file to the upload session the server opened. A
    YouTube refusal (quota, not connected) is final; a blocked or dropped
    connection falls back to the storage route. */
-async function directToYoutube(file, { title, text, onStep }) {
+async function directToYoutube(file, { title, text, onStep, channel }) {
   onStep?.("Opening the YouTube upload…");
   const r = await fetch("/api/social?action=youtube_session&p=youtube", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ p: "youtube", title: String(title || "Earth Editions lot").slice(0, 90), text, privacy: "unlisted", size: file.size, type: file.type || "video/mp4" }) });
+    body: JSON.stringify({ p: "youtube", channel, title: String(title || "Earth Editions lot").slice(0, 90), text, privacy: "unlisted", size: file.size, type: file.type || "video/mp4" }) });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) throw Object.assign(new Error("Your ERP login ran out — reload the page, then upload again"), { final: true });
-  if (!r.ok || !d.uploadUrl) throw Object.assign(new Error(/connect|token/i.test(d.error || "") ? "YouTube isn't connected — connect it in Social first" : d.error || `YouTube failed (${r.status})`), { final: true });
+  if (!r.ok || !d.uploadUrl) throw Object.assign(new Error(/connect|token/i.test(d.error || "") ? (channel === "backup" ? "The backup YouTube channel isn't connected (Social → Accounts)" : "YouTube isn't connected — connect it in Social first") : d.error || `YouTube failed (${r.status})`), { final: true });
   const mb = Math.round(file.size / 1048576);
   const res = await new Promise((ok, bad) => {
     const x = new XMLHttpRequest();
@@ -121,10 +121,27 @@ async function directToYoutube(file, { title, text, onStep }) {
    day) or API quota: the video is hosted in our storage instead and the email
    links straight to the MP4, which any phone or browser plays. */
 const YT_LIMIT = /exceeded the number of videos|uploadLimitExceeded|quota/i;
+/* Main channel first; once it says it's full, the backup channel (Social →
+   Accounts → YouTube backup) for the rest of the day; then our storage. */
+const FULL_KEY = "yt-main-full-day";
+const today = () => new Date().toISOString().slice(0, 10);
 export async function videoToYoutube(src, opts = {}) {
-  try { return await videoToYoutubeOnly(src, opts); }
+  let mainFull = false;
+  try { mainFull = localStorage.getItem(FULL_KEY) === today(); } catch {}
+  if (!mainFull) {
+    try { return await videoToYoutubeOnly(src, opts); }
+    catch (e) {
+      if (!YT_LIMIT.test(e.message || "")) throw e;
+      try { localStorage.setItem(FULL_KEY, today()); } catch {}
+    }
+  }
+  try {
+    opts.onStep?.("Main YouTube channel is full for today — using the backup channel…");
+    const d = await videoToYoutubeOnly(src, { ...opts, channel: "backup" });
+    return { ...d, backup: true, note: [d.note, "on the backup YouTube channel (the main one is full for today)"].filter(Boolean).join(" — ") };
+  }
   catch (e) {
-    if (!YT_LIMIT.test(e.message || "")) throw e;
+    if (!YT_LIMIT.test(e.message || "") && !/backup YouTube channel isn't connected|isn't connected/i.test(e.message || "")) throw e;
     const { onStep } = opts;
     let url = typeof src === "string" ? src : "";
     if (!url) {
@@ -139,10 +156,10 @@ export async function videoToYoutube(src, opts = {}) {
     return { url, id: "", hosted: true, note: "YouTube's daily upload limit is used up, so this video plays from our own storage" };
   }
 }
-async function videoToYoutubeOnly(src, { title = "", text = "", onStep } = {}) {
+async function videoToYoutubeOnly(src, { title = "", text = "", onStep, channel } = {}) {
   // A file goes straight from this browser to YouTube, full quality, any size.
   if (typeof src !== "string") {
-    try { return await directToYoutube(src, { title, text, onStep }); }
+    try { return await directToYoutube(src, { title, text, onStep, channel }); }
     catch (e) { if (e.final) throw e; console.warn("[lots] direct YouTube upload failed, going via storage:", e); }
   }
   let url = typeof src === "string" ? src : "";
@@ -158,7 +175,7 @@ async function videoToYoutubeOnly(src, { title = "", text = "", onStep } = {}) {
   }
   onStep?.("Sending to YouTube (unlisted)…");
   const r = await fetch("/api/social?action=post&p=youtube", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ p: "youtube", video: url, title: String(title || "Earth Editions lot").slice(0, 90), text, privacy: "unlisted", source: "campaign" }) });
+    body: JSON.stringify({ p: "youtube", channel, video: url, title: String(title || "Earth Editions lot").slice(0, 90), text, privacy: "unlisted", source: "campaign" }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(/connect|token/i.test(d.error || "") ? "YouTube isn't connected — connect it in Social first" : d.error || `YouTube failed (${r.status})`);
   return d;
