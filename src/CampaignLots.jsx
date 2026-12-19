@@ -195,13 +195,19 @@ export function lotPrice(l) {
   return { price: text, priceValue: total || p, currency: "USD" };
 }
 export const lotMeta = l => [+l.weight ? `${l.weight} ${l.unit || "kg"}` : "", +l.pieces ? `${l.pieces} pieces` : "", l.details].filter(Boolean).join(" · ");
+/* A photo lot (kind "photo") has no video: its card is the photo itself, and
+   it opens the link given, or nothing. */
+export const isPhotoLot = l => l?.kind === "photo";
 export const lotToProduct = l => ({
-  id: `lot-${l.id}`, lotId: l.id, isLot: true, video: true, deal: !!l.deal,
-  title: l.title || "Lot", image: l.poster || "", url: l.videoUrl, meta: lotMeta(l), description: l.details || "",
+  id: `lot-${l.id}`, lotId: l.id, isLot: true, video: !isPhotoLot(l), deal: !!l.deal,
+  title: l.title || "Lot", image: l.poster || "", url: isPhotoLot(l) ? (/^https?:\/\//.test(l.link || "") ? l.link : "") : l.videoUrl, meta: lotMeta(l), description: l.details || "",
   ...lotPrice(l),
 });
 
-const blank = () => ({ id: uid(), videoUrl: "", title: "", weight: "", unit: "kg", pieces: "", price: "", basis: "kg", details: "", deal: false, hidePrice: false });
+/* A lot photo: made smaller by uploadToStorage, kept as it is (no ▶). */
+const uploadLotPhoto = (file, lotId) => uploadToStorage(`campaign/lots/${lotId}-photo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.${(file.name.split(".").pop() || "jpg").toLowerCase()}`, file);
+
+const blank = () => ({ id: uid(), kind: "video", images: [], link: "", videoUrl: "", title: "", weight: "", unit: "kg", pieces: "", price: "", basis: "kg", details: "", deal: false, hidePrice: false });
 
 export default function LotsPanel({ lots, setLots, picked, togglePick, onChange, showToast }) {
   const [edit, setEdit] = useState(null);
@@ -215,6 +221,24 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
   const set = p => setEdit(e => ({ ...e, ...p }));
 
   const save = async () => {
+    if (isPhotoLot(edit)) {
+      const images = (edit.images || []).filter(Boolean);
+      if (!images.length) return setErr("Add at least one photo.");
+      if (!edit.title.trim()) return setErr("Give the lot a name.");
+      setBusy(true); setErr("");
+      try {
+        const old = lots.find(l => l.id === edit.id);
+        const { posterFor, ...rest } = edit;
+        const lot = { ...rest, kind: "photo", images, poster: images.includes(edit.poster) ? edit.poster : images[0], videoId: "", videoUrl: "", link: String(edit.link || "").trim(),
+          title: edit.title.trim(), details: edit.details.trim(), updatedAt: new Date().toISOString(), createdAt: edit.createdAt || new Date().toISOString() };
+        const next = old ? lots.map(l => l.id === lot.id ? lot : l) : [lot, ...lots];
+        await saveLots(next); setLots(next); setEdit(null);
+        if (!old && !picked.has(lot.id)) togglePick(lot.id);
+        onChange?.(); showToast?.(`✓ ${lot.title} saved${old ? "" : " and added to this mailer"}`);
+      } catch (e) { setErr(e.message); }
+      setBusy(false);
+      return;
+    }
     const id = youtubeId(edit.videoUrl);
     const link = id ? "" : /^https?:\/\/\S+$/.test(String(edit.videoUrl || "").trim()) ? edit.videoUrl.trim() : "";
     if (!id && !link) return setErr("Paste the YouTube link of the video (an unlisted video works).");
@@ -234,6 +258,17 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
       onChange?.(); showToast?.(`✓ ${lot.title} saved${old ? "" : " and added to this mailer"}`);
     } catch (e) { setErr(e.message); }
     setBusy(false);
+  };
+  const addPhotos = async files => {
+    const list = [...files].filter(f => /^image\//.test(f.type));
+    if (!list.length) return;
+    setBusy(true); setErr("");
+    try {
+      const urls = [];
+      for (let i = 0; i < list.length; i++) { setStep(`Uploading photo ${i + 1} of ${list.length}…`); urls.push(await uploadLotPhoto(list[i], edit.id)); }
+      setEdit(e => { const images = [...(e.images || []), ...urls]; return { ...e, images, poster: images.includes(e.poster) ? e.poster : images[0] }; });
+    } catch (e) { setErr(e.message || String(e)); }
+    setStep(""); setBusy(false);
   };
   /* Upload the video here: it goes to YouTube as Unlisted on Social's channel,
      its link fills in, and the poster is drawn from the file itself. */
@@ -268,6 +303,13 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
       for (let i = 0; i < list.length; i++) {
         const tag = `Lot ${i + 1} of ${list.length}: `;
         const step = t => setStep(tag + t);
+        if (/^image\//.test(list[i].type)) {
+          const id = uid(), now = new Date().toISOString();
+          step("uploading the photo…");
+          const url = await uploadLotPhoto(list[i], id);
+          made.push({ ...blank(), id, kind: "photo", images: [url], poster: url, title: list[i].name.replace(/\.[^.]+$/, ""), createdAt: now, updatedAt: now });
+          continue;
+        }
         const f = muted ? await joinVideos([list[i]], step, { muted: true }) : list[i];
         const id = uid();
         const name = list[i].name.replace(/\.[^.]+$/, "");
@@ -302,8 +344,33 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
   if (edit) {
     const yt = youtubeId(edit.videoUrl);
     const pv = lotPrice(edit);
+    const photo = isPhotoLot(edit);
+    const seg = on => ({ flex: 1, background: on ? C.ink : C.surface, color: on ? "#FAF0DC" : C.ink, border: `1px solid ${on ? C.ink : C.border}`, borderRadius: 7, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: busy ? "default" : "pointer" });
     return (
       <div style={{ display: "grid", gap: 9, overflowY: "auto" }}>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button type="button" disabled={busy} onClick={() => set({ kind: "video" })} style={seg(!photo)}>🎬 Video</button>
+          <button type="button" disabled={busy} onClick={() => set({ kind: "photo" })} style={seg(photo)}>📷 Photos only</button>
+        </div>
+        {photo ? (<>
+          <label style={{ background: C.card, border: `1px dashed ${C.border}`, borderRadius: 7, padding: "9px 12px", fontSize: 12.5, fontWeight: 700, cursor: busy ? "default" : "pointer", textAlign: "center", opacity: busy ? .6 : 1 }}>
+            {(edit.images || []).length ? "⬆ Add more photos" : "⬆ Pick the photos"}
+            <input type="file" accept="image/*" multiple disabled={busy} style={{ display: "none" }} onChange={e => { const fs = [...(e.target.files || [])]; e.target.value = ""; addPhotos(fs); }} />
+          </label>
+          {step && <div style={{ fontSize: 12, color: C.inkMid }}>{step}</div>}
+          {(edit.images || []).length > 0 && <>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+              {edit.images.map(u => (
+                <div key={u} style={{ position: "relative" }}>
+                  <img src={u} alt="" onClick={() => set({ poster: u })} style={{ width: "100%", aspectRatio: "1", objectFit: "cover", borderRadius: 6, display: "block", cursor: "pointer", outline: (edit.poster || edit.images[0]) === u ? `3px solid ${C.ink}` : "none", outlineOffset: -3 }} />
+                  <button type="button" onClick={() => setEdit(e => { const images = e.images.filter(x => x !== u); return { ...e, images, poster: e.poster === u ? images[0] || "" : e.poster }; })} style={{ position: "absolute", top: 3, right: 3, background: "rgba(0,0,0,.6)", color: "#fff", border: "none", borderRadius: 10, width: 20, height: 20, fontSize: 12, cursor: "pointer", lineHeight: "20px", padding: 0 }}>×</button>
+                </div>
+              ))}
+            </div>
+            <div style={{ fontSize: 10.5, color: C.inkFaint }}>The outlined photo goes in the email — tap another to use it instead.</div>
+          </>}
+          <div><span style={lab}>Link (optional — where the photo opens)</span><input value={edit.link || ""} onChange={e => set({ link: e.target.value })} placeholder="https://… (blank = no link)" style={FI()} /></div>
+        </>) : (<>
         <label style={{ background: C.card, border: `1px dashed ${C.border}`, borderRadius: 7, padding: "9px 12px", fontSize: 12.5, fontWeight: 700, cursor: busy ? "default" : "pointer", textAlign: "center", opacity: busy ? .6 : 1 }}>
           {yt ? "⬆ Upload a different video" : "⬆ Pick the video — or several, to join into one"}
           <input type="file" accept="video/*" multiple disabled={busy} style={{ display: "none" }} onChange={e => { const fs = [...(e.target.files || [])]; e.target.value = ""; if (fs.length) setPendingVids(fs); }} />
@@ -333,6 +400,7 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
         {yt && <img src={edit.posterFor === yt && edit.poster ? edit.poster : `https://i.ytimg.com/vi/${yt}/hqdefault.jpg`} alt="" style={{ width: "100%", borderRadius: 7, display: "block" }} />}
         {!yt && edit.poster && edit.posterFor === edit.videoUrl && <img src={edit.poster} alt="" style={{ width: "100%", borderRadius: 7, display: "block" }} />}
         {!yt && /^https?:/.test(edit.videoUrl || "") && <div style={{ fontSize: 11, color: C.inkFaint }}>Plays from our own storage (not YouTube).</div>}
+        </>)}
         <div><span style={lab}>Lot name</span><input value={edit.title} onChange={e => set({ title: e.target.value })} placeholder="Amethyst points lot" style={FI()} /></div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 70px 1fr", gap: 6 }}>
           <div><span style={lab}>Weight</span><input value={edit.weight} onChange={e => set({ weight: num(e.target.value) })} style={FI()} /></div>
@@ -366,8 +434,8 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
       <div style={{ display: "flex", gap: 6 }}>
         <button type="button" onClick={() => setEdit(blank())} disabled={busy} style={{ flex: 1, background: C.ink, color: "#FAF0DC", border: "none", borderRadius: 7, padding: "8px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>＋ New lot</button>
         <label style={{ flex: 1, background: C.card, border: `1px dashed ${C.border}`, borderRadius: 7, padding: "8px 12px", fontSize: 12.5, fontWeight: 700, cursor: busy ? "default" : "pointer", textAlign: "center", opacity: busy ? .6 : 1 }}>
-          ⬆ Several lots — one per video
-          <input type="file" accept="video/*" multiple disabled={busy} style={{ display: "none" }} onChange={e => { const fs = [...(e.target.files || [])]; e.target.value = ""; if (fs.length) bulkLots(fs); }} />
+          ⬆ Several lots — one per video or photo
+          <input type="file" accept="video/*,image/*" multiple disabled={busy} style={{ display: "none" }} onChange={e => { const fs = [...(e.target.files || [])]; e.target.value = ""; if (fs.length) bulkLots(fs); }} />
         </label>
       </div>
       {step && <div style={{ fontSize: 12, color: C.inkMid }}>{step}</div>}
