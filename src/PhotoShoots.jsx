@@ -1050,7 +1050,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
               writing={writing === g.id} onWrite={() => writeListing(g, null, { fresh: true })} who={who} onReshot={r => reshot(g, r)} onSame={l => mergeInto(g, l)} onLinkLater={() => linkLater(g)} onTakeDown={() => takeDown((detailsRef.current[g.id] || {}).listing_id)} onOpenMerged={() => openMerged(g)} onContinueMerge={() => continueMerge(g)}
-              naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} />
+              naming={naming} listings={allListings} loadListings={loadListings} onSaveStock={(f, id) => saveStock(g, f, id)} onPost={() => startListing(g)} onEditPrice={() => editPrice(g)} />
             {groups[i + 1] && !(isDone(groups[i + 1]) && !unfolded.has(groups[i + 1].id)) && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
@@ -1253,7 +1253,7 @@ function FastPieceCard(props) {
   return <PieceCardMemo {...out} />;
 }
 
-export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", onAddVideo, onWaiveVideo, done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ onEditPrice, noVideo = false, isAdmin = false, videoBusy = "", onAddVideo, onWaiveVideo, done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -1350,13 +1350,14 @@ export function PieceCard({ noVideo = false, isAdmin = false, videoBusy = "", on
               {listed.filter(x => x.price).map(x => {
                 const [main, ...rest] = String(x.price).split(" ");
                 const sub = rest.join(" ").replace(/^·\s*/, "");
-                const box = { minWidth: 150, flex: mob ? "1 1 100%" : "0 1 190px", textDecoration: "none", borderRadius: 10, padding: "8px 11px", background: "#fff", border: `1px solid ${x.live ? C.green : C.amber}55`, color: C.ink, lineHeight: 1.3 };
+                const box = { minWidth: 150, flex: mob ? "1 1 100%" : "0 1 190px", textAlign: "left", fontFamily: "inherit", cursor: onEditPrice ? "pointer" : "default", textDecoration: "none", borderRadius: 10, padding: "8px 11px", background: "#fff", border: `1px solid ${x.live ? C.green : C.amber}55`, color: C.ink, lineHeight: 1.3 };
                 const inner = <>
                   <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: x.live ? C.green : C.amber }}>{x.label}{x.live ? "" : x.queued ? " · in the queue" : " · draft"}</div>
-                  <div style={{ fontSize: 19, fontWeight: 800 }}>{main}</div>
+                  <div style={{ fontSize: 19, fontWeight: 800 }}>{main}{onEditPrice && <span style={{ fontSize: 12, fontWeight: 600, color: C.inkFaint }}> ✎</span>}</div>
                   {sub && <div style={{ fontSize: 11.5, color: C.inkMid }}>{sub}</div>}
                 </>;
-                return x.url ? <a key={x.key} href={x.url} target="_blank" rel="noreferrer" title={`Open it on ${x.label}`} style={box}>{inner}</a> : <div key={x.key} style={box}>{inner}</div>;
+                // A tap changes the price (Sir, 19 Dec 2026); the pills at the top of the card open the listing itself.
+                return onEditPrice ? <button key={x.key} type="button" onClick={onEditPrice} title="Change the prices" style={box}>{inner}</button> : <div key={x.key} style={box}>{inner}</div>;
               })}
             </div>
           )}
