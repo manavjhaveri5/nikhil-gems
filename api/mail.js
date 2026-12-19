@@ -1,3 +1,5 @@
+import { langOf } from "../lib/campaignLang.js";
+import { translateStrings } from "../lib/campaignTranslate.js";
 import { requireUser, adminClient, cronKeyOk, hasStoreSecret } from "../lib/auth.js";
 import { runInboxScan, SCAN_KEY } from "../lib/inbox-scan.js";
 import { outreachSend, outreachCheck, outreachCounts, outreachScan, outreachTick, autoStatus, setAutoSettings, outreachJoinList, outreachDigest } from "../lib/outreach.js";
@@ -5,6 +7,7 @@ import { leadTick, leadStatus } from "../lib/leadFinder.js";
 import { tradeApproved, checkoutFollowup, orderShipped } from "../lib/mailTemplates.js";
 import { approveBuyer, inviteSweep } from "../lib/tradeInvite.js";
 import * as list from "../lib/mailList.js";
+import * as mstats from "../lib/mailStats.js";
 import { sirTelegram } from "../lib/girton.js";
 import * as weekly from "../lib/weekly.js";
 import { reviewTick, buildMail as reviewMail, dueOrders as reviewsDue } from "../lib/reviewAsk.js";
@@ -28,6 +31,13 @@ export default async function handler(req, res) {
     try { await list.recordClick(c, String(req.headers["user-agent"] || "")); } catch (e) { console.error("click", e.message); }
     res.setHeader("Cache-Control", "no-store");
     return res.redirect(302, c.url);
+  }
+  // The 1×1 open-tracking picture in a Gmail campaign (lib/mailStats.js).
+  if (req.query?.action === "o") {
+    const o = mstats.readOpenParams(req.query);
+    if (o) { try { await mstats.recordOpen(o, String(req.headers["user-agent"] || "")); } catch (e) { console.error("open", e.message); } }
+    res.setHeader("Content-Type", "image/gif"); res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).send(mstats.PIXEL_GIF);
   }
   if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
   // The 07:00 IST inbox scan comes from pg_cron with Raj's key; Sir can also run it from Home.
@@ -253,14 +263,16 @@ async function gmail(req, res) {
       const contacts = await list.allContacts();
       const sends = await list.listSends();
       const clicks = await list.clickStats(sends.map(x => x.id)).catch(() => ({}));
+      const opens = await mstats.openStats(sends.map(x => x.id)).catch(() => ({}));
       const engaged = contacts.filter(c => c.status === "subscribed" && list.engagementScore(c) > 0)
         .map(c => ({ id: c.id, name: c.firstName || "", score: list.engagementScore(c), eng: c.eng }))
         .sort((x, y) => y.score - x.score).slice(0, 25);
       const unsubs = contacts.filter(c => c.status === "unsubscribed" || c.status === "bounced")
         .sort((x, y) => String(y.updated || "").localeCompare(String(x.updated || ""))).slice(0, 40)
         .map(c => ({ id: c.id, status: c.status, why: c.unsubVia || c.bounceWhy || "", at: c.unsubAt || c.bouncedAt || c.updated }));
-      return res.json({ ...list.listSummary(contacts), sends: sends.map(x => ({ ...x, clicks: clicks[x.id] || null })), engaged, unsubs, dayCap: list.DAY_CAP, from: list.FROM_EMAIL });
+      return res.json({ ...list.listSummary(contacts), sends: sends.map(x => ({ ...x, clicks: clicks[x.id] || null, opened: opens[x.id] || 0 })), engaged, unsubs, dayCap: list.DAY_CAP, from: list.FROM_EMAIL });
     }
+    if (b.action === "gmail_campaign_stats") return res.json(await mstats.campaignStats(String(b.id || "")));
     if (b.action === "gmail_list_contacts") {
       const q = String(b.q || "").toLowerCase().trim();
       const all = await list.allContacts();
@@ -283,15 +295,26 @@ async function gmail(req, res) {
       // Which product each link is, so a click teaches us what that person liked.
       const links = {};
       for (const p of b.products) for (const u of [p.url, p.video]) if (/^https:\/\//.test(u || "")) links[u] = String(p.title || "").slice(0, 120);
-      return res.json(await list.createSend({ html, style, links, subject: b.subject, preheader: b.preheader, senderName: b.senderName, tags: b.tags || [], excludeTags: b.excludeTags || [], draftId: b.draftId }));
+      // The same email in each buyer's language (lib/campaignLang.js), built from the translated payloads.
+      const variants = {};
+      for (const [l, v] of Object.entries(b.variants && typeof b.variants === "object" ? b.variants : {})) {
+        if (!v || !Array.isArray(v.products)) continue;
+        const vb = { ...b, ...v, lang: l };
+        variants[l] = { html: style === "personal" ? list.buildPersonalHtml(vb) : buildCampaignHtml(vb), subject: vb.subject, preheader: vb.preheader || "" };
+        for (const p of v.products) for (const u of [p.url, p.video]) if (/^https:\/\//.test(u || "")) links[u] = String(b.products.find(x => x.id === p.id)?.title || p.title || "").slice(0, 120);
+      }
+      return res.json(await list.createSend({ html, style, links, subject: b.subject, preheader: b.preheader, senderName: b.senderName, tags: b.tags || [], excludeTags: b.excludeTags || [], draftId: b.draftId, variants }));
     }
+    // A campaign's words in another language, for the Campaign draft's language review.
+    if (b.action === "campaign_translate") return res.json({ dict: await translateStrings(b.strings || [], String(b.lang || "")) });
     if (b.action === "gmail_campaign_preview") {
       const html = list.buildPersonalHtml(b);
-      return res.json({ html: list.fillName(html, { firstName: String(b.sampleName || "Sejal") }).replace(/\[\[unsubscribe_link\]\]/g, "#") });
+      return res.json({ html: list.fillName(html.replace(/\[\[name_sama\]\]/g, `${String(b.sampleName || "Sejal")}様`), { firstName: String(b.sampleName || "Sejal") }).replace(/\[\[unsubscribe_link\]\]/g, "#") });
     }
     if (b.action === "gmail_campaign_audience") {
-      const n = list.audienceOf(await list.allContacts(), b.tags || [], b.excludeTags || []).length;
-      return res.json({ count: n });
+      const people = list.audienceOf(await list.allContacts(), b.tags || [], b.excludeTags || []);
+      const byLang = {}; for (const c of people) { const l = langOf(c); byLang[l] = (byLang[l] || 0) + 1; }
+      return res.json({ count: people.length, byLang });
     }
     if (b.action === "gmail_campaign_test") return res.json(await list.sendTest({ id: b.id, to: b.to }, call));
     if (b.action === "gmail_campaign_batch") return res.json(await list.sendBatch({ id: b.id, start: !!b.start }, call));

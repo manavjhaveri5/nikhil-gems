@@ -1,4 +1,6 @@
 import GmailSend from "./GmailSend.jsx";
+import CampaignLanguages, { missingOf } from "./CampaignLanguages.jsx";
+import { LANGS, stringsOf, translatedPayload } from "../lib/campaignLang.js";
 import { useState, useEffect, useMemo } from "react";
 import { C, mob, FI } from "./lmTheme.js";
 import { loadK, loadKFresh, saveK as saveKV, upsertItemK, upsertVersionedItemK, uid } from "./utils.js";
@@ -182,6 +184,13 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   const [campaignId, setCampaignId] = useState(draft?.omnisendId || "");
   // The Omnisend draft made last, kept after an edit so the final step replaces it rather than adding another.
   const [pushedId, setPushedId] = useState(draft?.omnisendId || "");
+  /* Language versions (lib/campaignLang.js): which are on, the translations
+     (English line → translated line, kept in the draft), and the Omnisend
+     campaign made for each language. */
+  const [langOn, setLangOn] = useState(() => ds.langOn || { ja: true });
+  const [tr, setTr] = useState(() => ds.tr || {});
+  const [langCampaigns, setLangCampaigns] = useState(() => draft?.omnisendLang || {});
+  const [gmailFields, setGmailFields] = useState({});
   const [testTo, setTestTo] = useState("");
   const [testedOk, setTestedOk] = useState(false);
   const [busy, setBusy] = useState("");
@@ -469,11 +478,18 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   const pickedLots = lots.filter(l => lotSel.has(l.id));
   const products = [...chosen.flatMap(toProducts), ...pickedLots.map(lotToProduct)];
   const payloadBase = () => ({ brand, heading, intro, products, ...design });
+  // Every line a buyer reads, the Gmail note included, for the language versions.
+  const langStrings = stringsOf({ ...payloadBase(), subject, preheader, ...gmailFields });
+  const langsReady = Object.keys(LANGS).filter(l => langOn[l]);
+  const langMissing = langsReady.filter(l => missingOf(langStrings, tr[l]).length);
+  const langPayload = (l, extra = {}) => translatedPayload({ ...payloadBase(), subject, preheader, ...extra }, tr[l] || {}, l);
 
   const toggle = id => setSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const toggleDeal = id => { setDeals(d => { const n = new Set(d); n.has(id) ? n.delete(id) : n.add(id); return n; }); invalidate(); };
   // Any edit invalidates the draft that's already in Omnisend.
   const invalidate = () => { setCampaignId(""); setTestedOk(false); };
+  /* After an edit the language campaigns in Omnisend are out of date too; they
+     stay recorded so the next Final deletes them (like pushedId). */
   // Any design change invalidates the draft already sitting in Omnisend.
   const setD = (k, v) => { setDesign(d => ({ ...d, [k]: v })); invalidate(); };
 
@@ -484,7 +500,8 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     id: draftId, name: CAMPAIGN_NAME, subject, count: sel.size + lotSel.size, status: "draft",
     createdAt: draft?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString(),
     omnisendId: pushedId || "",
-    state: { sel: [...sel], deals: [...deals], overrides, source, brand, heading, subject, preheader, intro, senderName, senderEmail, priceMode, design, segIds: [...segIds], lotSel: [...lotSel] },
+    omnisendLang: langCampaigns,
+    state: { sel: [...sel], deals: [...deals], overrides, source, brand, heading, subject, preheader, intro, senderName, senderEmail, priceMode, design, segIds: [...segIds], lotSel: [...lotSel], langOn, tr },
     ...extra,
   });
   const sent = useState({ v: draft?.status === "sent" })[0];
@@ -502,10 +519,15 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
     if (firstRun.v) { firstRun.v = false; return; } // opening isn't a change
     const t = setTimeout(() => saveDraft(), 1500);
     return () => clearTimeout(t);
-  }, [sel, deals, overrides, brand, heading, subject, preheader, intro, senderName, senderEmail, priceMode, design, segIds, lotSel, pushedId]);
+  }, [sel, deals, overrides, brand, heading, subject, preheader, intro, senderName, senderEmail, priceMode, design, segIds, lotSel, pushedId, langOn, tr, langCampaigns]);
 
   const saveAndClose = async () => { await saveDraft(); onClose(); };
 
+  const previewLang = async l => {
+    setBusy("preview"); setErr("");
+    try { const d = await post({ action: "preview", ...langPayload(l) }); setPreviewHtml(d.html || ""); }
+    catch (e) { setErr(e.message); } finally { setBusy(""); }
+  };
   const doPreview = async () => {
     setBusy("preview"); setErr("");
     try { const d = await post({ action: "preview", ...payloadBase() }); setPreviewHtml(d.html || ""); }
@@ -515,22 +537,46 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   const doCreate = async () => {
     setBusy("create"); setErr("");
     try {
+      if (langMissing.length) throw new Error(`Translate the ${langMissing.map(l => LANGS[l].label).join(", ")} version first (Languages, below) — or untick it`);
       if (pushedId && pushedId !== campaignId) await post({ action: "delete_campaign", campaignId: pushedId }).catch(() => {});
+      for (const id of Object.values(langCampaigns)) if (id) await post({ action: "delete_campaign", campaignId: id }).catch(() => {});
       await post({ action: "sync_products", products: products.filter(p => !p.isLot && !p.noSync) }).catch(() => {}); // catalog sync is best-effort
+      /* Each language's subscribers are tagged in Omnisend and put in a
+         segment; the English campaign leaves that segment out. */
+      const segOf = {};
+      for (const l of langsReady) {
+        for (let i = 0; i < 60; i++) {
+          const r = await post({ action: "lang_prepare", lang: l });
+          if (r.segmentId) { segOf[l] = r.segmentId; break; }
+          showToast?.(`Marking ${LANGS[l].label} subscribers in Omnisend… ${r.total - r.todo} of ${r.total}`);
+        }
+        if (!segOf[l]) throw new Error(`Couldn't get the ${LANGS[l].label} subscribers ready in Omnisend`);
+      }
       const d = await post({
         action: "create_campaign", ...payloadBase(),
         // Omnisend's campaign name is internal-only; the date alone is how the
         // list has always been labelled there.
         name: CAMPAIGN_NAME, subject, preheader, senderName, senderEmail: senderEmail || undefined,
-        segmentIds: [...segIds],
+        segmentIds: [...segIds], excludeSegmentIds: Object.values(segOf),
       });
+      const made = {};
+      for (const l of langsReady) {
+        const lp = langPayload(l);
+        const x = await post({ action: "create_campaign", ...lp, name: `${CAMPAIGN_NAME} (${LANGS[l].label})`, senderName, senderEmail: senderEmail || undefined, segmentIds: [segOf[l]] });
+        made[l] = x.campaignId;
+      }
+      setLangCampaigns(made);
       setCampaignId(d.campaignId); setPushedId(d.campaignId); setTestedOk(false);
-      showToast?.("✓ In Omnisend — send yourself a test, then send to the list");
+      showToast?.(langsReady.length ? `✓ In Omnisend — English + ${langsReady.map(l => LANGS[l].label).join(", ")}. Send yourself a test, then send` : "✓ In Omnisend — send yourself a test, then send to the list");
     } catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
   const doTest = async () => {
     setBusy("test"); setErr("");
-    try { await post({ action: "test_email", campaignId, emails: [testTo] }); setTestedOk(true); showToast?.(`✓ Test sent to ${testTo}`); }
+    try {
+      await post({ action: "test_email", campaignId, emails: [testTo] });
+      for (const id of Object.values(langCampaigns)) if (id) await post({ action: "test_email", campaignId: id, emails: [testTo] });
+      setTestedOk(true); showToast?.(`✓ Test${Object.keys(langCampaigns).length ? "s (every language)" : ""} sent to ${testTo}`);
+    }
     catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
   /* A send is the only thing that marks a listing as mailed — a draft or a test
@@ -567,12 +613,16 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
   };
 
   const doSend = async () => {
-    const audience = segIds.size ? `${segIds.size} segment(s)` : "ALL subscribers";
+    const audience = (segIds.size ? `${segIds.size} segment(s)` : "ALL subscribers") + (Object.keys(langCampaigns).length ? ` (${Object.keys(langCampaigns).map(l => LANGS[l]?.label).join(", ")} subscribers get their own language)` : "");
     if (!window.confirm(`Send "${subject}" to ${audience}?\n\nThis emails real people and cannot be undone.`)) return;
     if (window.prompt('Type SEND to confirm:') !== "SEND") { showToast?.("Cancelled — nothing sent"); return; }
     setBusy("send"); setErr("");
     try {
       await post({ action: "send", campaignId, confirm: "SEND" });
+      for (const [l, id] of Object.entries(langCampaigns)) if (id) {
+        try { await post({ action: "send", campaignId: id, confirm: "SEND" }); }
+        catch (e) { showToast?.(`⚠ English sent, but the ${LANGS[l]?.label || l} one failed: ${e.message} — send it from Omnisend`, 12000); }
+      }
       showToast?.("📣 Campaign sent");
       await saveDraft({ status: "sent", sentAt: new Date().toISOString(), omnisendId: campaignId }).catch(() => {});
       try { await recordSend(); showToast?.(`✓ ${chosen.length + pickedLots.length} piece(s) marked as sent`); }
@@ -1032,6 +1082,8 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
               </div>
             )}
 
+            <CampaignLanguages strings={langStrings} tr={tr} setTr={setTr} on={langOn} setOn={setLangOn} onPreview={previewLang} invalidate={invalidate} showToast={showToast} />
+
             {/* Draft → test → send. Each step gates the next.
                 Audience sits here rather than up in the copy: who it goes to is a
                 decision made at the point of sending, not while writing. */}
@@ -1076,6 +1128,8 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
               </div>
             </div>
             <GmailSend payload={payloadBase} subject={subject} preheader={preheader} senderName={senderName} draftId={draftId}
+              onFields={setGmailFields} langMissing={langMissing.map(l => LANGS[l].label)}
+              variants={extra => Object.fromEntries(langsReady.map(l => [l, langPayload(l, extra)]))}
               testTo={testTo} setTestTo={setTestTo} showToast={showToast} ready={!!products.length && !!subject && !!senderName}
               onDone={async id => {
                 await saveDraft({ status: "sent", sentAt: new Date().toISOString(), gmailSendId: id }).catch(() => {});

@@ -65,7 +65,7 @@ const STYLES = [
   ["catalogue", "🗞 Designed catalogue", "The designed email above, as built. Gmail usually files it under Promotions."],
 ];
 
-export default function GmailSend({ payload, subject, preheader, senderName, draftId, testTo, setTestTo, onDone, showToast, ready }) {
+export default function GmailSend({ payload, subject, preheader, senderName, draftId, testTo, setTestTo, onDone, showToast, ready, onFields, variants, langMissing = [] }) {
   const [summary, setSummary] = useState(null);
   const [tags, setTags] = useState(() => new Set());
   const [count, setCount] = useState(null);
@@ -83,6 +83,9 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
   const m = mob();
   const personal = style === "personal";
   const extra = () => personal ? { style, note, ask, signoff } : { style };
+  const [byLang, setByLang] = useState(null);
+  // The note's words go into the language versions' translation too.
+  useEffect(() => { onFields?.(personal ? { note, ask, signoff } : {}); }, [personal, note, ask, signoff]);
 
   useEffect(() => {
     mailApi({ action: "gmail_list_summary" }).then(s => {
@@ -95,7 +98,7 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
     mailApi({ action: "gmail_campaign_audience", tags: [...tags] }).then(d => setCount(d.count)).catch(() => setCount(null));
   }, [summary, tags]);
 
-  const nowSig = JSON.stringify([payload(), subject, preheader, senderName, [...tags].sort(), extra()]);
+  const nowSig = JSON.stringify([payload(), subject, preheader, senderName, [...tags].sort(), extra(), variants?.(extra()) || {}]);
   const stale = sendId && sig !== nowSig && !prog;
   const { running, run, stop } = useGmailRunner({
     onProgress: setProg,
@@ -106,14 +109,16 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
   const create = async () => {
     setBusy("create"); setErr("");
     try {
-      const d = await mailApi({ action: "gmail_campaign_create", ...payload(), ...extra(), subject, preheader, senderName, tags: [...tags], draftId });
-      setSendId(d.id); setSig(nowSig); setTested(false); setProg(null);
-      showToast?.(`✓ Ready for ${d.total} people — send yourself a test`);
+      if (langMissing.length) throw new Error(`Translate the ${langMissing.join(", ")} version first (Languages, above) — or untick it`);
+      const d = await mailApi({ action: "gmail_campaign_create", ...payload(), ...extra(), subject, preheader, senderName, tags: [...tags], draftId, variants: variants?.(extra()) || {} });
+      setSendId(d.id); setSig(nowSig); setTested(false); setProg(null); setByLang(d.byLang || null);
+      const split = d.byLang && Object.keys(d.byLang).length > 1 ? ` (${Object.entries(d.byLang).map(([l, n]) => `${n} ${l === "en" ? "English" : l === "ja" ? "Japanese" : l}`).join(", ")})` : "";
+      showToast?.(`✓ Ready for ${d.total} people${split} — send yourself a test`);
     } catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
   const test = async () => {
     setBusy("test"); setErr("");
-    try { await mailApi({ action: "gmail_campaign_test", id: sendId, to: testTo }); setTested(true); showToast?.(`✓ Gmail test sent to ${testTo}`); }
+    try { await mailApi({ action: "gmail_campaign_test", id: sendId, to: testTo }); setTested(true); showToast?.(`✓ Gmail test sent to ${testTo}${byLang && Object.keys(byLang).length > 1 ? " — one per language" : ""}`); }
     catch (e) { setErr(e.message); } finally { setBusy(""); }
   };
   const showPreview = async () => {

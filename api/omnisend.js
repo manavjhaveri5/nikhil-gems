@@ -1,3 +1,4 @@
+import { ui, dateLineFor, LANGS, langOf } from "../lib/campaignLang.js";
 import { requireUser } from "../lib/auth.js";
 // Omnisend — build a "new products" mailer straight from ERP listings.
 //
@@ -74,7 +75,7 @@ const esc = s => String(s ?? "")
   .replace(/[^\x00-\x7F]/gu, c => `&#${c.codePointAt(0)};`);
 
 /* Omnisend fills these placeholders per contact at send time. */
-const UNSUB = color => `<a href="[[unsubscribe_link]]" style="color:${color};text-decoration:underline;">Unsubscribe</a> | <a href="[[preference_link]]" style="color:${color};text-decoration:underline;">Email preferences</a>`;
+const UNSUB = (color, lang) => `<a href="[[unsubscribe_link]]" style="color:${color};text-decoration:underline;">${ui(lang).unsub}</a> | <a href="[[preference_link]]" style="color:${color};text-decoration:underline;">${ui(lang).prefs}</a>`;
 
 const qs = o => Object.entries(o)
   .filter(([, v]) => v !== "" && v != null)
@@ -220,8 +221,9 @@ function buildEditorialHtml({
   dateLine, bannerImage, priceSuffix, tradeEyebrow, tradeLine, tradeButton, tradeUrl,
   instagramUrl, addressLine,
   promoRibbon, promoTitle, promoSubtitle, promoNote, promoBadges, promoColor,
-  productColumns, shipIcon, shipTitle, shipNote, logoWidth,
+  productColumns, shipIcon, shipTitle, shipNote, logoWidth, lang = "en",
 }) {
+  const T = ui(lang);
   const A = hex(accent, "#9a6200");
   const INK = hex(ink, "#1a1308");
   const PAGE = hex(pageBg, "#e5e6e6");
@@ -254,12 +256,12 @@ function buildEditorialHtml({
     return `
       <td width="${cols === 1 ? "100%" : "50%"}" align="center" valign="top" style="padding:0 ${cols === 1 ? 0 : 8}px 30px;font-family:${F.body};">
         ${link ? `<a href="${link}" style="text-decoration:none;">${img}</a>` : img}
-        ${p.isLot ? `<div style="font-size:9.5px;letter-spacing:1.5px;color:${A};padding-top:12px;">LOT</div>` : ""}
+        ${p.isLot ? `<div style="font-size:9.5px;letter-spacing:1.5px;color:${A};padding-top:12px;">${T.lot}</div>` : ""}
         <div style="font-size:12.5px;color:${INK};padding-top:${p.isLot ? 3 : 12}px;line-height:1.5;">${esc(p.title)}</div>
         ${showMeta && p.meta ? `<div style="font-size:12px;color:${MUTED};padding-top:5px;">${esc(p.meta)}</div>` : ""}
         ${showPrice && p.price ? `<div style="font-size:12.5px;color:${INK};padding-top:5px;white-space:nowrap;">${esc(p.price)}${priceSuffix ? ` ${esc(priceSuffix)}` : ""}</div>` : ""}
         ${(showCta || p.video) && link ? `<div style="padding-top:12px;">
-          <a href="${link}" style="display:inline-block;border:1px solid ${INK};color:${INK};text-decoration:none;font-size:10px;letter-spacing:.5px;padding:7px 15px;">${p.video ? "WATCH THE VIDEO" : esc(ctaLabel)}</a>
+          <a href="${link}" style="display:inline-block;border:1px solid ${INK};color:${INK};text-decoration:none;font-size:10px;letter-spacing:.5px;padding:7px 15px;">${p.video ? T.watch : esc(ctaLabel)}</a>
         </div>` : ""}
       </td>`;
   };
@@ -311,7 +313,7 @@ function buildEditorialHtml({
       </table>
     </td></tr>` : "";
 
-  const stamp = dateLine === false ? "" : (dateLine || todayLine());
+  const stamp = dateLine === false ? "" : (dateLine || dateLineFor(lang) || todayLine());
 
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -342,11 +344,11 @@ function buildEditorialHtml({
           now require [[unsubscribe_link]] in the content, so every template
           carries its own, via UNSUB below. */""}
     ${(url(instagramUrl) || addressLine || footer) ? `<tr><td align="center" style="padding:0 30px 30px;font-family:${F.body};font-size:11px;line-height:1.7;color:${MUTED};">
-      ${url(instagramUrl) ? `<div style="padding-bottom:10px;"><a href="${url(instagramUrl)}" style="color:${A};text-decoration:none;font-size:10.5px;letter-spacing:1.5px;text-transform:uppercase;">Instagram</a></div>` : ""}
+      ${url(instagramUrl) ? `<div style="padding-bottom:10px;"><a href="${url(instagramUrl)}" style="color:${A};text-decoration:none;font-size:10.5px;letter-spacing:1.5px;text-transform:uppercase;">${T.instagram}</a></div>` : ""}
       ${addressLine ? `<div>${esc(addressLine).replace(/\n/g, "<br>")}</div>` : ""}
       ${footer ? `<div style="padding-top:6px;">${esc(footer).replace(/\n/g, "<br>")}</div>` : ""}
     </td></tr>` : ""}
-    <tr><td align="center" style="padding:0 30px 30px;font-family:${F.body};font-size:11px;line-height:1.7;color:${MUTED};">${UNSUB(MUTED)}</td></tr>
+    <tr><td align="center" style="padding:0 30px 30px;font-family:${F.body};font-size:11px;line-height:1.7;color:${MUTED};">${UNSUB(MUTED, lang)}</td></tr>
   </table>
 </td></tr></table>
 </body></html>`;
@@ -366,7 +368,9 @@ export function buildCampaignHtml({
   instagramUrl = "", addressLine = "",
   promoRibbon = "", promoTitle = "", promoSubtitle = "", promoNote = "", promoBadges = "", promoColor = "",
   productColumns = 2, shipIcon = "", shipTitle = "", shipNote = "", logoWidth = 150,
+  lang = "en",
 } = {}) {
+  const T = ui(lang);
   if (layout === "editorial") {
     return buildEditorialHtml({
       brand, heading, intro, products, ctaLabel, footer, accent, ink, pageBg, cardBg, font,
@@ -374,7 +378,7 @@ export function buildCampaignHtml({
       dateLine, bannerImage, priceSuffix, tradeEyebrow, tradeLine, tradeButton, tradeUrl,
       instagramUrl, addressLine,
       promoRibbon, promoTitle, promoSubtitle, promoNote, promoBadges, promoColor,
-      productColumns, shipIcon, shipTitle, shipNote, logoWidth,
+      productColumns, shipIcon, shipTitle, shipNote, logoWidth, lang,
     });
   }
   const cols = +columns === 1 ? 1 : 2;
@@ -405,7 +409,7 @@ export function buildCampaignHtml({
         <div style="font-size:${cols === 1 ? 18 : 15}px;font-weight:700;color:${INK};margin:10px 0 2px;line-height:1.3;">${wrap(esc(p.title))}</div>
         ${showMeta && p.meta ? `<div style="font-size:12px;color:#8a7f6d;margin-bottom:4px;">${esc(p.meta)}</div>` : ""}
         ${showPrice && p.price ? `<div style="font-size:14px;font-weight:700;color:${A};">${esc(p.price)}</div>` : ""}
-        ${(showCta || p.video) && link ? `<div style="margin-top:8px;"><a href="${link}" style="${cta}${ctaPad}text-decoration:${ctaStyle === "link" ? "underline" : "none"};font-size:12px;font-weight:700;">${p.video ? "Watch the video" : esc(ctaLabel)}</a></div>` : ""}
+        ${(showCta || p.video) && link ? `<div style="margin-top:8px;"><a href="${link}" style="${cta}${ctaPad}text-decoration:${ctaStyle === "link" ? "underline" : "none"};font-size:12px;font-weight:700;">${p.video ? T.watchSmall : esc(ctaLabel)}</a></div>` : ""}
       </td>`;
   };
 
@@ -438,7 +442,7 @@ export function buildCampaignHtml({
     </td></tr>
     <tr><td style="padding:16px 24px 26px;font-family:${F.body};font-size:11px;line-height:1.6;color:#8a7f6d;text-align:center;border-top:1px solid ${tint(A, 0.85)};">
       ${footer ? `${esc(footer).replace(/\n/g, "<br>")}<br><br>` : ""}
-      You're receiving this because you subscribed to ${esc(brand)}.<br>${UNSUB("#8a7f6d")}
+      ${esc(T.receiving(brand))}<br>${UNSUB("#8a7f6d", lang)}
     </td></tr>
   </table>
 </td></tr></table>
@@ -672,6 +676,38 @@ export default async function handler(req, res) {
       return res.json({ ok: true, email, eventName });
     }
 
+    /* Get Omnisend ready to send a language version (lib/campaignLang.js):
+       every subscriber whose language it is gets that language's tag (a
+       chunk per call — the page calls again until done), and a segment on the
+       tag is made once. Contacts not in Omnisend are never created here.
+       Returns { total, todo, segmentId }. */
+    if (action === "lang_prepare") {
+      const L = LANGS[body.lang];
+      if (!L) return res.status(400).json({ error: "Which language?" });
+      const { allContacts } = await import("../lib/mailList.js");
+      const people = (await allContacts()).filter(c => c.status === "subscribed" && langOf(c) === body.lang);
+      const todo = people.filter(c => !(c.tags || []).some(t => String(t).toLowerCase() === L.omniTag));
+      const errors = [];
+      for (const c of todo.slice(0, 15)) {
+        const r = await tagContact({ email: c.id, addTags: [L.omniTag], createIfMissing: false, source: "erp" });
+        if (r.status !== 200 && r.status !== 404) errors.push(`${c.id}: ${r.body?.error || r.status}`);
+      }
+      const left = Math.max(0, todo.length - 15);
+      let segmentId = "";
+      if (!left) {
+        const segs = await omni("GET", "/segments?limit=50");
+        const rows = segs.data?.segments || segs.data?.data || (Array.isArray(segs.data) ? segs.data : []);
+        const hit = rows.find(x => (x.name || "") === L.segmentName);
+        segmentId = hit ? (hit.segmentID || hit.segmentId || hit.id) : "";
+        if (!segmentId) {
+          const made = await omni("POST", "/segments", { name: L.segmentName, conditionGroups: [{ conditions: [{ entity: "contact", junction: "or", filters: [{ operator: "anyOf", property: "tags", value: [L.omniTag] }] }] }] });
+          if (!made.ok) return res.status(made.status || 400).json({ error: `Couldn't make the ${L.label} segment in Omnisend: ${made.error}` });
+          segmentId = pickId(made.data) || made.data?.segmentID || "";
+        }
+      }
+      return res.json({ ok: true, total: people.length, todo: left, segmentId, errors });
+    }
+
     /* Preview only — render the same HTML the campaign would use. */
     if (action === "preview") {
       return res.json({ ok: true, html: buildCampaignHtml(body) });
@@ -728,7 +764,7 @@ export default async function handler(req, res) {
             ...(preheader ? { preheader: String(preheader).slice(0, 250) } : {}),
           },
         },
-        ...(segmentIds.length ? { audience: { includedSegmentIDs: segmentIds } } : {}),
+        ...(segmentIds.length || body.excludeSegmentIds?.length ? { audience: { includedSegmentIDs: segmentIds, ...(body.excludeSegmentIds?.length ? { excludedSegmentIDs: body.excludeSegmentIds } : {}) } } : {}),
       };
       const c = await omni("POST", "/campaigns", campaign);
       if (!c.ok) return res.status(c.status || 400).json({ error: `Campaign create failed: ${c.error}` });
