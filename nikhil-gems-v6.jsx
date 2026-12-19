@@ -12,7 +12,7 @@ const loadCSVInvoices = () => import("./src/csvInvoicesData.js").then(m => m.CSV
 const loadCSVBuyers   = () => import("./src/csvBuyersData.js").then(m => m.CSV_BUYERS);
 import { KEYS, CAL_KEY, CURRENCIES, UNITS, GSTS, DEFAULT_MARKETS, PRODUCT_TYPES, ACCT_CATS, SHAPES, SHAPE_TO_PRODUCT_TYPE, DEFAULT_EXP_CATS, PIE_COLORS, DEFAULT_STONES, EARTH_LOGO_URL } from "./src/constants.js";
 import { isLotCard, computeLotPrice, computeLotStatus, buildLotSync, resolveLotKg, resolveLotPcs, resolvePrimaryQty, lotQtyPairs, lotBasisFor, LOT_RATE_BASES, buildLotVariants, LOT_SPLITS, DEFAULT_LOT_TEMPLATE } from "./lib/lotPricing.js";
-import { mob, uid, today, fmtDate, daysSince, inr, pct, calcGST, lineBase, lineTotal, billTotal, billSubtotal, billGST, loadK, loadKFresh, saveK, readCache, useDark, useDebounce, onCacheRefresh, useLiveK, logActivity, subscribeActivity, syncOfflineQueue, getOfflineQueueCount, upsertItemK, deleteItemK, upsertVersionedItemK, deleteVersionedItemK, isConflictError } from "./src/utils.js";
+import { mob, uid, today, fmtDate, daysSince, inr, pct, calcGST, lineBase, lineTotal, billTotal, billSubtotal, billGST, loadK, loadKFresh, saveK, readCache, useDark, useDebounce, onCacheRefresh, useLiveK, logActivity, subscribeActivity, syncOfflineQueue, getOfflineQueueCount, upsertItemK, deleteItemK, upsertVersionedItemK, deleteVersionedItemK, isConflictError, saveManyK } from "./src/utils.js";
 import { LanguageProvider, useT, useTFmt, useLang } from "./src/languageContext.jsx";
 import { createSheet, buildXlsx } from "./src/xlsxWriter.js";
 import { C, FI, CI, Tag, Field, Toast, TypeBadge, StatusBadge, MarketTag } from "./src/ui.jsx";
@@ -28,7 +28,8 @@ import { nextLocation } from "./src/listingChannels.js";
 import MonthPicker from "./src/MonthPicker.jsx";
 import AtyStockView from "./src/AtyStock.jsx";
 import NgStockBook from "./src/NgStockBook.jsx";
-import { reviewBillBeforeSave, saveBillK, takeMiscBillNumber } from "./src/billSave.js";
+import { reviewBillBeforeSave, saveBillK, takeMiscBillNumber, ensureVendorK } from "./src/billSave.js";
+import { billsOfVendor, vendorForName, mergeVendorRecords } from "./lib/billRules.js";
 import { requestAtyStockRebuild } from "./src/atyStockSync.js";
 import { isToAtyahara } from "./src/atyStock.js";
 import GmailFinder from "./src/GmailFinder.jsx";
@@ -2010,12 +2011,61 @@ function VendorsApp({onHome,startVendor}){
       });
   },[company]);
   const blank={id:uid(),name:"",companyName:"",gstin:"",pan:"",location:"",country:"India",contact:"",email:"",notes:"",files:[]};
-  const saveVendor=async v=>{const list=[v,...vendors.filter(x=>x.id!==v.id)];setVendors(list);await saveK(KEYS.vendors,list);showToast("Vendor saved");setForm(null);};
-  const deleteVendor=async id=>{const list=vendors.filter(x=>x.id!==id);setVendors(list);await saveK(KEYS.vendors,list);setSelected(null);};
+  /* Nikhil Gems: a bill is tied to its vendor by vendorId (lib/billRules.js), so a
+     rename takes the bills along, a vendor with bills cannot be deleted, and a
+     rename or merge is one save of every list it touches. Other companies are as before. */
+  const isNgVend=company==="ng";
+  const lcv=x=>String(x||"").trim().toLowerCase();
+  const billsOf=v=>isNgVend?billsOfVendor(purchases,v,vendors):purchases.filter(p=>p.supplier?.toLowerCase()===v.name?.toLowerCase());
+  const saveVendor=async v=>{
+    const prev=vendors.find(x=>x.id===v.id);
+    if(isNgVend){
+      const twin=vendors.find(x=>x.id!==v.id&&lcv(x.name)===lcv(v.name));
+      if(twin&&(!prev||lcv(prev.name)!==lcv(v.name))){alert(`There is already a vendor called ${twin.name}.\n\nTo join the two, open one of them and use Merge.`);return;}
+    }
+    if(isNgVend&&prev&&String(prev.name||"").trim()!==String(v.name||"").trim()){
+      const clean={...v,name:String(v.name||"").trim()};
+      const billIds=new Set(billsOfVendor(purchases,prev,vendors).map(b=>b.id));
+      const expIds=new Set(expenses.filter(e=>e.vendorId===v.id||(e.party&&lcv(e.party)===lcv(prev.name))).map(e=>e.id));
+      const editBills=list=>list.map(b=>b&&billIds.has(b.id)?{...b,supplier:clean.name,vendorId:clean.id}:b);
+      const editExp=list=>list.map(e=>e&&expIds.has(e.id)?{...e,party:clean.name,vendorId:clean.id}:e);
+      try{
+        await saveManyK([{key:KEYS.vendors,upserts:[clean]},...(billIds.size?[{key:KEYS.purchases,edit:editBills}]:[]),...(expIds.size?[{key:KEYS.expenses,edit:editExp}]:[])]);
+      }catch(e){alert("The vendor was not saved.\n\n"+(e?.message||e));return;}
+      setVendors(vendors.map(x=>x.id===clean.id?clean:x));setPurchases(editBills(purchases));setExpenses(editExp(expenses));
+      showToast(billIds.size?`Vendor saved · ${billIds.size} bill${billIds.size!==1?"s":""} now under ${clean.name}`:"Vendor saved");setForm(null);
+      return;
+    }
+    const list=[v,...vendors.filter(x=>x.id!==v.id)];setVendors(list);await saveK(KEYS.vendors,list);showToast("Vendor saved");setForm(null);
+  };
+  const deleteVendor=async id=>{
+    const gone=vendors.find(x=>x.id===id);
+    if(isNgVend&&gone){
+      const n=billsOfVendor(purchases,gone,vendors).length;
+      if(n){alert(`${gone.name} has ${n} bill${n!==1?"s":""} or order${n!==1?"s":""}, so it cannot be deleted.\n\nIf it is a duplicate, open it and use Merge to join it with the other vendor.`);return;}
+    }
+    const list=vendors.filter(x=>x.id!==id);setVendors(list);await saveK(KEYS.vendors,list);setSelected(null);
+  };
   const handleMerge=async(sourceId,targetId)=>{
   const source=vendors.find(v=>v.id===sourceId);
   const target=vendors.find(v=>v.id===targetId);
   if(!source||!target)return;
+  if(isNgVend){
+    const billIds=new Set(billsOfVendor(purchases,source,vendors).map(b=>b.id));
+    const expIds=new Set(expenses.filter(e=>e.vendorId===sourceId||(e.party&&lcv(e.party)===lcv(source.name))).map(e=>e.id));
+    const txnIds=new Set(finTxns.filter(t=>t?.classifiedRef?.vendorId===sourceId).map(t=>t.id));
+    const merged=mergeVendorRecords(target,source);
+    const editBills=list=>list.map(b=>b&&billIds.has(b.id)?{...b,supplier:target.name,vendorId:target.id}:b);
+    const editExp=list=>list.map(e=>e&&expIds.has(e.id)?{...e,party:target.name,vendorId:target.id}:e);
+    const editTxns=list=>list.map(t=>t&&txnIds.has(t.id)?{...t,classifiedRef:{...t.classifiedRef,vendorId:target.id,...(t.classifiedRef.vendorName?{vendorName:target.name}:{})}}:t);
+    try{
+      await saveManyK([{key:KEYS.vendors,upserts:[merged],deletes:[sourceId]},...(billIds.size?[{key:KEYS.purchases,edit:editBills}]:[]),...(expIds.size?[{key:KEYS.expenses,edit:editExp}]:[]),...(txnIds.size?[{key:vk.transactions,edit:editTxns}]:[])]);
+    }catch(e){alert("The vendors were not merged.\n\n"+(e?.message||e));return;}
+    setVendors(vendors.filter(v=>v.id!==sourceId).map(v=>v.id===targetId?merged:v));setPurchases(editBills(purchases));setExpenses(editExp(expenses));setFinTxns(editTxns(finTxns));
+    setSelected(merged);setMerging(false);setMergeTargetId("");
+    showToast(`Merged into ${target.name} — ${billIds.size} bill${billIds.size!==1?"s":""} moved`);
+    return;
+  }
   // Reassign purchases
   const newPurch=purchases.map(p=>p.supplier?.toLowerCase()===source.name.toLowerCase()?{...p,supplier:target.name,vendorId:target.id}:p);
   // Reassign expenses
@@ -2046,7 +2096,7 @@ function VendorsApp({onHome,startVendor}){
 
   if(selected){
     const nm=selected.name?.toLowerCase()||"";
-    const txns=purchases.filter(p=>p.supplier?.toLowerCase()===nm);
+    const txns=billsOf(selected);
     const vendExp=expenses.filter(e=>e.vendorId===selected.id||(e.party&&e.party.toLowerCase()===nm));
     const bills=txns.filter(p=>p.type==="bill");
     const totalBilled=bills.reduce((a,p)=>a+(+p.totalAmount||0),0);
@@ -2086,7 +2136,7 @@ function VendorsApp({onHome,startVendor}){
           <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.45)",zIndex:1000,display:"flex",alignItems:mob?"flex-end":"center",justifyContent:"center",padding:mob?0:16}} onClick={e=>{if(e.target===e.currentTarget){setMerging(false);setMergeTargetId("");}}}>
             <div style={{background:C.bg,border:mob?"none":`1.5px solid ${C.border}`,borderRadius:mob?"12px 12px 0 0":12,padding:"22px 24px",width:mob?"calc(100vw - 32px)":"480px",maxHeight:"90vh",overflowY:"auto",boxShadow:"0 20px 60px rgba(0,0,0,.25)"}}>
               <div style={{fontFamily:"'Cormorant Garamond',Georgia,serif",fontSize:18,fontWeight:600,marginBottom:4}}>Merge Vendor</div>
-              <div style={{fontSize:12,color:C.inkFaint,marginBottom:16}}>All bills and expenses from <strong>{selected.name}</strong> will be moved to the selected vendor. <strong>{selected.name}</strong> will be deleted.</div>
+              <div style={{fontSize:12,color:C.inkFaint,marginBottom:16}}>All bills and expenses from <strong>{selected.name}</strong> will be moved to the selected vendor. <strong>{selected.name}</strong> will be deleted.{isNgVend&&(+selected.creditBalance||0)>0?<> Its advance balance of <strong>{inr(+selected.creditBalance)}</strong> is added to the selected vendor.</>:null}</div>
               <div style={{fontSize:9,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.7,marginBottom:5}}>Merge into</div>
               <select value={mergeTargetId} onChange={e=>setMergeTargetId(e.target.value)} style={{width:"100%",background:C.surface,border:`1.5px solid ${C.border}`,color:C.ink,borderRadius:6,padding:"8px 10px",fontSize:13,fontFamily:"inherit",marginBottom:16}}>
                 <option value="">— Select vendor —</option>
@@ -2445,7 +2495,7 @@ function VendorsApp({onHome,startVendor}){
             </div>
           )}
           {vendors.length===0?(<div style={{background:C.surface,border:`1.5px solid ${C.border}`,borderRadius:9,padding:"48px 0",textAlign:"center"}}><div style={{fontSize:28,marginBottom:8,opacity:.2}}>🏢</div><p style={{fontSize:13,color:C.inkMid}}>No vendors yet · auto-created when bills are added</p></div>):(()=>{
-            const txnsForV=v=>purchases.filter(p=>p.supplier?.toLowerCase()===v.name?.toLowerCase());
+            const txnsForV=billsOf;
             let sorted=[...vendors];
             if(vendorSearch)sorted=sorted.filter(v=>(v.name||"").toLowerCase().includes(vendorSearch.toLowerCase())||(v.location||"").toLowerCase().includes(vendorSearch.toLowerCase()));
             if(vendorSort==="az"||(!vendorSearch&&vendorSort!=="za"&&vendorSort!=="unpaid"&&vendorSort!=="txns"))sorted.sort((a,b)=>(a.name||"").localeCompare(b.name||""));
@@ -10288,12 +10338,20 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
 
   const nextPO=useCallback(()=>{const n=purchases.filter(p=>p.type==="po").length+1;return `PO/${new Date().getFullYear()}/${String(n).padStart(3,"0")}`;},[purchases]);
 
-  const upsertVendor=useCallback(async(name,extra={})=>{
-    if(!name?.trim())return;
-    const existing=vendors.find(v=>v.name.toLowerCase()===name.toLowerCase());
-    if(existing){const upd={...existing};let changed=false;["gstin","location","country","contact"].forEach(k=>{if(extra[k]&&!existing[k]){upd[k]=extra[k];changed=true;}});if(changed){const list=[upd,...vendors.filter(v=>v.id!==existing.id)];setVendors(list);await saveK(KEYS.vendors,list);}}
-    else{const nv={id:uid(),name:name.trim(),gstin:extra.gstin||"",location:extra.location||"",country:extra.country||"",contact:extra.contact||"",email:"",notes:"",addedFrom:"purchase"};const list=[nv,...vendors];setVendors(list);await saveK(KEYS.vendors,list);}
+  /* Finds or makes the vendor for a bill and returns its id. linkId is the vendor the
+     bill is already tied to, kept when the supplier on the bill has not been changed. */
+  const upsertVendor=useCallback(async(name,extra={},linkId="")=>{
+    if(!name?.trim())return "";
+    const existing=(linkId&&vendors.find(v=>v.id===linkId))||vendors.find(v=>(v.name||"").trim().toLowerCase()===name.trim().toLowerCase());
+    if(existing){const upd={...existing};let changed=false;["gstin","location","country","contact"].forEach(k=>{if(extra[k]&&!existing[k]){upd[k]=extra[k];changed=true;}});if(changed){const list=[upd,...vendors.filter(v=>v.id!==existing.id)];setVendors(list);await saveK(KEYS.vendors,list);}return existing.id;}
+    const nv={id:uid(),name:name.trim(),gstin:extra.gstin||"",location:extra.location||"",country:extra.country||"",contact:extra.contact||"",email:"",notes:"",addedFrom:"purchase"};const list=[nv,...vendors];setVendors(list);await saveK(KEYS.vendors,list);
+    return nv.id;
   },[vendors]);
+  const keptVendorLink=useCallback(item=>{
+    if(isAt||!item?.vendorId)return "";
+    const before=purchases.find(p=>p.id===item.id);
+    return before&&String(before.supplier||"").trim().toLowerCase()===String(item.supplier||"").trim().toLowerCase()?item.vendorId:"";
+  },[purchases,isAt]);
 
   const addCustomMarket=useCallback(async m=>{const updated=[...customMarkets,m];setCustomMarkets(updated);await saveK("ng-custom-markets-v1",updated);},[customMarkets]);
   /* Every bill from this screen is saved here: typed, uploaded, bulk, or made from an
@@ -10304,10 +10362,10 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     if(review.action==="skip")return "skip";
     if(review.action==="open"){setDraft(null);setFileData(null);setExpandBill(null);setView("list");setDetail(review.bill);return false;}
     if(review.action!=="save")return false;
-    await upsertVendor(item.supplier,{gstin:item.supplierGstin,location:item.supplierLocation,country:item.supplierCountry,contact:item.supplierContact});
-    let savedItem=item;
+    const billVendorId=await upsertVendor(item.supplier,{gstin:item.supplierGstin,location:item.supplierLocation,country:item.supplierCountry,contact:item.supplierContact},keptVendorLink(item));
+    let savedItem=isAt?item:{...item,vendorId:billVendorId||""};
     if(item.docData){
-      try{const{url,ext}=await uploadBillDoc(item.id,item.docData);savedItem={...item,docUrl:url,docExt:ext,docData:undefined};}
+      try{const{url,ext}=await uploadBillDoc(item.id,item.docData);savedItem={...savedItem,docUrl:url,docExt:ext,docData:undefined};}
       catch(e){/* keep docData in memory if upload fails */}
     }
     const shouldPostStock=savedItem.status!=="pending";
@@ -10368,8 +10426,9 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     try{await savePurchasesK(upd,KEYS.purchases);}catch(e){showToast("⚠ Purchases sync failed: "+e.message);}
   },[expandBill,purchases,stock]);
 
-  const handleSavePO=useCallback(async item=>{
-    await upsertVendor(item.supplier);
+  const handleSavePO=useCallback(async rawItem=>{
+    const poVendorId=await upsertVendor(rawItem.supplier,{},keptVendorLink(rawItem));
+    const item=isAt?rawItem:{...rawItem,vendorId:poVendorId||""};
     const updated=[item,...purchases.filter(p=>p.id!==item.id)];
     setPurchases(updated);await savePurchasesK(updated,KEYS.purchases);
     if(item.followUpDate){
@@ -26137,6 +26196,9 @@ function PurchaseBillMaker({showToast,onSaved,editBill=null,defaultCompany="nikh
       if(review.action!=="save")return false;
       // The number comes from the bills already made, not from a counter that can drift.
       const billNumber=form.billNumber.trim()||await takeMiscBillNumber(allBills);
+      // The vendor this bill is tied to: the one already listed under that name, or a new one.
+      let billVendorId="";
+      try{billVendorId=await ensureVendorK(KEYS.vendors,form.supplier.trim(),{pan:form.panNumber.trim(),addedFrom:"misc-bill"});}catch{}
       await supabase.storage.createBucket("bill-docs",{public:true}).catch(()=>{});
 
       // Upload all PAN photos (those that still have base64 data but no URL yet)
@@ -26178,12 +26240,13 @@ function PurchaseBillMaker({showToast,onSaved,editBill=null,defaultCompany="nikh
         paymentDate:existingBill.paymentDate,
         paymentNote:existingBill.paymentNote,
         source:"misc-bill-maker",
+        vendorId:billVendorId,
         createdAt:existingBill.createdAt||new Date().toISOString(),
         updatedAt:new Date().toISOString(),
       };
       await saveBillK(KEYS.purchases,bill);
       logActivity({user:"Admin",action:isEdit?"updated":"created",module:"misc",label:`No-GST bill: ${bill.supplier} · ${billNumber} · ${inr(total)}`,targetId:bill.id,targetMod:"purchases"});
-      const matchedVendorId=form.vendorId||vendors.find(v=>v.name.toLowerCase()===form.supplier.trim().toLowerCase())?.id;
+      const matchedVendorId=billVendorId;
       if(matchedVendorId){
         const freshVendors=await loadK(KEYS.vendors)||[];
         const updatedVendors=freshVendors.map(v=>{

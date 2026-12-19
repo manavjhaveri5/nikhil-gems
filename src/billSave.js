@@ -3,7 +3,7 @@
 // order), the no-GST bill maker and "+ Add bill" while classifying a payment.
 // The rules themselves live in lib/billRules.js, which the Telegram bot shares.
 import { loadK, saveK, upsertItemK, today } from "./utils.js";
-import { findBillClash, billLabel, nextMiscNumber } from "../lib/billRules.js";
+import { findBillClash, billLabel, nextMiscNumber, vendorForName } from "../lib/billRules.js";
 
 export { findBillClash, billLabel, nextMiscNumber };
 
@@ -49,4 +49,17 @@ export async function takeMiscBillNumber(list) {
   const next = nextMiscNumber(list, stored);
   await saveK(MISC_COUNTER, next.counter);
   return next.billNumber;
+}
+
+// The vendor a bill is linked to: the one already in the list under that name,
+// or a new one saved as a single record. Returns its id ("" when there is no name).
+export async function ensureVendorK(vendorsKey, name, extra = {}) {
+  const clean = String(name || "").trim();
+  if (!clean || !vendorsKey) return "";
+  const vendors = (await loadK(vendorsKey)) || [];
+  const found = vendorForName(clean, vendors);
+  if (found) return found.id;
+  const vendor = { id: Math.random().toString(36).slice(2, 11), name: clean, gstin: "", location: "", country: "India", contact: "", email: "", notes: "", ...extra };
+  await upsertItemK(vendorsKey, vendor);
+  return vendor.id;
 }

@@ -1292,8 +1292,11 @@ async function execRecordPayment({ id, amount, currency, date, notes }) {
 async function execCreatePurchase(data) {
   const purchases = (await loadK(_ctx.purchases)) || [];
   const vendors = (await loadK(_ctx.vendors)) || [];
-  const vq = (data.vendor || "").toLowerCase();
-  const vendor = vendors.find(v => v.name?.toLowerCase().includes(vq) || v.companyName?.toLowerCase().includes(vq));
+  const vq = (data.vendor || "").trim().toLowerCase();
+  // The bill is tied to a vendor only on an exact name. A loose match (any vendor whose
+  // name contains the text, or the first vendor when no name was given) would put the
+  // bill on the wrong vendor's page now that bills are linked by vendorId.
+  const vendor = vq ? vendors.find(v => (v.name || "").trim().toLowerCase() === vq) || vendors.find(v => (v.companyName || "").trim().toLowerCase() === vq) : null;
   const items = (data.items || []).map(i => {
     const qty = +i.qty || 0;
     const rate = i.rate != null && !isNaN(Number(i.rate)) ? Number(i.rate) : 0;
