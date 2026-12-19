@@ -3,6 +3,7 @@ import { houseDescription } from "../lib/houseDescription.js";
 import { aiFetch } from "../lib/ai-meter.js";
 import { createClient } from "@supabase/supabase-js";
 import { isRowKey, readRows, saveRows, upsertRow } from "../lib/app-rows.js";
+import { findBillClash, billLabel } from "../lib/billRules.js";
 import { ETSY_CATEGORIES, categoryByValue, sectionIdForCategory, inferCategoryValue } from "../lib/listingCategories.js";
 import { LISTING_USD_INR, usdInrRate, LISTING_CMD_RE, LISTING_WORD_RE, parseListingCaption, cleanListingTags, aiListingDraft, buildListingDraft } from "../lib/listingDraft.js";
 
@@ -1317,9 +1318,24 @@ async function execCreatePurchase(data) {
     notes: data.notes || "Added via Telegram", status: "pending",
     docUrl: "", docData: "", docName: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   };
-  await saveK(_ctx.purchases, [bill, ...purchases]);
+  // Nikhil Gems: the same duplicate rule as the ERP screens (a note here, never a
+  // refusal), and the bill goes in as one record so the rest of the list is not rewritten.
+  let possibleDuplicate = "";
+  let savedAsRecord = false;
+  if (_ctx.purchases === "ng-purch-v5") {
+    try {
+      const clash = findBillClash({ ...bill, supplier: bill.vendorName, billDate: bill.date }, purchases, { todayIso: todayStr() });
+      const twin = clash.exact || clash.similar;
+      if (twin) possibleDuplicate = billLabel(twin);
+    } catch {}
+    try {
+      const { error } = await withTimeout(sb().rpc("app_data_upsert_item", { p_key: _ctx.purchases, p_item: bill, p_prepend: true }), 25000, "Saving the bill");
+      if (!error) { savedAsRecord = true; await withTimeout(broadcastInvalidate(_ctx.purchases), 4000, "Refresh signal").catch(() => {}); }
+    } catch {}
+  }
+  if (!savedAsRecord) await saveK(_ctx.purchases, [bill, ...purchases]);
   await logActivity({ user: "Telegram", action: "created", module: "purchases", label: `Purchase: ${data.vendor} · ${items.map(i => i.desc).join(", ")}`, targetId: bill.id, targetMod: "purchases" });
-  return { success: true, bill_id: bill.id, vendor: data.vendor, date: bill.date, items_count: items.length, total: totalAmount, currency: bill.currency };
+  return { success: true, bill_id: bill.id, vendor: data.vendor, date: bill.date, items_count: items.length, total: totalAmount, currency: bill.currency, ...(possibleDuplicate ? { possible_duplicate: `A similar bill is already entered: ${possibleDuplicate}. Tell the user so they can delete one if it is the same bill.` } : {}) };
 }
 
 async function execCreateExpense(data) {

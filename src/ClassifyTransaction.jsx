@@ -2,6 +2,7 @@ import { useState, useEffect, forwardRef, useImperativeHandle } from "react";
 import { C, FI, Field } from "./ui.jsx";
 import { mob, uid, fmtDate, loadK } from "./utils.js";
 import { aiSuggest } from "./classifyLearner.js";
+import { findBillClash, billLabel } from "../lib/billRules.js";
 
 // Words that say nothing about WHICH vendor this is. Nearly every supplier here is
 // a "…Gems & Stones Trading Co.", so these carry no identifying signal and must not
@@ -477,6 +478,18 @@ const ClassifyTransactionModal = forwardRef(function ClassifyTransactionModal({
     const supplier = (quickBill.supplier || vendor?.name || txn.payee || "").trim();
     const amount = +quickBill.amount || 0;
     if (!supplier || amount <= 0) return;
+    // A bill that is already entered is picked, never copied (Nikhil Gems).
+    if (company === "ng") {
+      const probe = { id: "", type: "bill", vendorId: vendorId || "", supplier, billNumber: quickBill.billNumber, billDate: quickBill.date || txn.date, totalAmount: amount, currency: quickBill.currency || cur };
+      const { exact, similar } = findBillClash(probe, purchaseList, { todayIso: new Date().toISOString().slice(0, 10) });
+      const hit = exact || (similar && window.confirm(`This looks like a bill that is already entered:\n\n${billLabel(similar)}\n\nPress OK to use that bill, or Cancel to add this one as a new bill.`) ? similar : null);
+      if (hit) {
+        if (exact) window.alert(`That bill is already entered, so it has been selected instead of adding a copy:\n\n${billLabel(exact)}`);
+        setSelectedBillIds(prev => new Set([...prev, hit.id]));
+        setQuickBillOpen(false);
+        return;
+      }
+    }
     const bill = {
       id: "bill-" + uid(), type: "bill",
       vendorId: vendorId || "", vendorName: supplier, supplier,

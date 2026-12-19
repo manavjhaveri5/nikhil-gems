@@ -28,6 +28,7 @@ import { nextLocation } from "./src/listingChannels.js";
 import MonthPicker from "./src/MonthPicker.jsx";
 import AtyStockView from "./src/AtyStock.jsx";
 import NgStockBook from "./src/NgStockBook.jsx";
+import { reviewBillBeforeSave, saveBillK, takeMiscBillNumber } from "./src/billSave.js";
 import { requestAtyStockRebuild } from "./src/atyStockSync.js";
 import { isToAtyahara } from "./src/atyStock.js";
 import GmailFinder from "./src/GmailFinder.jsx";
@@ -1964,7 +1965,7 @@ function VendorsApp({onHome,startVendor}){
   const vk=accountingCompanyKeys(company);
   // Shadow the imported global KEYS so the whole module reads/writes the active company's data.
   // Stock/accStock are Nikhil-Gems-only (no stock module for Atyahara → empty there).
-  const KEYS={vendors:vk.vendors,purchases:vk.purchases,expenses:vk.expenses,stock:company==="ng"?"ng-stock-v5":"",accStock:vk.accStock};
+  const KEYS={vendors:vk.vendors,purchases:vk.purchases,expenses:vk.expenses,stock:company==="ng"?"ng-stock-v5":"",accStock:company==="ng"?"":vk.accStock};
   const [vendors,setVendors]=useState(()=>readCache(KEYS.vendors)||[]);
   const [purchases,setPurchases]=useState(()=>readCache(KEYS.purchases)||[]);
   const [expenses,setExpenses]=useState(()=>readCache(KEYS.expenses)||[]);
@@ -4629,10 +4630,13 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
     // Bill payments + advance draw-down both touch `purchases`; build one array so neither write
     // clobbers the other.
     let nextPurchases=purchases; let purchasesDirty=false;
-    if(sideEffects.billUpdates?.length){
-      const map=Object.fromEntries(sideEffects.billUpdates.map(u=>[u.id,u]));
-      nextPurchases=nextPurchases.map(p=>map[p.id]?{...p,...map[p.id]}:p);
-      const affectedIds=new Set(sideEffects.billUpdates.map(u=>u.id));
+    // A bill added with "+ Add bill" in the classify box is part of this save (Nikhil Gems).
+    const addedBills=company==="ng"?(sideEffects.newBills||[]):[];
+    if(sideEffects.billUpdates?.length||addedBills.length){
+      const map=Object.fromEntries((sideEffects.billUpdates||[]).map(u=>[u.id,u]));
+      const addedIds=new Set(addedBills.map(b=>b.id));
+      nextPurchases=[...addedBills,...nextPurchases.filter(p=>!addedIds.has(p.id))].map(p=>map[p.id]?{...p,...map[p.id]}:p);
+      const affectedIds=new Set((sideEffects.billUpdates||[]).map(u=>u.id));
       const ledgerPaidForBill=bid=>nextTxns.reduce((sum,t)=>{
         if(t.classifiedAs!=="vendor_bill"||t.classifiedRef?.interCo)return sum;
         if(t.classifiedRef?.billPayments&&typeof t.classifiedRef.billPayments==="object")return sum+(+t.classifiedRef.billPayments[bid]||0);
@@ -6572,7 +6576,7 @@ function StockApp({onHome,onCreateInvoiceFromStock,onViewBill,startStockId,onSto
   // Capture on mount so clearing the parent prop doesn't lose the value before StockBinsView mounts
   const initBinRef=useRef(startLocationFilter||null);
   const allShapes=useShapes();
-  const [stock,setStock]=useState(()=>((readCache(KEYS.stock)||[]).map(normalizeStockRecord)));const [accStock,setAccStock]=useState(()=>readCache(KEYS.accStock)||[]);const [glossary,setGlossary]=useState(()=>readCache(KEYS.glossary)||[]);const [purchases,setPurchases]=useState(()=>readCache(KEYS.purchases)||[]);const [invoices,setInvoices]=useState(()=>readCache(INV_KEYS.invoices)||[]);const [vendors,setVendors]=useState(()=>readCache(KEYS.vendors)||[]);const [buyers,setBuyers]=useState([]);const [form,setForm]=useState(null);const [formType,setFormType]=useState("physical");const [tab,setTab]=useState("physical");const [searchRaw,setSearchRaw]=useState("");
+  const [stock,setStock]=useState(()=>((readCache(KEYS.stock)||[]).map(normalizeStockRecord)));const [accStock,setAccStock]=useState([]);const [glossary,setGlossary]=useState(()=>readCache(KEYS.glossary)||[]);const [purchases,setPurchases]=useState(()=>readCache(KEYS.purchases)||[]);const [invoices,setInvoices]=useState(()=>readCache(INV_KEYS.invoices)||[]);const [vendors,setVendors]=useState(()=>readCache(KEYS.vendors)||[]);const [buyers,setBuyers]=useState([]);const [form,setForm]=useState(null);const [formType,setFormType]=useState("physical");const [tab,setTab]=useState("physical");const [searchRaw,setSearchRaw]=useState("");
   const [ulLocs,setUlLocs]=useState({});
   const [ulSaved,setUlSaved]=useState(new Set());
   const search=useDebounce(searchRaw,300);
@@ -6707,7 +6711,7 @@ function StockApp({onHome,onCreateInvoiceFromStock,onViewBill,startStockId,onSto
   const shapeToHsn=shape=>{if(!shape)return"71031029";const hit=customsDescs.find(d=>customsShapeMatch(d.shape,shape));return hit?hit.hsn||"71031029":"71031029";};
   const showToast=m=>{setToast(m);setTimeout(()=>setToast(""),3000);};
   useEffect(()=>{loadK("ng-customs-descs-v1").then(cd=>setCustomsDescs(Array.isArray(cd)&&cd.length?cd:[]));},[]);
-  useEffect(()=>{Promise.all([loadStockWithPhotos({fresh:true}),loadK(KEYS.glossary),loadK(KEYS.purchases),loadK(KEYS.accStock),loadK("ng-invoices-v2")]).then(([s,g,p,a,inv])=>{
+  useEffect(()=>{Promise.all([loadStockWithPhotos({fresh:true}),loadK(KEYS.glossary),loadK(KEYS.purchases),Promise.resolve([]),loadK("ng-invoices-v2")]).then(([s,g,p,a,inv])=>{
     // ── Migrate existing stock items to new shape + productType fields ──
     const OLD_PT_MAP={"Sphere":"Lapidary","Palmstone":"Lapidary","Heart":"Lapidary","Mineral Specimen":"Mineral","Rough Stone":"Rough","Carving":"Carvings","Cluster":"Mineral","Tower/Point":"Healing/Reiki","Tumbled":"Lapidary","Slab":"Lapidary","Geode":"Mineral","Cabochon":"Lapidary","Faceted":"Lapidary","Other":""};
     const OLD_SHAPE_MAP={"Free Form":"Freeform","Point":"Points","Cluster":"Geodes","Slab":"Slice","Cabochon":"Flatstone","Plate":"Flatstone"};
@@ -6746,24 +6750,10 @@ function StockApp({onHome,onCreateInvoiceFromStock,onViewBill,startStockId,onSto
     }
     if(startLocationFilter){setTab("bins");onLocationConsumed?.();}
     if(changed||hadDups)saveStockK(deduped,{direct:true}).catch(()=>{});
-    // ── One-time migration: build accStock from confirmed purchase bills ──
-    // Runs if accStock has no bill-linked entries (fresh install or pre-migration data)
-    const hasBillLinked=loadedAccStock.some(e=>e.bills&&e.bills.length>0);
-    if(!hasBillLinked){
-      const rows={};
-      (p||[]).filter(bill=>bill.type==="bill"&&bill.items&&bill.trackAccStock!==false).forEach(bill=>{
-        (bill.items||[]).forEach(item=>{
-          if(!item.desc)return;
-          const key=`${item.desc.trim().toLowerCase()}||${item.unit||""}`;
-          if(!rows[key])rows[key]={id:uid(),desc:item.desc,unit:item.unit||"",qty:0,hsn:item.hsn||"7103",gst:item.gst||"0",bills:[]};
-          rows[key].qty+=(+item.qty||0);
-          rows[key].bills.push({billId:bill.id,billNumber:bill.billNumber||"",supplier:bill.supplier||"",billDate:bill.billDate||"",qty:item.qty,unit:item.unit||"",rate:item.rate||(+item.qty?String(Math.round(lineBase(item)/(+item.qty))):""),amt:lineTotal(item),docUrl:bill.docUrl,docExt:bill.docExt});
-        });
-      });
-      const migrated=Object.values(rows);
-      if(migrated.length>0){setAccStock(migrated);saveK(KEYS.accStock,migrated);}
-      else setAccStock(loadedAccStock);
-    }else{setAccStock(loadedAccStock);}
+    /* The old category store (ng-acc-stock-v1) is retired: it is neither read nor
+       written here. The Accounting tab shows the stock book worked out from the
+       bills and invoices (src/ngStock.js). */
+    setAccStock(loadedAccStock);
   });
   loadK(KEYS.vendors).then(v=>setVendors(v||[]));
   loadKFresh(SHOWS_KEY).catch(()=>loadK(SHOWS_KEY)).then(async s=>{
@@ -6830,7 +6820,7 @@ function StockApp({onHome,onCreateInvoiceFromStock,onViewBill,startStockId,onSto
   // When editing an existing item: if qty2 is missing but weightGm is set, backfill qty2 from weightGm
   const openEditForm=s=>{const f=normalizeItemPhotos({...s});if((!f.qty2||f.qty2===""||+f.qty2===0)&&+f.weightGm>0){f.qty2=(+f.weightGm/1000).toFixed(3).replace(/\.?0+$/,"");f.unit2="kg";}setForm(f);setFormType("physical");};
   const saveBulkItems=async items=>{const list=[...items,...stock];setStock(list);try{await saveStockK(list);showToast(items.length+" items added");logActivity({user:"Admin",action:"created",module:"stock",label:`Bulk added ${items.length} stock item${items.length>1?"s":""}`,targetId:items[0]?.id,targetMod:"stock"});}catch(e){showToast?.("⚠ Sync failed — reconnect or reload: "+e.message);}};
-  const saveAccItem=async item=>{const list=[item,...accStock.filter(x=>x.id!==item.id)];setAccStock(list);await saveK(KEYS.accStock,list);showToast("Accounting entry saved");setForm(null);};
+  const saveAccItem=async()=>{showToast("The old category store is retired. Accounting stock comes from bills and invoices.");setForm(null);};
   const del=async id=>{const item=stock.find(x=>x.id===id);const list=stock.filter(x=>x.id!==id);setStock(list);try{await saveStockK(list,{deletedIds:[id]});logActivity({user:"Admin",action:"deleted",module:"stock",label:`Deleted: ${item?.material||"item"}${item?.shape?" "+item.shape:""}`,targetMod:"stock"});}catch(e){showToast?.("⚠ Sync failed — reconnect or reload: "+e.message);}};
   const REGION_CFG={India:{label:"India",flag:"🇮🇳",color:"#9A6200",bg:"#FDF8ED",border:"#E8C878",currency:"INR"},Japan:{label:"Japan",flag:"🇯🇵",color:"#C0392B",bg:"#FFF5F5",border:"#F5C6C6",currency:"JPY"},USA:{label:"USA",flag:"🇺🇸",color:"#1D4ED8",bg:"#EFF6FF",border:"#BFDBFE",currency:"USD"},Europe:{label:"Europe",flag:"🇪🇺",color:"#059669",bg:"#F0FDF4",border:"#A7F3D0",currency:"EUR"}};
   const sendToShow=async(showId,ids,stockOverride)=>{if(!ids.size||!showId)return;const show=shows.find(s=>s.id===showId);if(!show)return;const region=getShowRegion(show);const showTag=show.name;const base=stockOverride||stock;
@@ -7229,44 +7219,6 @@ function StockApp({onHome,onCreateInvoiceFromStock,onViewBill,startStockId,onSto
   };
   const fixFutureDates=async()=>{const todayStr=today();const fixed=stock.map(s=>{if(!s.addedDate)return s;const t=new Date(s.addedDate).getTime();if(isNaN(t)||s.addedDate<=todayStr)return s;// subtract 1 year
     const d=new Date(s.addedDate);d.setFullYear(d.getFullYear()-1);return{...s,addedDate:d.toISOString().slice(0,10)};});const count=fixed.filter((s,i)=>s.addedDate!==stock[i].addedDate).length;setStock(fixed);try{await saveStockK(fixed);showToast(`Fixed ${count} items — dates moved back 1 year`);}catch(e){showToast?.("⚠ Sync failed — reconnect or reload: "+e.message);}};
-  const delAcc=async id=>{const list=accStock.filter(x=>x.id!==id);setAccStock(list);await saveK(KEYS.accStock,list);};
-  const delAccBulk=async ids=>{if(!ids.size)return;const list=accStock.filter(s=>!ids.has(s.id));setAccStock(list);try{await saveK(KEYS.accStock,list);showToast(ids.size+" entries deleted");}catch(e){showToast("Delete failed: "+e.message);}setAccSelectedIds(new Set());setAccSelectMode(false);};
-  const delBillAcctRows=async keys=>{
-    // keys = ["cat||unit", ...] — remove matching entries from accStock
-    const keySet=new Set(keys);
-    const updated=accStock.filter(e=>!keySet.has(`${e.desc}||${e.unit}`));
-    setAccStock(updated);
-    try{await saveK(KEYS.accStock,updated);showToast(keys.length+" categor"+(keys.length>1?"ies":"y")+" deleted");}catch(e){showToast("Error: "+e.message);}
-  };
-  const mergeBillAcctRows=async(selectedKeys,canonicalName)=>{
-    // selectedKeys = ["cat||unit", ...] — merge matching accStock entries
-    const keySet=new Set(selectedKeys);
-    const toMerge=accStock.filter(e=>keySet.has(`${e.desc}||${e.unit}`));
-    const others=accStock.filter(e=>!keySet.has(`${e.desc}||${e.unit}`));
-    if(!toMerge.length)return;
-    const canonicalUnit=toMerge[0].unit||"";
-    const existingCanonical=toMerge.find(e=>e.desc===canonicalName);
-    const canonicalId=existingCanonical?.id||uid();
-    const merged={
-      id:canonicalId,desc:canonicalName,unit:canonicalUnit,
-      qty:toMerge.reduce((s,e)=>s+(+e.qty||0),0),
-      hsn:existingCanonical?.hsn||toMerge[0]?.hsn||"7103",
-      gst:existingCanonical?.gst||toMerge[0]?.gst||"0",
-      bills:toMerge.flatMap(e=>e.bills||[]),
-    };
-    const newAccStock=[...others,merged];
-    setAccStock(newAccStock);
-    // Update invoices: remap old acctStockIds → canonical
-    const oldIds=new Set(toMerge.filter(e=>e.id!==canonicalId).map(e=>e.id));
-    if(oldIds.size>0){
-      const freshForMerge=await loadKFresh(INV_KEYS.invoices);
-      const baseInvs=Array.isArray(freshForMerge)?freshForMerge:invoices;
-      const updInvoices=baseInvs.map(inv=>({...inv,items:(inv.items||[]).map(it=>oldIds.has(it.acctStockId)?{...it,acctStockId:canonicalId}:it)}));
-      setInvoices(updInvoices);
-      await saveK(INV_KEYS.invoices,updInvoices);
-    }
-    try{await saveK(KEYS.accStock,newAccStock);showToast(`Merged ${toMerge.length} categories → "${canonicalName}"`);}catch(e){showToast("Error: "+e.message);}
-  };
   const deleteGloss=async id=>{const list=glossary.filter(g=>g.id!==id);setGlossary(list);await saveK(KEYS.glossary,list);};
   const handleCSVStockImport=async()=>{
     const CSV_STOCK=await loadCSVStock();
@@ -7831,7 +7783,7 @@ Pick productType from: ${PRODUCT_TYPES.join(", ")}. Reply ONLY: {"productType":"
   };
 
   return(
-    <Shell title="Stock" crumb={form?(formType==="accounting"?"Add Accounting Entry":"Add Physical Item"):null} onHome={onHome} onBack={form?()=>{setForm(null);setFormQueue([]);}:onHome} actions={!form&&<div style={{display:"flex",gap:mob?4:8,flexWrap:"nowrap",alignItems:"center"}}>{!stock.some(s=>String(s.id||"").startsWith("csv-stock-"))&&<button className="bs" style={{fontSize:mob?11:12,color:C.amber,borderColor:C.amber,padding:mob?"6px 8px":undefined}} onClick={()=>{if(window.confirm(`Import 651 physical stock items from your Google Sheets tracker?\n\n651 items with pcs/kg quantities, weight, photographed & platform data.`))handleCSVStockImport();}}>📥 {mob?"Import":"Import Stock History"}</button>}{!mob&&<button className="bs" style={{fontSize:12}} onClick={()=>{setFormType("accounting");setForm({...blankAcct});setTab("accounting");}}>+ Add Accounting Stock</button>}<button className="bp" style={{fontSize:mob?12:13,padding:mob?"6px 10px":undefined}} onClick={()=>{setFormType("physical");setForm({...blank});setTab("physical");}}>+ {mob?"Add Stock":"Add Physical Stock"}</button><button className="bs" onClick={()=>setBulkAdd(true)} style={{fontSize:mob?11:12,padding:mob?"6px 8px":undefined}}>⊞ {mob?"Bulk":"Bulk Add"}</button></div>}>
+    <Shell title="Stock" crumb={form?(formType==="accounting"?"Add Accounting Entry":"Add Physical Item"):null} onHome={onHome} onBack={form?()=>{setForm(null);setFormQueue([]);}:onHome} actions={!form&&<div style={{display:"flex",gap:mob?4:8,flexWrap:"nowrap",alignItems:"center"}}>{!stock.some(s=>String(s.id||"").startsWith("csv-stock-"))&&<button className="bs" style={{fontSize:mob?11:12,color:C.amber,borderColor:C.amber,padding:mob?"6px 8px":undefined}} onClick={()=>{if(window.confirm(`Import 651 physical stock items from your Google Sheets tracker?\n\n651 items with pcs/kg quantities, weight, photographed & platform data.`))handleCSVStockImport();}}>📥 {mob?"Import":"Import Stock History"}</button>}<button className="bp" style={{fontSize:mob?12:13,padding:mob?"6px 10px":undefined}} onClick={()=>{setFormType("physical");setForm({...blank});setTab("physical");}}>+ {mob?"Add Stock":"Add Physical Stock"}</button><button className="bs" onClick={()=>setBulkAdd(true)} style={{fontSize:mob?11:12,padding:mob?"6px 8px":undefined}}>⊞ {mob?"Bulk":"Bulk Add"}</button></div>}>
       <Toast msg={toast}/>
       {undoSend&&(
         <div style={{position:"fixed",bottom:80,left:"50%",transform:"translateX(-50%)",zIndex:2000,background:"#1A1A1A",borderRadius:10,padding:"12px 18px",display:"flex",alignItems:"center",gap:12,boxShadow:"0 4px 24px rgba(0,0,0,.4)",maxWidth:"calc(100vw - 32px)"}}>
@@ -9687,35 +9639,7 @@ Pick productType from: ${PRODUCT_TYPES.join(", ")}. Reply ONLY: {"productType":"
             );
           })()}
           {tab==="accounting"&&(()=>{
-            // accStock is the single mutable store — qty changes when bills are confirmed or invoices are saved
-            const acctRows=accStock.map(e=>{
-              const bills=e.bills||[],outs=e.outs||[];
-              const inQty=bills.reduce((s,b)=>s+(+b.qty||0),0);
-              const inValue=bills.reduce((s,b)=>s+(+b.amt||0),0);
-              const outQty=outs.reduce((s,o)=>s+(+o.qty||0),0);
-              const closingQty=+e.qty||0;             // running store qty = closing balance
-              const avgRate=inQty>0?inValue/inQty:0;
-              const closingValue=closingQty*avgRate;  // value at average cost (Tally style)
-              return{
-                id:e.id,cat:e.desc,unit:e.unit,hsn:e.hsn||"",gst:e.gst||"",
-                inQty,inValue,outQty,closingQty,avgRate,closingValue,
-                totalQty:closingQty,totalValue:closingValue, // back-compat aliases
-                bills,outs,
-              };
-            }).sort((a,b)=>a.cat.localeCompare(b.cat));
-            return(
-              <div>
-                <NgStockBook purchases={purchases} invoices={invoices} onViewBill={onViewBill}/>
-                <div style={{fontSize:14,fontWeight:800,margin:"4px 0 4px"}}>Category store</div>
-                <div style={{fontSize:12,color:C.inkMid,marginBottom:11}}>
-                  The categories the invoice form picks from. Qty here rises when a bill is confirmed and falls only when an invoice line is linked to a category, so it is not the stock book.
-                </div>
-                {acctRows.length===0
-                  ?<div style={{background:C.surface,border:`1.5px solid ${C.border}`,borderRadius:9,boxShadow:"0 1px 4px rgba(26,19,8,.04)",padding:"48px 0",textAlign:"center"}}><div style={{fontSize:28,opacity:.2,marginBottom:8}}>📦</div><p style={{fontSize:13,color:C.inkMid}}>No accounting stock yet</p><p style={{fontSize:11,color:C.inkFaint,marginTop:4}}>Confirm a purchase bill with "Track accounting stock" ticked to create entries here</p></div>
-                  :<AcctStockTable rows={acctRows} onDeleteKeys={delBillAcctRows} onMerge={mergeBillAcctRows} onViewBill={onViewBill}/>
-                }
-              </div>
-            );
+            return <NgStockBook purchases={purchases} invoices={invoices} onViewBill={onViewBill}/>;
           })()}
           {tab==="atyahara"&&<AtyStockView showToast={showToast}/>}
           {tab==="insights"&&<StockInsights stock={stock} purchases={purchases}/>}
@@ -10330,7 +10254,8 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
   useEffect(()=>{localStorage.setItem("ng-vendors-company",company);},[company]);
   const vk=accountingCompanyKeys(company);
   const isAt=company==="at";
-  const KEYS={vendors:vk.vendors,purchases:vk.purchases,stock:isAt?"":"ng-stock-v5",glossary:isAt?"":"ng-glossary-v5",accStock:vk.accStock};
+  // Nikhil Gems no longer keeps the old category store (ng-acc-stock-v1): see src/ngStock.js.
+  const KEYS={vendors:vk.vendors,purchases:vk.purchases,stock:isAt?"":"ng-stock-v5",glossary:isAt?"":"ng-glossary-v5",accStock:isAt?vk.accStock:""};
   const [purchases,setPurchases]=useState(()=>readCache(KEYS.purchases)||[]);
   const [vendors,setVendors]=useState(()=>readCache(KEYS.vendors)||[]);
   const [stock,setStock]=useState(()=>readCache(KEYS.stock)||[]);
@@ -10371,7 +10296,14 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
   },[vendors]);
 
   const addCustomMarket=useCallback(async m=>{const updated=[...customMarkets,m];setCustomMarkets(updated);await saveK("ng-custom-markets-v1",updated);},[customMarkets]);
-  const handleSaveBill=useCallback(async item=>{
+  /* Every bill from this screen is saved here: typed, uploaded, bulk, or made from an
+     order. Returns false when nothing was saved, "skip" when a bulk file was passed
+     over because the bill is already entered, true otherwise. */
+  const handleSaveBill=useCallback(async(item,{bulk=false}={})=>{
+    const review=reviewBillBeforeSave(KEYS.purchases,item,purchases,{bulk});
+    if(review.action==="skip")return "skip";
+    if(review.action==="open"){setDraft(null);setFileData(null);setExpandBill(null);setView("list");setDetail(review.bill);return false;}
+    if(review.action!=="save")return false;
     await upsertVendor(item.supplier,{gstin:item.supplierGstin,location:item.supplierLocation,country:item.supplierCountry,contact:item.supplierContact});
     let savedItem=item;
     if(item.docData){
@@ -10406,27 +10338,14 @@ function PurchasesApp({onHome,startView,startBillId,onBillIdConsumed,onGoToVendo
     })),status:shouldPostStock&&newPhysicalItems.length?"expanded":savedItem.status,physicalStockReviewed:shouldPostStock?true:!!savedItem.physicalStockReviewed,physicalStockCreatedCount:newPhysicalItems.length||savedItem.physicalStockCreatedCount||0,docData:undefined};
     const updated=[savedItem,...purchases.filter(p=>p.id!==item.id)];
     setPurchases(updated);
-    // Update accounting stock if the bill is confirmed and the line checkbox is ticked.
-    if(shouldPostStock&&savedItem.trackAccStock!==false&&!isAt){
-      const newAccStock=[...accStock];
-      (savedItem.items||[]).forEach(it=>{
-        if(it.addToAccountingStock===false)return;
-        if(!it.desc)return;
-        const descLower=it.desc.trim().toLowerCase();
-        const unit=it.unit||"";
-        const idx=newAccStock.findIndex(e=>e.desc.trim().toLowerCase()===descLower&&(e.unit||"")===unit);
-        const billEntry={billId:savedItem.id,billNumber:savedItem.billNumber||"",supplier:savedItem.supplier||"",billDate:savedItem.billDate||"",qty:it.qty,unit:it.unit||"",rate:it.rate||(+it.qty?String(Math.round(lineBase(it)/(+it.qty))):""),amt:lineTotal(it),docUrl:savedItem.docUrl,docExt:savedItem.docExt};
-        if(idx>=0){newAccStock[idx]={...newAccStock[idx],hsn:bestHsn(newAccStock[idx].hsn,it.hsn)||"7103",qty:(+newAccStock[idx].qty||0)+(+it.qty||0),bills:[...(newAccStock[idx].bills||[]),billEntry]};}
-        else{newAccStock.push({id:uid(),desc:it.desc,unit,qty:+it.qty||0,hsn:it.hsn||"7103",gst:it.gst||"0",bills:[billEntry]});}
-      });
-      setAccStock(newAccStock);
-      try{if(KEYS.accStock)await saveK(KEYS.accStock,newAccStock);}catch(e){showToast("⚠ Acc stock sync failed: "+e.message);}
-    }
+    /* The old category store (ng-acc-stock-v1) is no longer written. Accounting stock
+       is worked out from the bills and invoices themselves: src/ngStock.js. */
     setView("list");setExpandBill(null);setDraft(null);setFileData(null);
     showToast(savedItem.status==="pending"?"Bill saved as pending":`Bill saved${newPhysicalItems.length?` · ${newPhysicalItems.length} physical item${newPhysicalItems.length!==1?"s":""} added`:""}`);
-    try{await savePurchasesK(updated,KEYS.purchases);if(isAt)requestAtyStockRebuild();logActivity({user:"Admin",action:"created",module:"purchases",label:`Purchase bill: ${savedItem.supplier||"vendor"} · ${savedItem.billNumber||savedItem.id.slice(0,6)}`,targetId:savedItem.id,targetMod:"purchases"});}catch(e){showToast("⚠ Saved locally — sync failed: "+e.message);}
+    try{if(isAt){await savePurchasesK(updated,KEYS.purchases);requestAtyStockRebuild();}else await saveBillK(KEYS.purchases,savedItem);logActivity({user:"Admin",action:"created",module:"purchases",label:`Purchase bill: ${savedItem.supplier||"vendor"} · ${savedItem.billNumber||savedItem.id.slice(0,6)}`,targetId:savedItem.id,targetMod:"purchases"});}catch(e){showToast("⚠ Saved locally — sync failed: "+e.message);}
     onBillSaved?.(savedItem);
-  },[purchases,vendors,upsertVendor,accStock,stock,onBillSaved]);
+    return true;
+  },[purchases,vendors,upsertVendor,stock,onBillSaved]);
 
   const handleExpandDone=useCallback(async(expandedLines)=>{
     // Create physical stock entries
@@ -10711,7 +10630,7 @@ IMPORTANT: supplierName must be the FULL business name. Extract every line item 
       {loaded&&view==="upload"&&<UploadView fileData={fileData} setFileData={setFileData} extracting={extracting} onExtract={handleExtract} onManual={()=>{setDraft({type:"bill",id:uid(),billNumber:"",supplier:"",supplierGstin:"",supplierLocation:"",supplierCountry:"",supplierContact:"",billDate:today(),currency:"INR",items:[newPurchaseBillItem()],notes:"",docData:fileData?.dataUrl||"",billName:fileData?.name||"",status:"pending",paidAmount:0,createdAt:new Date().toISOString()});setView("verify");}}/>}
       {loaded&&view==="verify"&&draft&&<VerifyView draft={draft} setDraft={setDraft} fileData={fileData} vendors={vendors} accStock={accStock} purchases={purchases} customsDescs={customsDescs} canAddPhysical={!!KEYS.stock} onSave={handleSaveBill}/>}
       {loaded&&view==="expand"&&expandBill&&<ExpandView bill={expandBill} glossary={glossary} setGlossary={setGlossary} customMarkets={customMarkets} onAddMarket={addCustomMarket} onDone={handleExpandDone} onBack={()=>{setView("list");setExpandBill(null);}}/>}
-      {loaded&&view==="bulk"&&<BulkView queue={bulkQueue} idx={bulkIdx} setIdx={setBulkIdx} vendors={vendors} accStock={accStock} purchases={purchases} customsDescs={customsDescs} canAddPhysical={!!KEYS.stock} extractOne={extractOne} onSave={async item=>{await handleSaveBill(item);setView("list");setExpandBill(null);if(bulkIdx<bulkQueue.length-1){setBulkIdx(i=>i+1);setView("bulk");}else{showToast(`${bulkQueue.length} bills processed`);}}} onBack={()=>{setView("list");setBulkQueue([]);}}/>}
+      {loaded&&view==="bulk"&&<BulkView queue={bulkQueue} idx={bulkIdx} setIdx={setBulkIdx} vendors={vendors} accStock={accStock} purchases={purchases} customsDescs={customsDescs} canAddPhysical={!!KEYS.stock} extractOne={extractOne} onSave={async item=>{const r=await handleSaveBill(item,{bulk:true});if(r===false)return false;setView("list");setExpandBill(null);if(bulkIdx<bulkQueue.length-1){setBulkIdx(i=>i+1);setView("bulk");}else{showToast(`${bulkQueue.length} bills processed`);}}} onBack={()=>{setView("list");setBulkQueue([]);}}/>}
       {advDialog&&<AdvancePayDialog dialog={advDialog} accounts={finAccounts} onSave={async txn=>{const list=await loadK(vk.transactions)||[];await saveK(vk.transactions,[txn,...list]);showToast("Advance recorded in Finance");setAdvDialog(null);}} onSkip={()=>setAdvDialog(null)}/>}
     </Shell>
   );
@@ -11703,7 +11622,7 @@ function BulkView({queue,idx,setIdx,vendors,accStock=[],purchases=[],customsDesc
         <span style={{fontSize:12,color:C.inkFaint,flexShrink:0}}>Bill {idx+1} of {queue.length}</span>
       </div>
       {loading?(<div style={{textAlign:"center",padding:"48px 0",color:C.inkFaint,fontSize:13}}>Extracting bill {idx+1}...</div>)
-      :draft&&<VerifyView draft={draft} setDraft={setDraft} fileData={fd} vendors={vendors} accStock={accStock} purchases={purchases} customsDescs={customsDescs} canAddPhysical={canAddPhysical} onSave={async item=>{await onSave(item);setDraft(null);}}/>}
+      :draft&&<VerifyView draft={draft} setDraft={setDraft} fileData={fd} vendors={vendors} accStock={accStock} purchases={purchases} customsDescs={customsDescs} canAddPhysical={canAddPhysical} onSave={async item=>{if(await onSave(item)===false)return;setDraft(null);}}/>}
     </div>
   );
 }
@@ -12977,7 +12896,8 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
   const vk=accountingCompanyKeys(company);
   const isAt=company==="at";
   const INV_KEYS={invoices:vk.invoices,buyers:vk.buyers};
-	  const KEYS={accStock:vk.accStock,purchases:vk.purchases,stock:isAt?"":"ng-stock-v5"};
+	  // accStock is Atyahara's stock book only. Nikhil Gems' old category store is retired.
+	  const KEYS={accStock:isAt?vk.accStock:"",purchases:vk.purchases,stock:isAt?"":"ng-stock-v5"};
 	  const invPrefix=isAt?"AT":"NG";
 	  const activeCO=companyProfileFromKey(company);
   const [invoices,setInvoices]=useState(()=>readCache(INV_KEYS.invoices)||[]);
@@ -13122,7 +13042,7 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
     await saveK(INV_KEYS.buyers,list);
     return{draft:{...draftWithDischarge,buyerId:buyer.id,consigneeSameAsBuyer:true},buyers:list};
   };
-  useEffect(()=>{setDraft(null);setView("list");Promise.all([loadK(INV_KEYS.invoices),loadK(INV_KEYS.buyers),loadK(KEYS.accStock),KEYS.stock?loadK(KEYS.stock):Promise.resolve([]),loadK(KEYS.purchases),loadKFresh(vk.transactions),loadK("ng-customs-descs-v1")]).then(async([i,b,a,s,p,ft,cd])=>{let loadedBuyers=Array.isArray(b)?b:[];const reconciled=reconcileInvoiceList(i);const loadedInvoices=reconciled.next;setInvoices(loadedInvoices);if(reconciled.changed)await saveK(INV_KEYS.invoices,loadedInvoices);setBuyers(loadedBuyers);setAccStock(a||[]);setStock((s||[]).map(normalizeStockRecord));setPurchases(p||[]);setFinTxns(ft||[]);setCustomsDescs(Array.isArray(cd)&&cd.length?cd:[]);setLoaded(true);if(startDraft){const nextNo=nextInvoiceNo(loadedInvoices,invPrefix,startDraft.date||today());const prepared=await ensureBuyerForSbDraft({...startDraft,invNo:nextNo},loadedBuyers);loadedBuyers=prepared.buyers;setBuyers(loadedBuyers);setDraft(prepared.draft);setView("form");if(prepared.draft.autoAttach&&prepared.draft.sourceSbId)setAutoAttachId(prepared.draft.id);}});},[company]);
+  useEffect(()=>{setDraft(null);setView("list");Promise.all([loadK(INV_KEYS.invoices),loadK(INV_KEYS.buyers),KEYS.accStock?loadK(KEYS.accStock):Promise.resolve([]),KEYS.stock?loadK(KEYS.stock):Promise.resolve([]),loadK(KEYS.purchases),loadKFresh(vk.transactions),loadK("ng-customs-descs-v1")]).then(async([i,b,a,s,p,ft,cd])=>{let loadedBuyers=Array.isArray(b)?b:[];const reconciled=reconcileInvoiceList(i);const loadedInvoices=reconciled.next;setInvoices(loadedInvoices);if(reconciled.changed)await saveK(INV_KEYS.invoices,loadedInvoices);setBuyers(loadedBuyers);setAccStock(a||[]);setStock((s||[]).map(normalizeStockRecord));setPurchases(p||[]);setFinTxns(ft||[]);setCustomsDescs(Array.isArray(cd)&&cd.length?cd:[]);setLoaded(true);if(startDraft){const nextNo=nextInvoiceNo(loadedInvoices,invPrefix,startDraft.date||today());const prepared=await ensureBuyerForSbDraft({...startDraft,invNo:nextNo},loadedBuyers);loadedBuyers=prepared.buyers;setBuyers(loadedBuyers);setDraft(prepared.draft);setView("form");if(prepared.draft.autoAttach&&prepared.draft.sourceSbId)setAutoAttachId(prepared.draft.id);}});},[company]);
   // Keep stock/acct stock live: realtime invalidations land here (items added in
   // the Stock module, stock journal, or another device while Invoicing is open).
   useEffect(()=>onCacheRefresh(keys=>{
@@ -13132,13 +13052,13 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
     if(keys.includes(INV_KEYS.buyers))loadK(INV_KEYS.buyers).then(b=>Array.isArray(b)&&setBuyers(b)).catch(()=>{});
     if(keys.includes(INV_KEYS.invoices))loadK(INV_KEYS.invoices).then(i=>Array.isArray(i)&&setInvoices(reconcileInvoiceList(i).next)).catch(()=>{});
     if(KEYS.stock&&keys.includes(KEYS.stock))loadK(KEYS.stock).then(s=>setStock((s||[]).map(normalizeStockRecord))).catch(()=>{});
-    if(keys.includes(KEYS.accStock))loadK(KEYS.accStock).then(a=>setAccStock(a||[])).catch(()=>{});
+    if(KEYS.accStock&&keys.includes(KEYS.accStock))loadK(KEYS.accStock).then(a=>setAccStock(a||[])).catch(()=>{});
     if(keys.includes(vk.transactions))loadKFresh(vk.transactions).then(ft=>Array.isArray(ft)&&setFinTxns(ft)).catch(()=>{});
   }),[company]);
   // Belt-and-braces: pickers re-fetch on open so they never show a stale list.
   const refreshStock=useCallback(async()=>{
     try{
-      const [s,a]=await Promise.all([KEYS.stock?loadKFresh(KEYS.stock):Promise.resolve([]),loadKFresh(KEYS.accStock)]);
+      const [s,a]=await Promise.all([KEYS.stock?loadKFresh(KEYS.stock):Promise.resolve([]),KEYS.accStock?loadKFresh(KEYS.accStock):Promise.resolve([])]);
       setStock((s||[]).map(normalizeStockRecord));setAccStock(a||[]);
     }catch{}
   },[company]);
@@ -13260,35 +13180,8 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
         if(m.length)window.alert(liveListingAlertText(m,"This invoice deducted stock from the box(es) above — check and delete/adjust the online listing(s) if needed."));
       }).catch(()=>{});
     }
-    // Diff-based accounting stock update: restore old links then deduct new links.
-    const newAccStock=[...accStock];
-    let accChanged=false;
-    // Step 1 — restore acct qty for previously saved links (if editing)
-    if(existing){
-      existing.items.forEach(it=>{
-        const rq=acctLinkQty(it);
-        if(it.acctStockId&&rq){
-          const idx=newAccStock.findIndex(s=>s.id===it.acctStockId);
-          if(idx>=0){newAccStock[idx]={...newAccStock[idx],qty:(+newAccStock[idx].qty||0)+rq};accChanged=true;}
-        }
-      });
-    }
-    // Drop any outward movements previously recorded for this invoice, so re-saving re-adds cleanly.
-    newAccStock.forEach((s,i)=>{if((s.outs||[]).some(o=>o.invId===inv.id)){newAccStock[i]={...s,outs:(s.outs||[]).filter(o=>o.invId!==inv.id)};accChanged=true;}});
-    // Step 2 — deduct for current (new) acct links + record outward movement (Tally ledger)
-    inv.items.forEach(item=>{
-      const dq=acctLinkQty(item);
-      if(item.acctStockId&&dq){
-        const idx=newAccStock.findIndex(s=>s.id===item.acctStockId);
-        if(idx>=0){
-          const e=newAccStock[idx];
-          const out={invId:inv.id,invNo:inv.invNo||"",buyer:inv.buyerName||inv.buyer||"",date:inv.date||today(),qty:dq,unit:e.unit||item.unit||""};
-          newAccStock[idx]={...e,qty:Math.max(0,(+e.qty||0)-dq),outs:[...(e.outs||[]),out]};
-          accChanged=true;
-        }
-      }
-    });
-    if(accChanged&&company!=="at"){setAccStock(newAccStock);await saveK(KEYS.accStock,newAccStock);}
+    /* No category store to update: Atyahara's stock book is rebuilt from the
+       documents, and Nikhil Gems' is worked out by src/ngStock.js. */
     const wasExisting=!!latestInv||invoices.some(i=>i.id===inv.id);
     const list=await upsertVersionedItemK(INV_KEYS.invoices,inv,{prepend:!wasExisting,user:"Admin"});
     const savedInv=list.find(i=>i.id===inv.id)||inv;
@@ -13386,19 +13279,6 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
       });
     });
     if(physChanged){setStock(newStock);try{await saveStockK(newStock);}catch(e){showToast?.("⚠ Sync failed — reconnect or reload: "+e.message);}}
-    // Accounting stock: qty back on the shelf and this invoice's outward movements dropped (or re-added)
-    const acctLinks=(inv.items||[]).filter(it=>it.acctStockId&&acctLinkQty(it));
-    const hasOuts=accStock.some(s=>(s.outs||[]).some(o=>o.invId===inv.id));
-    if((acctLinks.length||hasOuts)&&company!=="at"){
-      let newAccStock=accStock.map(s=>(s.outs||[]).some(o=>o.invId===inv.id)?{...s,outs:(s.outs||[]).filter(o=>o.invId!==inv.id)}:s);
-      acctLinks.forEach(it=>{
-        const i=newAccStock.findIndex(s=>s.id===it.acctStockId);if(i<0)return;
-        const e=newAccStock[i];const dq=acctLinkQty(it);
-        const out={invId:inv.id,invNo:inv.invNo||"",buyer:inv.buyerName||inv.buyer||"",date:inv.date||today(),qty:dq,unit:e.unit||it.unit||""};
-        newAccStock[i]={...e,qty:Math.max(0,(+e.qty||0)+sign*dq),...(sign<0?{outs:[...(e.outs||[]),out]}:{})};
-      });
-      setAccStock(newAccStock);await saveK(KEYS.accStock,newAccStock);
-    }
     // The auto outward journal entry follows the stock (NG-scoped). Reinstating leaves it
     // to the next save, which rebuilds the entry from the invoice lines.
     if(sign>0&&company==="ng"){
@@ -13486,15 +13366,6 @@ function InvoicesApp({onHome,startDraft,startInvoiceId,onInvoiceIdConsumed,onPic
         links.forEach(({id,qty,qty2})=>{const i=newStock.findIndex(s=>s.id===id);if(i>=0){newStock[i]={...newStock[i],qty:(+(newStock[i].qty)||0)+(+qty||0),...(qty2>0?{qty2:String((+newStock[i].qty2||0)+(+qty2||0))}:{}),updatedAt:new Date().toISOString()};physChanged=true;}});
       });
       if(physChanged){setStock(newStock);try{await saveStockK(newStock);}catch(e){showToast?.("⚠ Sync failed — reconnect or reload: "+e.message);}}
-      // Restore accounting stock quantities + remove this invoice's outward movements
-      const acctLinks=stockAlreadyBack?[]:inv.items.filter(it=>it.acctStockId&&acctLinkQty(it));
-      const hasOuts=accStock.some(s=>(s.outs||[]).some(o=>o.invId===id));
-      if((acctLinks.length>0||hasOuts)&&company!=="at"){
-        let newAccStock=[...accStock];
-        acctLinks.forEach(it=>{const i=newAccStock.findIndex(s=>s.id===it.acctStockId);if(i>=0)newAccStock[i]={...newAccStock[i],qty:(+(newAccStock[i].qty)||0)+acctLinkQty(it)};});
-        newAccStock=newAccStock.map(s=>(s.outs||[]).some(o=>o.invId===id)?{...s,outs:s.outs.filter(o=>o.invId!==id)}:s);
-        setAccStock(newAccStock);await saveK(KEYS.accStock,newAccStock);
-      }
       // Remove calendar events
       const calData=await loadK(CAL_KEY);
       await saveK(CAL_KEY,calData.filter(e=>!inv.items.some(item=>e.id===`inv-ready-${item.id}`)));
@@ -14499,8 +14370,13 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
       return next;
     });
   };
-  // All known accounting descriptions — read directly from the real accStock store
-  const allAcctDescs=[...new Set([...accStock.map(s=>s.desc).filter(Boolean),...customsDescs.map(d=>d.desc).filter(Boolean)])].sort();
+  // All known accounting descriptions. Atyahara: its stock book. Nikhil Gems: the lines of
+  // confirmed bills that count as accounting stock, which is exactly what used to feed the
+  // old category store. Both: the customs descriptions list.
+  const allAcctDescs=useMemo(()=>{
+    const past=company==="ng"?purchases.flatMap(p=>p?.type==="bill"&&p.status!=="pending"&&p.trackAccStock!==false?(p.items||[]).filter(i=>i.addToAccountingStock!==false).map(i=>i.desc):[]):[];
+    return[...new Set([...accStock.map(s=>s.desc),...past,...customsDescs.map(d=>d.desc)].map(d=>String(d||"").trim()).filter(Boolean))].sort();
+  },[company,accStock,purchases,customsDescs]);
   // Shape names as quick-trigger shortcuts (e.g. type "Palmstone" → auto-fills description + HSN)
   const shapeNames=customsDescs.flatMap(d=>String(d.shape||"").split(/[,;]/).map(s=>s.trim())).filter(Boolean);
   // Handler for acctDesc: if value matches a shape name, auto-fill description + HSN
@@ -14817,9 +14693,9 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
                     <td style={{padding:"5px 7px",minWidth:200}}>
                       <input value={dispAcct} onChange={e=>siAcctDesc(idx,e.target.value)} style={{...CI,width:"100%",fontWeight:500}} placeholder="Type shape (Palmstone, Sphere…) or description" list="inv-acct-descs"/>
                       <div style={{marginTop:4,display:"flex",gap:4,flexWrap:"wrap"}}>
-                        <button onClick={()=>openAcctPicker(idx)} style={{fontSize:10,padding:"2px 8px",borderRadius:4,border:`1px solid ${item.acctStockId?C.teal:C.border}`,background:item.acctStockId?C.tealBg:"transparent",color:item.acctStockId?C.teal:C.inkFaint,cursor:"pointer",whiteSpace:"nowrap"}}>
+                        {(company!=="ng"||item.acctStockId)&&<button onClick={()=>openAcctPicker(idx)} style={{fontSize:10,padding:"2px 8px",borderRadius:4,border:`1px solid ${item.acctStockId?C.teal:C.border}`,background:item.acctStockId?C.tealBg:"transparent",color:item.acctStockId?C.teal:C.inkFaint,cursor:"pointer",whiteSpace:"nowrap"}}>
                           {item.acctStockId?(()=>{const s=accStock.find(x=>x.id===item.acctStockId);const dq=acctLinkQty(item);return`✓ ${s?.desc||"Acct linked"}${dq?` · −${formatInvQty(dq)} ${s?.unit||item.unit||""}`:""}`;})():"⊞ Acct. stock"}
-                        </button>
+                        </button>}
                         <button onClick={()=>openPhysPicker(idx)} style={{fontSize:10,padding:"2px 8px",borderRadius:4,border:`1px solid ${(item.stockLinks?.length||item.stockId)?C.blue:C.border}`,background:(item.stockLinks?.length||item.stockId)?C.blueBg:"transparent",color:(item.stockLinks?.length||item.stockId)?C.blue:C.inkFaint,cursor:"pointer",whiteSpace:"nowrap"}}>
                           {item.stockLinks?.length>1?(()=>{const sum=physLinkSummary(item.stockLinks,stock);return`✓ ${item.stockLinks.length} items${sum?` · ${sum}`:""}`;})():item.stockLinks?.length===1?(()=>{const s=(stock||[]).find(x=>x.id===item.stockLinks[0].id);const sum=physLinkSummary(item.stockLinks,stock);return`✓ ${s?.material||""}${s?.shape?` · ${s.shape}`:""}${sum?` · ${sum}`:""}`;})():item.stockId?(()=>{const s=(stock||[]).find(x=>x.id===item.stockId);const sum=item.qty?`−${formatInvQty(item.qty)} ${s?.unit||item.unit||""}`:"";return`✓ ${s?.material||""}${s?.shape?` · ${s.shape}`:""}${sum?` · ${sum}`:""}`;})():"⊞ Physical stock"}
                         </button>
@@ -26256,10 +26132,11 @@ function PurchaseBillMaker({showToast,onSaved,editBill=null,defaultCompany="nikh
     setSaving(true);
     try{
       const isEdit=!!editBill;
-      const needsBillNumber=!form.billNumber.trim();
-      const counter=needsBillNumber?(await loadK(MISC_BILL_KEY)||0)+1:(await loadK(MISC_BILL_KEY)||0);
-      if(needsBillNumber)await saveK(MISC_BILL_KEY,counter);
-      const billNumber=form.billNumber.trim()||`MISC-${String(counter).padStart(4,"0")}`;
+      const allBills=(await loadK(KEYS.purchases))||[];
+      const review=reviewBillBeforeSave(KEYS.purchases,{id:form.id,type:"bill",supplier:form.supplier.trim(),vendorId:form.vendorId||"",billNumber:form.billNumber.trim(),billDate:form.billDate,totalAmount:total,currency:"INR"},allBills,{canOpen:false});
+      if(review.action!=="save")return false;
+      // The number comes from the bills already made, not from a counter that can drift.
+      const billNumber=form.billNumber.trim()||await takeMiscBillNumber(allBills);
       await supabase.storage.createBucket("bill-docs",{public:true}).catch(()=>{});
 
       // Upload all PAN photos (those that still have base64 data but no URL yet)
@@ -26304,7 +26181,7 @@ function PurchaseBillMaker({showToast,onSaved,editBill=null,defaultCompany="nikh
         createdAt:existingBill.createdAt||new Date().toISOString(),
         updatedAt:new Date().toISOString(),
       };
-      await upsertItemK(KEYS.purchases,bill,{prepend:true});
+      await saveBillK(KEYS.purchases,bill);
       logActivity({user:"Admin",action:isEdit?"updated":"created",module:"misc",label:`No-GST bill: ${bill.supplier} · ${billNumber} · ${inr(total)}`,targetId:bill.id,targetMod:"purchases"});
       const matchedVendorId=form.vendorId||vendors.find(v=>v.name.toLowerCase()===form.supplier.trim().toLowerCase())?.id;
       if(matchedVendorId){

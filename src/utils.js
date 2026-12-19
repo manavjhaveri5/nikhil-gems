@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { supabase } from "./supabase.js";
+import { saveManyCore } from "../lib/saveMany.js";
 
 export const mob=window.innerWidth<700;
 
@@ -683,6 +684,30 @@ export const upsertItemK=async(k,item,{prepend=true}={})=>{
   const next=Array.isArray(data)?data:optimistic;
   _setCachedValue(k,next);
   return next;
+};
+
+/* Several lists in ONE write: lib/saveMany.js reads them once, applies the
+   record changes onto that fresh copy, checks no one saved in between, and
+   writes them all in a single request with a 20 second cut-off. For saves that
+   touch more than one list (classifying a bank line). Lists in app_data only.
+     changes: [{ key, upserts:[record], deletes:[id], prepend:true }]
+   Not used yet: it is here for the payments step of docs/accounting-rethink.md. */
+export const saveManyK=async(changes,opts={})=>{
+  if(DEMO_MODE)return {};
+  const list=(changes||[]).filter(c=>c?.key);
+  if(list.some(c=>_isRowKey(c.key)))throw new Error("saveManyK is for app_data lists, not row lists.");
+  if(!navigator.onLine)throw new Error("You are offline, so nothing was saved.");
+  const{values}=await saveManyCore(supabase,list,opts);
+  const keys=Object.keys(values);
+  const ts=Date.now();
+  keys.forEach(k=>{
+    _cache.set(k,_safeForLocalCache(values[k]));
+    _keyFetchedAt.set(k,ts);_keyRev.delete(k);
+    _lastLocalSave.set(k,ts);
+    globalThis.__ngDataChannel?.send({type:"broadcast",event:"invalidate",payload:{key:k,ts}}).catch(()=>{});
+  });
+  if(keys.length){_persistCache();_notifyRefresh(keys);}
+  return values;
 };
 
 /* Many items in one write, for bulk actions. A row key goes in app_rows_apply
