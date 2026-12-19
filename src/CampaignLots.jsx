@@ -117,7 +117,29 @@ async function directToYoutube(file, { title, text, onStep }) {
 /* A video to YouTube as Unlisted, through Social's connected channel. Takes a
    File (stored first, over 50 MB a 1080p copy) or a stored URL. Returns
    { url: "https://youtu.be/…", id, note }. */
-export async function videoToYoutube(src, { title = "", text = "", onStep } = {}) {
+/* YouTube's own upload limit (a channel can only put up so many videos a
+   day) or API quota: the video is hosted in our storage instead and the email
+   links straight to the MP4, which any phone or browser plays. */
+const YT_LIMIT = /exceeded the number of videos|uploadLimitExceeded|quota/i;
+export async function videoToYoutube(src, opts = {}) {
+  try { return await videoToYoutubeOnly(src, opts); }
+  catch (e) {
+    if (!YT_LIMIT.test(e.message || "")) throw e;
+    const { onStep } = opts;
+    let url = typeof src === "string" ? src : "";
+    if (!url) {
+      let up = src;
+      if (up.size > 50 * 1024 * 1024) {
+        const { fitVideoForStorage } = await import("./videoLab.js");
+        up = await fitVideoForStorage(up, { onProgress: (p, edge) => onStep?.(`YouTube is full for today — making a ${edge >= 1920 ? "1080p" : edge >= 1280 ? "720p" : "540p"} copy for our storage… ${Math.round(p * 100)}%`) });
+      }
+      const ext = (up.name.split(".").pop() || "mp4").toLowerCase();
+      url = await uploadToStorage(`campaign/lot-videos/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}.${ext}`, up, { onProgress: p => onStep?.(`YouTube is full for today — uploading to our storage… ${Math.round((p > 1 ? p / 100 : p) * 100)}%`) });
+    }
+    return { url, id: "", hosted: true, note: "YouTube's daily upload limit is used up, so this video plays from our own storage" };
+  }
+}
+async function videoToYoutubeOnly(src, { title = "", text = "", onStep } = {}) {
   // A file goes straight from this browser to YouTube, full quality, any size.
   if (typeof src !== "string") {
     try { return await directToYoutube(src, { title, text, onStep }); }
@@ -177,14 +199,18 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
 
   const save = async () => {
     const id = youtubeId(edit.videoUrl);
-    if (!id) return setErr("Paste the YouTube link of the video (an unlisted video works).");
+    const link = id ? "" : /^https?:\/\/\S+$/.test(String(edit.videoUrl || "").trim()) ? edit.videoUrl.trim() : "";
+    if (!id && !link) return setErr("Paste the YouTube link of the video (an unlisted video works).");
     if (!edit.title.trim()) return setErr("Give the lot a name.");
     setBusy(true); setErr("");
     try {
       const old = lots.find(l => l.id === edit.id);
-      const poster = edit.posterFor === id && edit.poster ? edit.poster : old && old.videoId === id && old.poster ? old.poster : await makePoster(id, edit.id);
+      const key = id || link;
+      const poster = edit.posterFor === key && edit.poster ? edit.poster
+        : old && (old.videoId ? old.videoId === id : old.videoUrl === link) && old.poster ? old.poster
+        : id ? await makePoster(id, edit.id) : await posterFromVideo(link, edit.id);
       const { posterFor, ...rest } = edit;
-      const lot = { ...rest, title: edit.title.trim(), details: edit.details.trim(), videoId: id, videoUrl: `https://youtu.be/${id}`, poster, updatedAt: new Date().toISOString(), createdAt: edit.createdAt || new Date().toISOString() };
+      const lot = { ...rest, title: edit.title.trim(), details: edit.details.trim(), videoId: id, videoUrl: id ? `https://youtu.be/${id}` : link, poster, updatedAt: new Date().toISOString(), createdAt: edit.createdAt || new Date().toISOString() };
       const next = old ? lots.map(l => l.id === lot.id ? lot : l) : [lot, ...lots];
       await saveLots(next); setLots(next); setEdit(null);
       if (!old && !picked.has(lot.id)) togglePick(lot.id);
@@ -206,9 +232,9 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
       let poster = "";
       try { setStep("Taking a frame for the email…"); poster = await posterFromVideo(f, edit.id); } catch {}
       const d = await videoToYoutube(f, { title: edit.title || (typeof list[0] === "string" ? "Lot" : list[0].name.replace(/\.[^.]+$/, "")), text: edit.details, onStep: setStep });
-      const vid = youtubeId(d.url);
+      const vid = youtubeId(d.url) || d.url;
       set({ videoUrl: d.url, ...(poster ? { poster, posterFor: vid } : {}) });
-      showToast?.(`✓ ${list.length > 1 ? `${list.length} videos joined and on` : "On"} YouTube (unlisted)${d.note ? ` — ${d.note}` : ""}`, d.note ? 9000 : 4000);
+      showToast?.(d.hosted ? `✓ ${list.length > 1 ? `${list.length} videos joined — ` : ""}${d.note}` : `✓ ${list.length > 1 ? `${list.length} videos joined and on` : "On"} YouTube (unlisted)${d.note ? ` — ${d.note}` : ""}`, d.note ? 9000 : 4000);
     } catch (e) { setErr(e.message || String(e)); }
     setStep(""); setBusy(false);
   };
@@ -220,7 +246,7 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
     const list = [...files].filter(Boolean);
     if (!list.length) return;
     setBusy(true); setErr(""); setPendingVids([]);
-    const made = [];
+    const made = []; let hosted = 0;
     try {
       for (let i = 0; i < list.length; i++) {
         const tag = `Lot ${i + 1} of ${list.length}: `;
@@ -232,9 +258,10 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
         try { step("taking a frame for the email…"); poster = await posterFromVideo(f, id); } catch {}
         const d = await videoToYoutube(f, { title: name, onStep: step });
         const vid = youtubeId(d.url);
-        if (!poster) poster = await makePoster(vid, id).catch(() => `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
+        if (d.hosted) hosted++;
+        if (!poster && vid) poster = await makePoster(vid, id).catch(() => `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
         const now = new Date().toISOString();
-        made.push({ ...blank(), id, title: name, videoId: vid, videoUrl: `https://youtu.be/${vid}`, poster, createdAt: now, updatedAt: now });
+        made.push({ ...blank(), id, title: name, videoId: vid, videoUrl: vid ? `https://youtu.be/${vid}` : d.url, poster, createdAt: now, updatedAt: now });
       }
     } catch (e) { setErr(`${made.length ? `${made.length} of ${list.length} lots made, then: ` : ""}${e.message || String(e)}`); }
     if (made.length) {
@@ -243,7 +270,7 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
         await saveLots(next); setLots(next);
         made.forEach(l => { if (!picked.has(l.id)) togglePick(l.id); });
         onChange?.(); setEdit(null);
-        showToast?.(`✓ ${made.length} lot${made.length > 1 ? "s" : ""} made and added to this mailer — Edit each to add weight and price`, 7000);
+        showToast?.(`✓ ${made.length} lot${made.length > 1 ? "s" : ""} made and added to this mailer — Edit each to add weight and price${hosted ? ` (${hosted} from our storage: YouTube's daily upload limit is used up)` : ""}`, 9000);
       } catch (e) { setErr(`Videos are on YouTube but the lots didn't save: ${e.message}`); }
     }
     setStep(""); setBusy(false);
@@ -287,6 +314,8 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
         {step && <div style={{ fontSize: 12, color: C.inkMid }}>{step}</div>}
         <div><span style={lab}>…or paste a YouTube link (unlisted is fine)</span><input value={edit.videoUrl} onChange={e => set({ videoUrl: e.target.value })} placeholder="https://youtu.be/…" style={FI()} /></div>
         {yt && <img src={edit.posterFor === yt && edit.poster ? edit.poster : `https://i.ytimg.com/vi/${yt}/hqdefault.jpg`} alt="" style={{ width: "100%", borderRadius: 7, display: "block" }} />}
+        {!yt && edit.poster && edit.posterFor === edit.videoUrl && <img src={edit.poster} alt="" style={{ width: "100%", borderRadius: 7, display: "block" }} />}
+        {!yt && /^https?:/.test(edit.videoUrl || "") && <div style={{ fontSize: 11, color: C.inkFaint }}>Plays from our own storage (not YouTube).</div>}
         <div><span style={lab}>Lot name</span><input value={edit.title} onChange={e => set({ title: e.target.value })} placeholder="Amethyst points lot" style={FI()} /></div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 70px 1fr", gap: 6 }}>
           <div><span style={lab}>Weight</span><input value={edit.weight} onChange={e => set({ weight: num(e.target.value) })} style={FI()} /></div>
