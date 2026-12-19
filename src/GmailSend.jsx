@@ -28,7 +28,16 @@ export function useGmailRunner({ onProgress, onDone, onError }) {
     stop.current = ""; setRunning(id);
     try {
       for (;;) {
-        const p = await mailApi({ action: "gmail_campaign_batch", id, start: true });
+        // A phone that locks or drops signal fails the check ("Load failed"); the
+        // server keeps sending regardless, so retry quietly before giving up.
+        let p, miss = 0;
+        for (;;) {
+          try { p = await mailApi({ action: "gmail_campaign_batch", id, start: true }); break; }
+          catch (e) {
+            if (++miss >= 6 || stop.current) throw new Error("Lost connection. The server keeps sending; reopen this page to see the count.");
+            await sleep(10_000);
+          }
+        }
         onProgress?.(p);
         if (["done", "paused", "cancelled"].includes(p.status)) { if (p.status === "done") onDone?.(id, p); break; }
         if (stop.current) { await halt(id); break; }
