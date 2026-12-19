@@ -57,6 +57,20 @@ export function ProgressBar({ p }) {
   );
 }
 
+/* The list's tags, folded into a few audiences that mean something (Sir, 19
+   Dec: the raw tags were too confusing). Picking one picks every tag in it;
+   anything not in a group is under "Other tags". */
+const GROUPS = [
+  ["everyone", "👥 Everyone", null],
+  ["active", "✅ Active buyers", /^(active|seg:active)$/],
+  ["trade", "🏷 Trade site buyers", /^(trade|approved|trade-prospect|wholesale-outreach)$/],
+  ["japan", "🇯🇵 Japan", /^(japan|country-jp|lang-ja)$/],
+  ["shows", "🎪 Met at shows", /^(show-customer|(denver|tucson|tima|munich|image|ikebukuro)-\d{4}|.*-show)$/],
+  ["site", "🌐 Website sign-ups", /^(form_subscriber|source: form|newsletter|popup|welcome_discount|source: shopify|store)$/],
+  ["engaged", "👆 Clicked or replied before", /^(clicked|replied)$/],
+  ["inactive", "💤 Inactive", /^(inactive|seg:inactive)$/],
+];
+const IMPORT_RE = /^(source: manual import|imported from file.*|broadcast list|seg:imported.*)$/;
 const tagLabel = t => t.startsWith("seg:") ? `${t.slice(4)} (old segment)` : t === "replied" ? "💬 replied before" : t === "clicked" ? "👆 clicked before" : t;
 const NOTE = "A few new pieces came in this week and I picked out the ones I thought you'd like.\n\nEach one is a single piece, so once it's gone it's gone.";
 const STYLES = [
@@ -89,9 +103,21 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
   useEffect(() => {
     mailApi({ action: "gmail_list_summary" }).then(s => {
       setSummary(s);
-      if (s.tags?.["seg:active"]) setTags(new Set(["seg:active"]));
+      if (s.tags?.["seg:active"] || s.tags?.active) setTags(new Set(Object.keys(s.tags || {}).filter(t => /^(active|seg:active)$/.test(t))));
     }).catch(e => setErr(e.message));
   }, []);
+  // How many people each audience reaches (anyone in any of its tags).
+  const [groupCounts, setGroupCounts] = useState({});
+  const [moreTags, setMoreTags] = useState(false);
+  const groupTags = re => Object.keys(summary?.tags || {}).filter(t => re.test(t));
+  useEffect(() => {
+    if (!summary) return;
+    GROUPS.filter(g => g[2]).forEach(([k, , re]) => {
+      const ts = groupTags(re);
+      if (!ts.length) return setGroupCounts(c => ({ ...c, [k]: 0 }));
+      mailApi({ action: "gmail_campaign_audience", tags: ts }).then(d => setGroupCounts(c => ({ ...c, [k]: d.count }))).catch(() => {});
+    });
+  }, [summary]);
   useEffect(() => {
     if (!summary) return;
     mailApi({ action: "gmail_campaign_audience", tags: [...tags] }).then(d => setCount(d.count)).catch(() => setCount(null));
@@ -134,7 +160,7 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
 
   const pill = on => ({ background: on ? C.teal : C.card, color: on ? "#fff" : C.ink, border: `1px solid ${on ? C.teal : C.border}`, borderRadius: 20, padding: "5px 12px", fontSize: 11, fontWeight: 700, cursor: "pointer" });
   const btn = (bg, fg, bd, on = true) => ({ background: on ? bg : C.card, color: on ? fg : C.inkFaint, border: `1px solid ${on ? bd : C.border}`, borderRadius: 9, padding: "10px 16px", fontSize: 12.5, fontWeight: 700, cursor: on ? "pointer" : "not-allowed" });
-  const tagList = Object.entries(summary?.tags || {}).sort((a, b) => b[1] - a[1]).slice(0, 24);
+  const tagList = Object.entries(summary?.tags || {}).sort((a, b) => b[1] - a[1]);
 
   return (
     <div style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: 12, padding: m ? 11 : 14, display: "grid", gap: 10 }}>
@@ -171,11 +197,28 @@ export default function GmailSend({ payload, subject, preheader, senderName, dra
       {tagList.length > 0 && (
         <div>
           <div style={{ fontSize: 9.5, fontWeight: 700, color: C.inkFaint, textTransform: "uppercase", letterSpacing: .6, marginBottom: 4 }}>
-            Audience — anyone with {tags.size ? "any of these" : "no tag picked: every subscribed contact"}{count != null ? ` · ${count} people` : ""}
+            Who gets it{count != null ? ` · ${count} people` : ""}{tags.size ? " (anyone in any picked group)" : ""}
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            {tagList.map(([t, n]) => <button key={t} type="button" disabled={!!running} onClick={() => setTags(p => { const s = new Set(p); s.has(t) ? s.delete(t) : s.add(t); return s; })} style={pill(tags.has(t))}>{tagLabel(t)} · {n}</button>)}
+            {GROUPS.map(([k, label, re]) => {
+              if (!re) return <button key={k} type="button" disabled={!!running} onClick={() => setTags(new Set())} style={pill(!tags.size)}>{label} · {summary?.counts?.subscribed ?? "…"}</button>;
+              const ts = groupTags(re);
+              if (!ts.length) return null;
+              const on = ts.every(t => tags.has(t));
+              return <button key={k} type="button" disabled={!!running} onClick={() => setTags(p => { const s = new Set(p); ts.forEach(t => on ? s.delete(t) : s.add(t)); return s; })} style={pill(on)}>{label}{groupCounts[k] != null ? ` · ${groupCounts[k]}` : ""}</button>;
+            })}
           </div>
+          {(() => {
+            const grouped = new Set(GROUPS.filter(g => g[2]).flatMap(g => groupTags(g[2])));
+            const other = tagList.filter(([t]) => !grouped.has(t) && !IMPORT_RE.test(t));
+            const loose = [...tags].filter(t => !grouped.has(t));
+            return (other.length > 0 || loose.length > 0) && <div style={{ marginTop: 6 }}>
+              <button type="button" onClick={() => setMoreTags(v => !v)} style={{ background: "none", border: "none", padding: 0, fontSize: 11, color: C.inkFaint, cursor: "pointer", textDecoration: "underline", fontFamily: "inherit" }}>{moreTags ? "Hide other tags" : `Other tags (${other.length})${loose.length ? ` · ${loose.length} picked` : ""}`}</button>
+              {moreTags && <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                {other.map(([t, n]) => <button key={t} type="button" disabled={!!running} onClick={() => setTags(p => { const s = new Set(p); s.has(t) ? s.delete(t) : s.add(t); return s; })} style={pill(tags.has(t))}>{tagLabel(t)} · {n}</button>)}
+              </div>}
+            </div>;
+          })()}
         </div>
       )}
 
