@@ -139,6 +139,9 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
      from a listing is that listing, so picking it in either view is the same
      pick, and a send marks it as mailed; the rest have nowhere to keep that. */
   const [source, setSource] = useState(ds.source || "listings");
+  /* The picker can take the whole draft while choosing; the email form comes
+     back with Done. */
+  const [wide, setWide] = useState(false);
   const [trade, setTrade] = useState(null); // live trade products, once asked for
   const [stockCards, setStockCards] = useState(null); // likewise the stock cards
   const [storeMap, setStoreMap] = useState(null); // eartheditions.co's products, by listing id
@@ -606,15 +609,19 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
           </div>
         )}
 
-        <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: m ? "minmax(0,1fr)" : "320px minmax(0,1fr)", alignContent: "start", gap: m ? 10 : 14, padding: m ? "10px 10px calc(14px + env(safe-area-inset-bottom))" : 14, overflowY: "auto", overflowX: "hidden", WebkitOverflowScrolling: "touch" }}>
+        <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: m || wide ? "minmax(0,1fr)" : "320px minmax(0,1fr)", alignContent: "start", gap: m ? 10 : 14, padding: m ? "10px 10px calc(14px + env(safe-area-inset-bottom))" : 14, overflowY: "auto", overflowX: "hidden", WebkitOverflowScrolling: "touch" }}>
           {/* Product picker */}
           <div style={{ ...card, display: "flex", flexDirection: "column", minHeight: m ? "auto" : 0 }}>
-            <div style={{ display: "flex", gap: 4, marginBottom: 8, background: C.card, borderRadius: 8, padding: 3, overflowX: "auto", scrollbarWidth: "none" }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 8 }}>
+            <div style={{ flex: 1, minWidth: 0, display: "flex", gap: 4, background: C.card, borderRadius: 8, padding: 3, overflowX: "auto", scrollbarWidth: "none" }}>
               {[["listings", `Listings (${listings.length})`], ["trade", `Trade site${trade ? ` (${tradeView.length})` : ""}`], ["stock", `Stock cards${stockCards ? ` (${stockView.length})` : ""}`], ["lots", `🎥 Lots${lots.length ? ` (${lots.length})` : ""}`]].map(([k, label]) => (
                 <button key={k} type="button" onClick={() => setSource(k)}
                   style={{ flex: m ? "0 0 auto" : 1, whiteSpace: "nowrap", border: "none", borderRadius: 6, padding: m ? "8px 10px" : "6px 8px", fontSize: m ? 12.5 : 11.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
                     background: source === k ? C.surface : "transparent", color: source === k ? C.ink : C.inkFaint, boxShadow: source === k ? "0 1px 2px rgba(0,0,0,.08)" : "none" }}>{label}</button>
               ))}
+            </div>
+            {!m && <button type="button" onClick={() => setWide(w => !w)} title={wide ? "Back to the email" : "Use the whole window to pick"}
+              style={{ flexShrink: 0, border: wide ? "none" : `1px solid ${C.border}`, background: wide ? C.ink : C.surface, color: wide ? "#FAF0DC" : C.ink, borderRadius: 7, padding: "6px 10px", fontSize: 11.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>{wide ? "✓ Done" : "⤢ Bigger"}</button>}
             </div>
             {source === "trade" && priceMode !== "trade" && trade && (
               <div style={{ fontSize: 11, color: C.inkMid, background: C.tealBg, borderRadius: 7, padding: "7px 9px", marginBottom: 8, lineHeight: 1.45 }}>
@@ -629,7 +636,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
               </div>
             )}
             {loadErr && <div style={{ fontSize: 11, color: C.red, marginBottom: 8 }}>{loadErr}</div>}
-            {source === "lots" && <LotsPanel lots={lots} setLots={setLots} picked={lotSel} togglePick={toggleLot} onChange={invalidate} showToast={showToast} />}
+            {source === "lots" && <LotsPanel lots={lots} setLots={setLots} picked={lotSel} togglePick={toggleLot} onChange={invalidate} showToast={showToast} wide={wide && !m} />}
             {source !== "lots" && <input value={q} onChange={e => setQ(e.target.value)} placeholder={source === "trade" ? "Search the trade site…" : source === "stock" ? "Search stock cards — stone, shape, SKU…" : "Search listings…"} style={{ ...FI(), marginBottom: 8 }} />}
             {source !== "lots" && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 11, color: C.inkMid, marginBottom: 8 }}>
@@ -764,7 +771,7 @@ export default function CampaignComposer({ listings = [], onClose, showToast, dr
           </div>
 
           {/* Compose + preview */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+          <div style={{ display: wide && !m ? "none" : "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
             <div style={{ ...card, display: "grid", gap: 10, gridTemplateColumns: mob() ? "1fr" : "1fr 1fr" }}>
               <div style={{ gridColumn: mob() ? "auto" : "1 / -1" }}>
                 <label style={lab}>Subject *</label>

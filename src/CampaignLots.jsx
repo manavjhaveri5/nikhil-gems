@@ -209,7 +209,8 @@ const uploadLotPhoto = (file, lotId) => uploadToStorage(`campaign/lots/${lotId}-
 
 const blank = () => ({ id: uid(), kind: "video", images: [], link: "", videoUrl: "", title: "", weight: "", unit: "kg", pieces: "", price: "", basis: "kg", details: "", deal: false, hidePrice: false });
 
-export default function LotsPanel({ lots, setLots, picked, togglePick, onChange, showToast }) {
+export default function LotsPanel({ lots, setLots, picked, togglePick, onChange, showToast, wide = false }) {
+  const [help, setHelp] = useState(false);
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -347,7 +348,7 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
     const photo = isPhotoLot(edit);
     const seg = on => ({ flex: 1, background: on ? C.ink : C.surface, color: on ? "#FAF0DC" : C.ink, border: `1px solid ${on ? C.ink : C.border}`, borderRadius: 7, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: busy ? "default" : "pointer" });
     return (
-      <div style={{ display: "grid", gap: 9, overflowY: "auto" }}>
+      <div style={{ display: "grid", gap: 9, overflowY: "auto", ...(wide ? { maxWidth: 760, width: "100%", margin: "0 auto" } : {}) }}>
         <div style={{ display: "flex", gap: 6 }}>
           <button type="button" disabled={busy} onClick={() => set({ kind: "video" })} style={seg(!photo)}>🎬 Video</button>
           <button type="button" disabled={busy} onClick={() => set({ kind: "photo" })} style={seg(photo)}>📷 Photos only</button>
@@ -430,7 +431,9 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8, minHeight: 0 }}>
-      <div style={{ fontSize: 11, color: C.inkMid, lineHeight: 1.45 }}>Offers that aren't in stock, shown by video. Upload the video here and it goes to YouTube as <b>Unlisted</b> on your connected channel (or paste a link). The email shows the video's frame with a ▶ that opens it.</div>
+      {help
+        ? <div onClick={() => setHelp(false)} style={{ fontSize: 11, color: C.inkMid, lineHeight: 1.45, background: C.card, borderRadius: 7, padding: "7px 9px", cursor: "pointer" }}>Offers that aren't in stock, shown by video or photos. A video goes to YouTube as <b>Unlisted</b> (the backup channel, or our storage, when YouTube is full for the day); the email shows its frame with a ▶ that opens it. A photo lot shows the photo. <u>Hide</u></div>
+        : <button type="button" onClick={() => setHelp(true)} style={{ alignSelf: "flex-start", background: "none", border: "none", padding: 0, fontSize: 11, color: C.inkFaint, cursor: "pointer", textDecoration: "underline", fontFamily: "inherit" }}>ⓘ How lots work</button>}
       <div style={{ display: "flex", gap: 6 }}>
         <button type="button" onClick={() => setEdit(blank())} disabled={busy} style={{ flex: 1, background: C.ink, color: "#FAF0DC", border: "none", borderRadius: 7, padding: "8px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>＋ New lot</button>
         <label style={{ flex: 1, background: C.card, border: `1px dashed ${C.border}`, borderRadius: 7, padding: "8px 12px", fontSize: 12.5, fontWeight: 700, cursor: busy ? "default" : "pointer", textAlign: "center", opacity: busy ? .6 : 1 }}>
@@ -440,12 +443,13 @@ export default function LotsPanel({ lots, setLots, picked, togglePick, onChange,
       </div>
       {step && <div style={{ fontSize: 12, color: C.inkMid }}>{step}</div>}
       {err && <div style={{ fontSize: 12, color: C.red }}>{err}</div>}
-      <div style={{ overflowY: "auto", display: "grid", gap: 6 }}>
+      <div style={{ overflowY: "auto", overflowX: "hidden", display: "grid", gap: wide ? 10 : 6, gridTemplateColumns: wide ? "repeat(auto-fill, minmax(300px, 1fr))" : "minmax(0,1fr)", alignContent: "start" }}>
         {!lots.length && <div style={{ fontSize: 12, color: C.inkFaint, textAlign: "center", padding: 16 }}>No lots yet.</div>}
         {lots.map(l => (
           <div key={l.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: 6, borderRadius: 8, border: `1px solid ${picked.has(l.id) ? C.ink : C.border}`, background: picked.has(l.id) ? C.card : "transparent" }}>
             <input type="checkbox" checked={picked.has(l.id)} onChange={() => { togglePick(l.id); onChange?.(); }} />
-            {l.poster && <img src={l.poster} alt="" style={{ width: 54, height: 36, objectFit: "cover", borderRadius: 4 }} />}
+            {l.poster ? <img src={l.poster} alt="" loading="lazy" style={{ width: wide ? 84 : 54, height: wide ? 84 : 36, objectFit: "cover", borderRadius: 4, flexShrink: 0, background: C.card }} />
+              : <div style={{ width: wide ? 84 : 54, height: wide ? 84 : 36, borderRadius: 4, flexShrink: 0, background: C.card }} />}
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{l.title}</div>
               <div style={{ fontSize: 10.5, color: C.inkFaint }}>{[lotMeta(l), lotPrice(l).price].filter(Boolean).join(" · ")}{l.mailedAt ? ` · mailed ${new Date(l.mailedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}` : ""}</div>
