@@ -1469,7 +1469,12 @@ async function updateEtsyListing(listingId, listing, ai, { forcePhotos = false }
         }
       }
     } else {
-      imagesSrc = imgUrls;
+      /* Nothing was sent. With a record that matches, the record still holds.
+         With no record (a listing put on Etsy by hand, or synced before the
+         record existed) Etsy's photos were kept, so none of ours are written
+         down as sent: doing that told every later sync "no change", and a
+         reshoot's photos never reached Etsy (4 listings, 17 Dec 2026). */
+      imagesSrc = Array.isArray(sent) ? imgUrls : undefined;
     }
   }
 

@@ -11541,7 +11541,11 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
       ...(+listing.price_etsy > 0 ? { price: Math.round(+listing.price_etsy) } : {}) }, { prepend: true })
       .catch(e => showToast(`⚠ It is renewed on Etsy, but the Renew tab couldn't note it: ${e.message}`, 9000));
   };
-  const handleSave = async (listing, publishTo = {}, { live = false, etsyNow = false, liveKeys = [], skipKeys = [], renewEtsy = false } = {}) => {
+  /* forcePhotos: the photos changed on purpose (a reshoot merged onto this
+     listing), so every place it is on takes the new set even when its own
+     record says nothing changed (Sir, 20 Dec 2026: reshoot photos said sent
+     but Etsy still had the old ones). */
+  const handleSave = async (listing, publishTo = {}, { live = false, etsyNow = false, liveKeys = [], skipKeys = [], renewEtsy = false, forcePhotos = false } = {}) => {
     let savedListing = ensureListingOrderId(listing);
     if ((listing.images || []).some(isLocalMediaUrl) || isLocalMediaUrl(listing.video)) {
       showToast("Uploading listing media...");
@@ -11615,7 +11619,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     const results = await Promise.allSettled(targets.map(pkey =>
       goLive(pkey) && newTargets.includes(pkey)
         ? handlePublish(savedListing, pkey, { syncOnly: false, allowCreate: true, goLiveNow: etsyNow })
-        : handlePublish(savedListing, pkey, { syncOnly: true, allowCreate: newTargets.includes(pkey) })
+        : handlePublish(savedListing, pkey, { syncOnly: true, allowCreate: newTargets.includes(pkey), forcePhotos })
     ));
     const failed = results.filter(r => r.status === "rejected");
     if (renewEtsy) {

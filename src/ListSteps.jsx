@@ -559,7 +559,7 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
     const store = !!mg.store && !onStoreNow(form);
     // Renewed on Etsy only when ticked on the Update page (off by default): it costs Etsy's $0.20.
     const renewEtsy = !!mg.renew && etsyExpired(form);
-    onApply(mergeFields(), store ? { store: true } : {}, { live: store, liveKeys: store ? ["store"] : [], skipKeys: [], renewEtsy });
+    onApply(mergeFields(), store ? { store: true } : {}, { live: store, liveKeys: store ? ["store"] : [], skipKeys: [], renewEtsy, forcePhotos: true });
   };
 
   /* Save & close: stop here and carry on later. A merge keeps its ticks on the
