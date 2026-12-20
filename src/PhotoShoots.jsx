@@ -650,12 +650,45 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
   /* A change made on an approved piece's card (its cover, the order of its
      photos, its stock card) goes into its listing draft too. Once the listing
      is on a marketplace it is left alone: that is changed in the listing. */
-  const syncListing = async (g, d) => {
+  /* A listed piece's photos put in a new order on its card (drag, or ◀ ★ ▶;
+     Sir 20 Dec 2026: "allow me to drag and change cover"). Four seconds after
+     the last move the listing takes the order and Listing Manager (mounted
+     here) sends the photos again to every place it is on. The listing's own
+     copies (stamped) are reordered, matched to the shots by original_images. */
+  const orderTimers = useRef({});
+  const queueOrder = g => {
+    clearTimeout(orderTimers.current[g.id]);
+    orderTimers.current[g.id] = setTimeout(() => { delete orderTimers.current[g.id]; pushOrder(g).catch(e => setErr(`Piece ${g.n}: the new photo order wasn't sent (${e.message || e})`)); }, 4000);
+  };
+  const pushOrder = async g => {
+    const d = detailsRef.current[g.id] || {};
+    const prior = d.listing_id ? await getListingRow(d.listing_id) : null;
+    if (!prior || !Array.isArray(prior.images)) return;
+    const ph = listingPhotos(g, d);
+    const origOf = u => prior.original_images?.[u] || ph.originals[u] || u;
+    const used = new Set(), images = [];
+    for (const u of ph.images) {
+      const hit = prior.images.find(p => !used.has(p) && (p === u || origOf(p) === origOf(u)));
+      if (hit) { used.add(hit); images.push(hit); }
+    }
+    for (const p of prior.images) if (!used.has(p)) images.push(p);   // photos the listing has that aren't from this shoot keep their place at the end
+    if (JSON.stringify(images) === JSON.stringify(prior.images)) return;
+    flash(`Piece ${g.n}: sending the new photo order…`);
+    setListingFor(x => ({ ...(x || { id: "", gid: "", n: 0, pick: null }), photoOrder: { id: d.listing_id, images, n: Date.now() } }));
+  };
+  const photosSent = (id, r) => {
+    const g = groups.find(x => detailsRef.current[x.id]?.listing_id === id);
+    if (g) { flash(r.ok ? `Piece ${g.n}: new photo order is live everywhere it's listed.` : `Piece ${g.n}: new order saved, but ${r.failed.join("; ")}`); checkListed(g); }
+  };
+  const syncListing = async (g, d, { order = false } = {}) => {
     if (d?.status !== "approved" || !d.listing_id) return;
     try {
       const prior = await getListingRow(d.listing_id);
       if (!prior) return;
-      if (isPublished(prior)) { flash("It is already on a marketplace: change this in its listing."); return; }
+      if (isPublished(prior)) {
+        if (order) { queueOrder(g); return; }
+        flash("It is already on a marketplace: change this in its listing."); return;
+      }
       const ph = listingPhotos(g, d);
       await upsertItemK(LISTINGS_KEY, { ...prior, images: ph.images, original_images: { ...(prior.original_images || {}), ...ph.originals }, linked_stock_id: d.stock_id || "", officeLocation: d.stock_location || "",
         sku: d.stock_sku || prior.sku || "", updated_at: new Date().toISOString() });
@@ -1044,7 +1077,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
             <FastPieceCard done={isDone(g)} g={g} d={details[g.id] || NO_DETAIL} status={statusOf(g)} busy={busyGroup === g.id}
               stock={stock} loadStock={loadStock} cards={cards}
               onSplit={toggleBreak} onSep={toggleSep} onUnused={f => setUnused(f, true)} onPreview={setPreview}
-              onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next); }}
+              onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next, { order: "photo_order" in patch || "cover_id" in patch }); }}
               noVideo={noVideo(g, details[g.id] || {})} isAdmin={isAdmin} videoBusy={videoBusy.startsWith(g.id) ? (videoBusy.split("|")[1] || "…") : ""} onAddVideo={f => addVideoTo(g, f)}
               onWaiveVideo={() => { setDetail(g, { video_waived: { by: who || "Admin", at: new Date().toISOString() } }); flash(`Piece ${g.n} can be listed without a video.`); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
@@ -1119,7 +1152,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
       {listingFor && (
         <React.Suspense fallback={<div style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(0,0,0,.5)", display: "grid", placeItems: "center" }}>
           <div style={{ background: C.surface, borderRadius: 14, padding: "18px 24px", fontSize: 14, fontWeight: 700, color: C.ink }}>Opening the listing steps…</div></div>}>
-          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed, onSaved: mergedInto, onDupRemoved: dupRemoved, onRenewed: l => { const g = groups.find(x => detailsRef.current[x.id]?.reshoot_listing_id === l.id); if (g) checkListed(g); } }} />
+          <ListingPopup currentUser={currentUser} embed={{ ...listingFor, onClose: listingClosed, onSaved: mergedInto, onDupRemoved: dupRemoved, onPhotosSent: photosSent, onRenewed: l => { const g = groups.find(x => detailsRef.current[x.id]?.reshoot_listing_id === l.id); if (g) checkListed(g); } }} />
         </React.Suspense>
       )}
       {preview && (
@@ -1280,11 +1313,21 @@ export function PieceCard({ onEditPrice, noVideo = false, isAdmin = false, video
   const listing = orderedPhotos(g, d);
   const shown = [...listing, ...g.files.filter(f => f.kind !== "photo")];
   const asShot = shown.every((f, i) => f.id === g.files[i]?.id);   // splitting between two shots only means something in shooting order
-  const canOrder = open || (status === "approved" && !listed.length);
+  // Listed pieces too (Sir, 20 Dec 2026): the new order is sent to every place it is on.
+  const canOrder = open || status === "approved";
   const move = (id, by) => {
     const ids = listing.map(f => f.id), i = ids.indexOf(id), to = Math.max(0, Math.min(ids.length - 1, i + by));
     if (i < 0 || to === i) return;
     ids.splice(to, 0, ids.splice(i, 1)[0]);
+    onDetail({ photo_order: ids, cover_id: ids[0] });
+  };
+  // Drag a photo onto another to take its place (a photo dropped first becomes the cover).
+  const dragId = useRef(null);
+  const [dragOver, setDragOver] = useState(null);
+  const moveTo = (from, to) => {
+    const ids = listing.map(f => f.id), i = ids.indexOf(from), j = ids.indexOf(to);
+    if (i < 0 || j < 0 || i === j) return;
+    ids.splice(j, 0, ids.splice(i, 1)[0]);
     onDetail({ photo_order: ids, cover_id: ids[0] });
   };
 
@@ -1314,7 +1357,13 @@ export function PieceCard({ onEditPrice, noVideo = false, isAdmin = false, video
           {shown.map((f, i) => (
             <React.Fragment key={f.id}>
               <div style={{ width: TH }}>
-                <div style={{ position: "relative" }}>
+                <div style={{ position: "relative", borderRadius: 10, outline: dragOver === f.id ? `3px solid ${C.gold}` : "none", outlineOffset: 2, cursor: canOrder && f.kind === "photo" && photos.length > 1 ? "grab" : undefined }}
+                  draggable={canOrder && f.kind === "photo" && photos.length > 1}
+                  onDragStart={e => { dragId.current = f.id; e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", f.id); } catch {} }}
+                  onDragOver={e => { if (dragId.current && f.kind === "photo") { e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (dragOver !== f.id) setDragOver(f.id); } }}
+                  onDragLeave={() => setDragOver(x => x === f.id ? null : x)}
+                  onDragEnd={() => { dragId.current = null; setDragOver(null); }}
+                  onDrop={e => { e.preventDefault(); const from = dragId.current; dragId.current = null; setDragOver(null); if (from && f.kind === "photo") moveTo(from, f.id); }}>
                   <Thumb f={d.edits?.[f.id] ? { ...f, thumb: d.edits[f.id] } : f} cover={f.id === coverId} onClick={() => onPreview(f)} />
                   {f.kind === "photo" && photos.length > 1 && <span style={{ position: "absolute", left: 5, top: 5, minWidth: 18, textAlign: "center", fontSize: 11, fontWeight: 800, borderRadius: 9, padding: "1px 5px",
                     background: i === 0 ? C.gold : "rgba(0,0,0,.6)", color: "#fff", pointerEvents: "none" }}>{i === 0 ? "Cover" : i + 1}</span>}

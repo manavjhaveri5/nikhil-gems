@@ -10838,6 +10838,37 @@ export default function ListingManagerApp({ onHome, startTab = "listings", onOpe
   /* Photos put a piece onto a listing we already had, and the listing made
      for that piece alone is now a second copy (embed.removeDup = { id }): it
      is taken off every place it is on and deleted, so there aren't two. */
+  /* Photos changed the order of a listed piece's photos (a new cover, Sir
+     20 Dec 2026: "allow me to drag and change cover"): embed.photoOrder =
+     { id, images, n }. The listing takes the new order and every place it is
+     on gets its photos again in that order — the same resend as "Resend
+     photos", never a publish. */
+  const orderDone = useRef("");
+  useEffect(() => {
+    const po = embed?.photoOrder;
+    const tok = po?.id ? `${po.id}:${po.n}` : "";
+    if (!tok || !loaded || orderDone.current === tok) return;
+    orderDone.current = tok;
+    (async () => {
+      const failed = [];
+      try {
+        // A listing that can't be read back is never written: a bare { id, images } row would replace it.
+        const updated = await patchListingItem({ id: po.id }, cur => {
+          if (!cur?.title || !Array.isArray(cur.images)) throw new Error("its listing couldn't be read");
+          return { ...cur, images: po.images, updated_at: new Date().toISOString() };
+        });
+        setListings(prev => prev.map(x => x.id === updated.id ? updated : x));
+        const targets = liveTargets(updated).filter(p => !p.legacy && !(p.key === "trade" && tradeRefOnly(updated)));
+        if (targets.length) showToast(`Sending the new photo order to ${targets.map(p => p.label).join(", ")}…`, 6000);
+        for (const p of targets) {
+          try { await handlePublish(updated, p.key, { syncOnly: true, allowCreate: false, forcePhotos: true }); }
+          catch (e) { failed.push(`${p.label}: ${e.message || "didn't update"}`); }
+        }
+        showToast(failed.length ? `⚠ New photo order saved, but not on ${failed.join(" · ")}` : `✓ New photo order${targets.length ? ` on ${targets.map(p => p.label).join(", ")}` : " saved"}`, failed.length ? 12000 : 5000);
+      } catch (e) { failed.push(e.message || "the listing didn't save"); showToast(`⚠ The new photo order didn't save: ${e.message || e}`, 12000); }
+      embed.onPhotosSent?.(po.id, { ok: !failed.length, failed });
+    })();
+  }, [loaded, embed?.photoOrder?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const dupDone = useRef("");
   useEffect(() => {
     const id = embed?.removeDup?.id;
