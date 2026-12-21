@@ -36,7 +36,7 @@ import { mob, uid, loadK, upsertItemK, deleteItemK, DEMO_MODE } from "./utils.js
 import { KEYS } from "./constants.js";
 import { markStockFromListing } from "./stockMarks.js";
 import {
-  listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, kindOf, sortChosen, orderFiles,
+  listShoots, getShoot, getGroups, getListingRow, saveShoot, saveGroup, groupsOf, groupId, kindOf, sortChosen, orderFiles,
   findLiveClips, processFile, warmVideo, splitByFolders, deleteShoot, listingFromGroup, orderedPhotos, isPublished, mergeWritten, measuresOf, isRound, missingForExact, LISTINGS_KEY,
 } from "./photoShoots.js";
 import ReshootPanel, { reshootSaid } from "./ReshootPanel.jsx";
@@ -338,11 +338,24 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     const b = new Set(s.breaks || []); b.has(fileId) ? b.delete(fileId) : b.add(fileId);
     return { ...s, breaks: [...b] };
   });
-  const toggleSep = fileId => guard([fileId]) && mutate(s => {
+  /* A piece is named after its first shot, so leaving that shot out (or
+     splitting there) gives it a new id. Its details (what it is, size,
+     weight, order) go with it to the new id instead of being lost (Sir 21 Dec
+     2026: "i cant delete photos" - every × on the cover wiped the piece). */
+  const carryFrom = fileId => {
+    const g = groupsRef.current.find(x => x.first === fileId);
+    const old = g && detailsRef.current[g.id];
+    if (!g || !old || g.files.length < 2) return;
+    const first = g.files[1].id, id = groupId(shootRef.current.id, first);
+    if (detailsRef.current[id]) return;
+    const { id: _i, first: _f, updated_at: _u, ...keep } = old;
+    setDetail({ id, first }, { ...keep, photo_order: (old.photo_order || []).filter(x => x !== fileId), cover_id: old.cover_id === fileId ? "" : old.cover_id });
+  };
+  const toggleSep = fileId => guard([fileId]) && (carryFrom(fileId), true) && mutate(s => {
     const seps = new Set(s.seps || []); seps.has(fileId) ? seps.delete(fileId) : seps.add(fileId);
     return { ...s, seps: [...seps], breaks: (s.breaks || []).filter(x => x !== fileId) };
   });
-  const setUnused = (fileId, on) => guard([fileId]) && mutate(s => ({
+  const setUnused = (fileId, on) => guard([fileId]) && (on && carryFrom(fileId), true) && mutate(s => ({
     ...s, unused: on ? [...new Set([...(s.unused || []), fileId])] : (s.unused || []).filter(x => x !== fileId),
     breaks: (s.breaks || []).filter(x => x !== fileId),
   }));
