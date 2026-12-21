@@ -24902,6 +24902,11 @@ function BoiRemittanceForm({showToast}){
   });
   const [form,setForm]=useState(freshForm);
   const [generating,setGenerating]=useState(false);
+  /* "Send to the bank": the email below goes from sejal.nikhilgems@gmail.com
+     with the BOI PDF last generated for this set (api/mail.js boi_send). */
+  const BOI_BANK_TO="NepeanSeaRoad.MumbaiSouth@bankofindia.bank.in";
+  const [bankTo,setBankTo]=useState(BOI_BANK_TO);
+  const [bankSending,setBankSending]=useState(false);
   const [docPicks,setDocPicks]=useState({}); // the linked invoices' own documents: key → ticked
   const [amountTouched,setAmountTouched]=useState(false); // user typed their own figure
   const [shipTouched,setShipTouched]=useState(false); // user picked their own shipping date
@@ -25882,7 +25887,7 @@ function BoiRemittanceForm({showToast}){
       <div style={{background:C.surface,border:`1.5px solid ${C.border}`,borderRadius:10,padding:"18px 20px",marginBottom:14}}>
         {secHdr(C.blue,"Email to the bank")}
         <div style={{fontSize:11.5,color:C.inkMid,marginTop:-6,marginBottom:12,lineHeight:1.5}}>
-          Everything the bank needs to find this payment and match it to the documents. Copy it into the mail that carries the PDF.
+          Everything the bank needs to find this payment and match it to the documents. Send it from here with the PDF, or copy it into your own mail.
           {remit1?` The reference and value date are from the remittance register (${remit1.irt||"entry"}).`:" The reference is on the advice: field 20, the transaction reference."}
         </div>
         <div style={{display:"grid",gridTemplateColumns:mob?"1fr":"1fr 1fr",gap:12,marginBottom:12}}>
@@ -25900,6 +25905,44 @@ function BoiRemittanceForm({showToast}){
           <button type="button" onClick={()=>copy(email.body,"Message")} style={smallBtn(C.blue,C.blueBg)}>📋 Copy message</button>
           <button type="button" onClick={()=>copy(email.subject,"Subject")} style={smallBtn(C.inkMid,C.surface)}>Copy subject</button>
         </div>
+        {(()=>{
+          const cur=sets.find(x=>x.id===form.setId)||null,pdf=cur?.pdf||null,sent=cur?.sent||null;
+          const send=async()=>{
+            if(!pdf?.url){showToast("Generate the BOI PDF first: it goes with the email");return;}
+            const to=bankTo.trim();
+            if(!to){showToast("Enter the bank's email address");return;}
+            if(!window.confirm(`Send this email now?\n\nFrom: sejal.nikhilgems@gmail.com\nTo: ${to}\nSubject: ${email.subject}\nAttached: ${pdf.fileName||"BOI.pdf"}${sent?`\n\n⚠ Already sent on ${new Date(sent.at).toLocaleString("en-IN")} to ${sent.to}.`:""}`))return;
+            setBankSending(true);
+            try{
+              const r=await fetch("/api/mail",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"boi_send",to,subject:email.subject,body:email.body,pdf_url:pdf.url,pdf_name:pdf.fileName})});
+              const d=await r.json().catch(()=>({}));
+              if(!r.ok||!d.ok)throw new Error(d.error||`HTTP ${r.status}`);
+              const mark={at:new Date().toISOString(),to,from:d.from||"sejal.nikhilgems@gmail.com",subject:email.subject,file:pdf.fileName||"",messageId:d.messageId||"",by:d.by||""};
+              try{
+                const fresh=await loadKFresh(BOI_SETS_KEY).catch(()=>sets);
+                const next=(Array.isArray(fresh)?fresh:sets).map(x=>x.id===cur.id?{...x,sent:mark,sends:[...(x.sends||[]),mark]}:x);
+                await saveK(BOI_SETS_KEY,next);setSets(next);
+              }catch(e){console.error("BOI sent mark not kept:",e);}
+              showToast(`✓ Sent to ${to} from Sejal's Gmail`);
+            }catch(e){showToast("Not sent: "+(e?.message||e));}
+            finally{setBankSending(false);}
+          };
+          return(
+            <div style={{marginTop:14,paddingTop:12,borderTop:`1px solid ${C.border}`}}>
+              <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+                <span style={{fontSize:12,color:C.inkMid}}>To</span>
+                <input value={bankTo} onChange={e=>setBankTo(e.target.value)} style={{...FI,flex:1,minWidth:220,fontSize:12.5}}/>
+                <button type="button" disabled={bankSending||!pdf?.url} onClick={send} title={pdf?.url?`Sends from sejal.nikhilgems@gmail.com with ${pdf.fileName||"the BOI PDF"}`:"Generate the BOI PDF first"}
+                  style={{...smallBtn("#fff",C.blue),border:`1px solid ${C.blue}`,padding:"7px 16px",fontWeight:700,opacity:bankSending||!pdf?.url?.55:1}}>{bankSending?"Sending…":sent?"Send again":"✉ Send to the bank"}</button>
+              </div>
+              <div style={{fontSize:11,color:sent?C.green:C.inkFaint,marginTop:6}}>
+                {sent?`✓ Sent ${new Date(sent.at).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})} to ${sent.to}${sent.file?` with ${sent.file}`:""}.`
+                  :pdf?.url?`From sejal.nikhilgems@gmail.com, with ${pdf.fileName||"the BOI PDF"} attached (the one last generated for this set).`
+                  :"Generate the BOI PDF first: the email goes with it attached."}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Signature */}

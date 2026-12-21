@@ -105,6 +105,32 @@ export default async function handler(req, res) {
   const user = await requireUser(req, res);
   if (!user) return;
   req.user = user;
+  /* The BOI form's "Send to the bank": the remittance email from
+     sejal.nikhilgems@gmail.com (scripts/gmail-bridge-ng.gs), with the BOI PDF
+     the form kept in our storage. Bank of India addresses only. */
+  if (req.body?.action === "boi_send" || req.body?.action === "boi_ping") {
+    const url = process.env.GMAIL_NG_BRIDGE_URL, secret = process.env.GMAIL_NG_BRIDGE_SECRET;
+    if (!url || !secret) return res.status(503).json({ error: "Sejal's Gmail isn't connected yet (GMAIL_NG_BRIDGE_URL / GMAIL_NG_BRIDGE_SECRET)", notConfigured: true });
+    const b = req.body;
+    let body;
+    if (b.action === "boi_ping") body = { action: "ping" };
+    else {
+      const to = String(b.to || "").split(/[,;\s]+/).map(x => x.trim().toLowerCase()).filter(Boolean);
+      if (!to.length || !to.every(x => /^[^@\s]+@bankofindia\.(bank\.in|co\.in)$/.test(x))) return res.status(400).json({ error: "Only Bank of India addresses can be mailed from here" });
+      const pdf = String(b.pdf_url || "");
+      if (!pdf.startsWith(`${process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL}/storage/`)) return res.status(400).json({ error: "Generate the BOI PDF first" });
+      const subject = String(b.subject || "").slice(0, 300), text = String(b.body || "").slice(0, 20000);
+      if (!subject.trim() || !text.trim()) return res.status(400).json({ error: "The email has no subject or message" });
+      body = { action: "send", to: to.join(","), subject, body: text, pdf_url: pdf, pdf_name: String(b.pdf_name || "BOI.pdf").replace(/[^\w.\- ]+/g, "_").slice(-100), name: "Nikhil Gems" };
+    }
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, secret }), redirect: "follow", signal: AbortSignal.timeout(60_000) });
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d) return res.status(502).json({ error: `Sejal's Gmail answered ${r.status}` });
+      if (d.error) return res.status(502).json({ error: d.error });
+      return res.json({ ok: true, messageId: d.messageId || "", threadId: d.threadId || "", from: d.from || "", by: user.email || "" });
+    } catch (e) { return res.status(502).json({ error: e.message }); }
+  }
   // Approve on the Trade page: status, set-up link and welcome email in one server step.
   if (req.body?.action === "trade_approve") {
     try { return res.json(await approveBuyer({ id: req.body.id, siteUrl: req.body.site_url, sendTx, by: user.email || "" })); }

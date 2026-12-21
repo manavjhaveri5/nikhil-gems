@@ -447,7 +447,9 @@ export default function ListSteps({ form, orders, stock = [], weightKg: weightKg
   /* The simple price screen (a piece coming from Photos, one price, no variants):
      Next waits for a price, and for one that doesn't lose money when the cost
      is known. The full working, opened, lifts that: whoever opens it knows why. */
-  const simple = quick && !allSteps && !merge && vi < 0;
+  /* A reshoot (merge) whose price is changed through "all steps" gets the
+     same simple screen and slider (Sir, 21 Dec 2026), not the old working. */
+  const simple = quick && vi < 0 && (merge ? allSteps : !allSteps);
   const simpleKeep = simple && etsyPays ? Math.round(money4("etsy", etsyPays, "₹")?.profit || 0) : 0;
   const priceStop = simple && !showWork && chosen.length > 0 ? (!etsyPrice ? "Pick a price first" : cost > 0 && simpleKeep < 0 ? "We lose money at this price" : "") : "";
   /* What other Etsy shops ask for pieces like it (Etsy's own search, no AI, no
