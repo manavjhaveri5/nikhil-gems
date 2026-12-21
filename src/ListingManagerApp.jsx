@@ -12823,7 +12823,17 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
             try {
               let saved = ensureListingOrderId(listing);
               if ((saved.images || []).some(isLocalMediaUrl) || isLocalMediaUrl(saved.video)) saved = await persistListingMedia(saved);
-              await saveListingItem(saved, { prepend: !listings.some(l => l.id === saved.id) });
+              /* A piece's photos put onto a live listing (embed.merge) bring it
+                 back to the top of New, as Save does. */
+              const was = listings.find(l => l.id === saved.id);
+              if (embed?.merge && was && Object.values(was.platforms || {}).some(p => p?.status === "active")) {
+                const had = new Set((was.images || []).filter(u => typeof u === "string"));
+                if ((saved.images || []).some(u => typeof u === "string" && !had.has(u)) || (!!saved.video && saved.video !== was.video)) saved = { ...saved, refreshed_at: new Date().toISOString() };
+              }
+              await saveListingItem(saved, { prepend: !was });
+              /* Publishing from the steps saves too: the Photos piece is told the
+                 listing took it, or its card stayed "To approve" (Sir 21 Dec 2026). */
+              if (embed?.merge) embed.onSaved?.(saved);
               const res = await handlePublish(saved, pkey, { syncOnly: false, allowCreate: true, goLiveNow: !!opts.goLiveNow });
               const fresh = ((await loadKFresh(LIST_KEY).catch(() => null)) || []).find(x => x.id === saved.id) || saved;
               // A problem the platform reported stays on screen — not swapped out by the ✓.
