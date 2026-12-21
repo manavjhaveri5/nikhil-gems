@@ -419,7 +419,11 @@ async function aiGenerate(listing) {
      size, look and use. "Lapidary" and the like are trade words nobody searches. */
   const etsyTitleSpec = repeatable
     ? `60-100 chars, no ALL CAPS. Start with the phrase buyers search, singular: "<Stone> <Shape>" (e.g. "Sunstone Heart"). Then, comma-separated: the size in mm with "Mini" if under 35mm, "Polished Crystal <Shape>"; a short colour/look phrase only if the description or stone makes it certain (e.g. "Green Feather Pattern"); the use buyers search ("Pocket Stone", "Worry Stone", "Palm Stone", "Desk Sphere"); and "from <origin>" if given. Singular even though there are several in stock, unless the title says a set or lot.${lot ? ` This is a BULK LOT: say so up front after the stone and shape, with the weight and count from Sir's notes, e.g. "Blue Kyanite Palm Stone 1 kg Lot, 8-11 Stones 45-80mm, Wholesale Polished Crystal from India".` : ""} Never use: Lapidary, Specimen-grade, Heart Shaped (say Heart), Natural as the first word, healing claims.`
-    : "max 140 chars, SEO-rich, natural, no ALL CAPS";
+    /* An exact piece: the house rules the photo-shoot writer follows
+       (lib/listingDraft.js), so Fill with AI doesn't give a lowercase run of
+       keywords ("okenite mineral specimen 240mm large natural white crystal
+       cluster display piece", Sir 21 Dec 2026). */
+    : `55-95 chars, Title Case, no ALL CAPS, no emoji. Shape it as: [size in mm, if worth leading with] <Stone> <Form>, then only when there is something real to say a separator (" — " or ":") and a short phrase that earns the search: the locality, the colour, a feature. Keep the form word Sir's title uses (a geode stays a Geode, never "Mineral Specimen" or "Cluster"). One form word only: never "Geode Specimen" or "Cluster Specimen". No filler: "Large Natural White Crystal Cluster Display Piece", "Natural Mineral Specimen", "Beautiful Crystal" say nothing, so end at the stone and form if there's nothing real. A locality only if the origin or Sir's notes give it. E.g. "240mm Okenite Geode — Soft White Cotton-Ball Crystals" or "Cavansite on Stilbite: Wagholi, India".`;
   const prompt = `You are an expert e-commerce copywriter for ${repeatable ? "EarthEditions, a crystal shop selling well-priced natural stones made in India" : "a premium crystal/gemstone shop called Atyahara"}.
 Generate platform-optimised listing content for this product. Return ONLY valid JSON.
 

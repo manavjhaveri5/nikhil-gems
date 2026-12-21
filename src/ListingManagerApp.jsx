@@ -3169,7 +3169,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
           <datalist id="lm-mat-steps">{MATERIALS.map(m => <option key={m} value={m} />)}</datalist></div>
         <div><Label>Shape</Label><select value={form.shape || ""} onChange={e => set("shape", e.target.value)} style={FI()}>
           <option value="">—</option>{SHAPES.map(x => <option key={x} value={x}>{x}</option>)}</select></div>
-        <div><Label>Origin</Label><input value={form.origin || ""} onChange={e => set("origin", e.target.value)} placeholder="Tanzania" style={FI()} /></div>
+        <div><Label>Origin</Label><input value={form.origin || ""} onChange={e => set("origin", e.target.value)} placeholder="Country, e.g. India" style={FI()} /></div>
         <div><Label>Size</Label><input value={form.size || ""} onChange={e => set("size", e.target.value)} placeholder="165mm" style={FI()} /></div>
       </div>
     </Section>
