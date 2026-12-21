@@ -940,14 +940,21 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
   const readyToWrite = d => !!String(d?.note || "").trim() && !(d.note_ai && !d.note_ok) && ((d.type || "unique") !== "unique" || !missingForExact(d).length);
   useEffect(() => {
     if (!shoot || sort.active || shoot.status === "done" || (DEMO_MODE && !window.__allowAiInDemo)) return;
+    /* A line that has been confirmed (✓ Right on the AI's guess), or one
+       typed by hand (Sir 21 Dec 2026: "this step takes too long" - a typed
+       line was never written ahead, so Start listing waited for the AI). A
+       typed line waits longer after the last key, so it isn't written at
+       every pause. */
+    const settled = d => d?.note_ok || (d && !d.note_ai && String(d.note || "").trim().length >= 3);
+    const typed = groups.some(g => { const d = details[g.id]; return statusOf(g) === "suggested" && d && !d.note_ok && settled(d); });
     const t = setTimeout(() => {
       for (const g of groups) {
         const d = details[g.id];
-        // Only a line that has been confirmed: one still being typed would be written at every pause.
-        if (statusOf(g) === "suggested" && d?.note_ok && readyToWrite(d) && drafts.current[g.id]?.key !== draftKey(g, d)) askDraft(g, d).catch(() => {});
-        if (statusOf(g) === "suggested" && d?.note_ok && readyToWrite(d) && !stampsDone(g, d)) ensureStamps(g, d).catch(() => {});
+        if (statusOf(g) !== "suggested" || !settled(d) || !readyToWrite(d)) continue;
+        if (drafts.current[g.id]?.key !== draftKey(g, d)) askDraft(g, d).catch(() => {});
+        if (!stampsDone(g, d)) ensureStamps(g, d).catch(() => {});
       }
-    }, 2500);   // after the typing stops
+    }, typed ? 6000 : 2500);   // after the typing stops
     return () => clearTimeout(t);
   }, [details, groups, sort.active]); // eslint-disable-line react-hooks/exhaustive-deps
 
