@@ -488,6 +488,43 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     } catch (e) { flash(`The video didn't upload: ${e.message || e}`); }
     setVideoBusy("");
   };
+  /* The piece's own "Add photos" (Sir 21 Dec 2026: "if i want to add more
+     photos how can i"): the shots go into this piece after its last one. On
+     a listed piece they are stamped and sent to every place it is on (the
+     photo resend, never a publish); on a draft they go into the draft. */
+  const addPhotosTo = async (g, list) => {
+    const files = [...list].filter(f => ["image", "heic"].includes(kindOf(f)));
+    if (!files.length || videoBusy) { if (!files.length) flash("Those aren't photos."); return; }
+    setVideoBusy(g.id);
+    const added = [];
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const rec = await processFile(shootRef.current.id, files[i], { onStep: (step, p) => setVideoBusy(`${g.id}|photo ${i + 1}/${files.length} ${step}${p ? ` ${Math.round(p * 100)}%` : "…"}`) });
+        added.push(rec);
+      }
+    } catch (e) { flash(`A photo didn't upload: ${e.message || e}`); }
+    if (added.length) {
+      const lastId = g.files[g.files.length - 1].id;
+      mutate(s => {
+        const all = s.files || [], at = all.findIndex(f => f.id === lastId), anchor = all[at];
+        if (at < 0) return { ...s, files: orderFiles([...all, ...added]) };
+        const base = typeof anchor.seq === "number" ? anchor.seq : null;
+        const put = added.map((rec, k) => ({ ...rec, seq0: rec.seq ?? null, seq: base != null ? base + .00001 * (k + 1) : rec.seq }));
+        const breaks = (s.breaks || []).map(x => x === lastId ? put[put.length - 1].id : x);
+        return { ...s, files: [...all.slice(0, at + 1), ...put, ...all.slice(at + 1)], breaks };
+      }, { now: true });
+      const d0 = detailsRef.current[g.id] || {};
+      setDetail(g, { added_photos: [...new Set([...(d0.added_photos || []), ...added.map(r => r.id)])] });
+      flash(`${added.length} photo${added.length > 1 ? "s" : ""} added to piece ${g.n}.`);
+      // Once the card has the new shots: into its draft, or out to where it is listed.
+      setTimeout(() => {
+        const fresh = groupsRef.current.find(x => x.id === g.id) || g, d = detailsRef.current[g.id] || {};
+        if (statusOf(fresh) !== "approved" || !d.listing_id) return;
+        ensureStamps(fresh, d).then(n => syncListing(fresh, n || d, { order: true })).catch(() => syncListing(fresh, d, { order: true }));
+      }, 800);
+    }
+    setVideoBusy("");
+  };
   const startListing = async g => {
     const d = detailsRef.current[g.id] || details[g.id] || {};
     if (noVideo(g, d)) { flash(`Exact piece ${g.n} has no video. Add its video before listing it.`); window.alert(`Piece ${g.n} has no video.\n\nAn exact piece can't be listed without one. Press "Upload video" on the piece, then list it.`); return false; }
@@ -658,7 +695,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
   const orderTimers = useRef({});
   const queueOrder = g => {
     clearTimeout(orderTimers.current[g.id]);
-    orderTimers.current[g.id] = setTimeout(() => { delete orderTimers.current[g.id]; pushOrder(g).catch(e => setErr(`Piece ${g.n}: the new photo order wasn't sent (${e.message || e})`)); }, 4000);
+    orderTimers.current[g.id] = setTimeout(() => { delete orderTimers.current[g.id]; pushOrder(groupsRef.current.find(x => x.id === g.id) || g).catch(e => setErr(`Piece ${g.n}: the new photo order wasn't sent (${e.message || e})`)); }, 4000);
   };
   const pushOrder = async g => {
     const d = detailsRef.current[g.id] || {};
@@ -667,9 +704,12 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
     const ph = listingPhotos(g, d);
     const origOf = u => prior.original_images?.[u] || ph.originals[u] || u;
     const used = new Set(), images = [];
+    const addedIds = new Set(d.added_photos || []), addedUrls = new Set(g.files.filter(f => addedIds.has(f.id)).map(f => f.url));
     for (const u of ph.images) {
       const hit = prior.images.find(p => !used.has(p) && (p === u || origOf(p) === origOf(u)));
       if (hit) { used.add(hit); images.push(hit); }
+      // A photo added on the card ("Add photos") joins the listing in its place.
+      else if (addedUrls.has(origOf(u))) images.push(u);
     }
     for (const p of prior.images) if (!used.has(p)) images.push(p);   // photos the listing has that aren't from this shoot keep their place at the end
     if (JSON.stringify(images) === JSON.stringify(prior.images)) return;
@@ -1078,7 +1118,7 @@ function ShootView({ id, who, isAdmin, initialFiles, onBack, onOpenModule, curre
               stock={stock} loadStock={loadStock} cards={cards}
               onSplit={toggleBreak} onSep={toggleSep} onUnused={f => setUnused(f, true)} onPreview={setPreview}
               onDetail={(patch, o) => { const next = setDetail(g, patch, o); if (["cover_id", "photo_order", "stock_id"].some(k => k in patch)) syncListing(g, next, { order: "photo_order" in patch || "cover_id" in patch }); }}
-              noVideo={noVideo(g, details[g.id] || {})} isAdmin={isAdmin} videoBusy={videoBusy.startsWith(g.id) ? (videoBusy.split("|")[1] || "…") : ""} onAddVideo={f => addVideoTo(g, f)}
+              noVideo={noVideo(g, details[g.id] || {})} isAdmin={isAdmin} videoBusy={videoBusy.startsWith(g.id) ? (videoBusy.split("|")[1] || "…") : ""} onAddVideo={f => addVideoTo(g, f)} onAddPhotos={fl => addPhotosTo(g, fl)}
               onWaiveVideo={() => { setDetail(g, { video_waived: { by: who || "Admin", at: new Date().toISOString() } }); flash(`Piece ${g.n} can be listed without a video.`); }}
               onApprove={() => approve(g)} onSkip={() => setStatus(g, "skipped")} onReopen={() => setStatus(g, "suggested")}
               onJoinVideos={() => setJoinFor(g)} onOpenListings={() => onOpenModule?.("etsy")}
@@ -1286,7 +1326,7 @@ function FastPieceCard(props) {
   return <PieceCardMemo {...out} />;
 }
 
-export function PieceCard({ onEditPrice, noVideo = false, isAdmin = false, videoBusy = "", onAddVideo, onWaiveVideo, done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
+export function PieceCard({ onEditPrice, noVideo = false, isAdmin = false, videoBusy = "", onAddVideo, onAddPhotos, onWaiveVideo, done = false, onSame, onLinkLater, onTakeDown, onOpenMerged, onContinueMerge, g, d, status, busy, stock, loadStock, cards, onSplit, onSep, onUnused, onPreview, onDetail, onApprove, onSkip, onReopen, onJoinVideos, onOpenListings, writing, onWrite, who, onReshot, naming, onSaveStock, onPost, listings, loadListings }) {
   const open = status === "suggested";
   // Set aside because its photos went onto a listing we already have (Reshoot of…), not because it was skipped.
   const reshot = status === "skipped" && !!d.reshoot_of;
@@ -1509,6 +1549,12 @@ export function PieceCard({ onEditPrice, noVideo = false, isAdmin = false, video
               <button onClick={onReopen} style={ghost()}>Reopen</button>
             </>}
           </div>
+          {status !== "skipped" && onAddPhotos && (
+            <label title="Add more photos to this piece. On a listed piece they go to every place it is on." style={{ fontSize: 12, color: C.inkMid, textDecoration: "underline", cursor: videoBusy ? "wait" : "pointer", alignSelf: "flex-start" }}>
+              {videoBusy ? `Uploading: ${videoBusy}` : "📷 Add photos to this piece"}
+              <input type="file" multiple accept="image/*,.heic,.heif" disabled={!!videoBusy} style={{ display: "none" }} onChange={e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) onAddPhotos(f); }} />
+            </label>
+          )}
           {status === "approved" && onLinkLater && <button onClick={onLinkLater} title="Found out this piece is one we list already? Put its photos on that listing instead"
             style={{ background: "none", border: "none", padding: 0, fontSize: 12, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>Already listed elsewhere? Link it to that listing…</button>}
           {reshot && (
