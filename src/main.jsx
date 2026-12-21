@@ -13,6 +13,7 @@ import { warmCache, DEMO_MODE, syncOfflineQueue, getOfflineQueueCount, logActivi
 import { inject as injectAnalytics } from "@vercel/analytics";
 import { watchModals } from "./modalWatch.js";
 import { startStoryCatchup } from "./storyCatchup.js";
+import { importEtsyAdsFromHash } from "./etsyAdsImport.js";
 
 const clearAppShellAndReload = async () => {
   try {
@@ -104,11 +105,11 @@ function App() {
     if (DEMO_MODE) return; // skip auth entirely in demo
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
-      if (session) { warmCache(); startStoryCatchup(); }
+      if (session) { warmCache(); startStoryCatchup(); importEtsyAdsFromHash(); }
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => {
       setSession(session);
-      if (session) { warmCache(); startStoryCatchup(); }
+      if (session) { warmCache(); startStoryCatchup(); importEtsyAdsFromHash(); }
     });
     return () => subscription.unsubscribe();
   }, []);
