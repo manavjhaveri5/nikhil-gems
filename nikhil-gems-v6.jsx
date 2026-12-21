@@ -16974,7 +16974,10 @@ function buildPackingBodyHTML(inv,buyers,company,pl){
   <tfoot style="display:table-footer-group"><tr><td><div style="height:50mm"></div></td></tr></tfoot>
   <tbody><tr><td><div style="padding:0 22mm 0 20mm">${packingContentHTML()}</div></td></tr></tbody></table>`;
   return `
-  <table class="page-table" style="font-family:Arial,Helvetica,sans-serif"><tfoot style="display:table-footer-group"><tr><td>
+  <table class="page-table" style="font-family:Arial,Helvetica,sans-serif">${head==="none"
+    // Printing on stationery: leave the letterhead's room clear at the top of
+    // every sheet (a repeating table header), not just the first.
+    ?`<thead style="display:table-header-group"><tr><td><div style="height:45mm"></div></td></tr></thead>`:""}<tfoot style="display:table-footer-group"><tr><td>
     <div class="sig-block" style="padding:${PL_PT(10)}px ${PL.margin}px 0">${sign}</div>
   </td></tr></tfoot><tbody><tr><td>
   <div style="font-family:Arial,Helvetica,sans-serif;position:relative">
