@@ -1575,7 +1575,8 @@ export function PieceCard({ onEditPrice, noVideo = false, isAdmin = false, video
               <input type="file" multiple accept="image/*,.heic,.heif" disabled={!!videoBusy} style={{ display: "none" }} onChange={e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) onAddPhotos(f); }} />
             </label>
           )}
-          {status === "approved" && onLinkLater && <button onClick={onLinkLater} title="Found out this piece is one we list already? Put its photos on that listing instead"
+          {/* Also before it is approved: a piece we list already needs no size or weight here, its listing has them (Sir 21 Dec 2026). */}
+          {(status === "approved" || open) && onLinkLater && <button onClick={onLinkLater} title="A piece we list already: put its photos on that listing. No size or weight needed, the listing has them"
             style={{ background: "none", border: "none", padding: 0, fontSize: 12, color: C.inkMid, textDecoration: "underline", cursor: "pointer", fontFamily: "inherit", textAlign: "left" }}>Already listed elsewhere? Link it to that listing…</button>}
           {reshot && (
             <div style={{ fontSize: 12, color: C.ink, background: C.blueBg, borderRadius: 8, padding: "6px 9px", lineHeight: 1.45 }}>
