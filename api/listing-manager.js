@@ -1524,6 +1524,15 @@ async function unpublishEtsy(listingId) {
     method: "DELETE",
     headers: await etsyHeaders(false),
   });
+  /* Etsy answers 404 both for a listing that's gone and for one this shop's
+     key can't see (another shop's, or a stale id). Only a listing that can't
+     be read back either counts as gone: a 125mm Allen amethyst stayed live on
+     Etsy while the ERP forgot it (Sir 22 Dec 2026). */
+  if (r.status === 404) {
+    const back = await etsyFetch(`https://openapi.etsy.com/v3/application/listings/${listingId}`, { headers: await etsyHeaders(false) }).catch(() => null);
+    const cur = back?.ok ? await back.json().catch(() => ({})) : null;
+    if (cur && cur.state && cur.state !== "removed") throw new Error(`Etsy didn't delete it: listing ${listingId} is still ${cur.state} (it may be in the other shop)`);
+  }
   if (!r.ok && r.status !== 404) {
     const d = await r.json().catch(() => ({}));
     /* A listing Etsy has already removed can't be deleted again — it's gone,
