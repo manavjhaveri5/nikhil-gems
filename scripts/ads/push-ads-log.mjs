@@ -43,12 +43,11 @@ const lastBudget = shop => budgets.filter(b => b.shop === shop).sort((a, b) => a
 
 // The rules the task runs by, as Sir agreed them (ETSY-ADS-PLAYBOOK-AND-GUARDRAILS.md §5c; skill etsy-ad-spend-log B1).
 const rules = [
-  "Atyahara keeps 30–50 pieces on ads: one-of-a-kind, ₹23,000–46,000, spheres and bowls first, then towers and freeforms, then carvings, then up to 8 mineral specimens.",
-  "Proven ad sellers (3× return or better) stay on at any price; at most 5 pieces over ₹46,000 (spheres or bowls), plus the six Sir added on 19 Dec.",
-  "Never on ads: Collector's Corner (except Sir's picks), rough stones, wellness, bracelets, wholesale deals, jewellery and DIY tools.",
+  "Atyahara ads run on Sir's own set: the 28 pieces on since 21 Dec (his 50 newest listings, with a few okenites, mesolites and Himalayan quartz). Sir, 22 Dec: the 43 earlier focus pieces stay off.",
+  "Nothing outside that set goes on without Sir's OK; the daily check lists candidates for him instead.",
   "Stop-loss: off at US$35 spent or 80 clicks with no order, judged 10 days after the last click.",
-  "Everything else off, including listings Etsy puts on ads by itself when they are new or renewed.",
-  "Any change beyond these rules is asked of Sir first. EarthEditions ads are off since 9 Dec 2026.",
+  "Listings Etsy puts on ads by itself (new or renewed) are switched off.",
+  "Budget US$7/day; only Sir changes it. EarthEditions ads are off since 9 Dec 2026.",
 ];
 
 const value = { updated_at: new Date().toISOString(), note: arg("--note") || "", budget: { atyahara: lastBudget("Atyahara"), earth: lastBudget("EarthEditions") },
