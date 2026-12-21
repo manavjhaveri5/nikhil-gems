@@ -167,7 +167,9 @@ function rowFromListing(l, { fx, rounding, discount, existing, live }) {
 }
 /* What staff changed by hand in the store's product editor stays as they left
    it when the listing syncs again; source.manual names those fields. */
-const MANUAL = ["title", "subtitle", "handle", "description", "images", "videos", "material", "shape", "product_type", "tags", "collections", "price", "compare_at", "price_inr", "qty", "is_unique", "sku", "weight_g"];
+/* "variants": options set on the store row directly (the Amethyst Vogel wand's
+   Size × Facets & amethyst prices, 21 Dec) that the listing can't express. */
+const MANUAL = ["title", "subtitle", "handle", "description", "images", "videos", "material", "shape", "product_type", "tags", "collections", "price", "compare_at", "price_inr", "qty", "is_unique", "sku", "weight_g", "variants"];
 function keepManual(row, existing) {
   const manual = (existing?.source?.manual || []).filter(k => MANUAL.includes(k));
   if (!manual.length) return row;
