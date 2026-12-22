@@ -43,7 +43,7 @@ const lastBudget = shop => budgets.filter(b => b.shop === shop).sort((a, b) => a
 
 // The rules the task runs by, as Sir agreed them (ETSY-ADS-PLAYBOOK-AND-GUARDRAILS.md §5c; skill etsy-ad-spend-log B1).
 const rules = [
-  "Atyahara ads run on Sir's own set: his 50 newest listings (21 Dec, with a few okenites, mesolites and Himalayan quartz) and the next 50 that have an outdoor cover photo (22 Dec). Sir, 22 Dec: the 43 earlier focus pieces stay off.",
+  "Atyahara ads run on Sir's own set: his 50 newest listings (21 Dec, with a few okenites, mesolites and Himalayan quartz) the next 50 that have an outdoor cover photo, and 22 he switched on himself (22 Dec). The rest of the 43 earlier focus pieces stay off.",
   "Nothing outside that set goes on without Sir's OK; the daily check lists candidates for him instead.",
   "Stop-loss: off at US$35 spent or 80 clicks with no order, judged 10 days after the last click.",
   "Listings Etsy puts on ads by itself (new or renewed) are switched off.",
