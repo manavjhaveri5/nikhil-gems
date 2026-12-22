@@ -325,7 +325,22 @@ function erpPatch(p) {
   return {};   // materials: the ERP keeps one material, read off the stone
 }
 
-function Proposal({ p, onDecide, applyRef, compact = false, resend = false }) {
+/* A dropped connection gives no answer at all (fetch throws a TypeError), which
+   on 22 Dec failed six approved fixes in the same second. Setting a field to
+   the same value twice is harmless, so ask again before giving up; an answer
+   from Etsy, good or bad, is never retried. */
+const NO_ANSWER = /failed to fetch|load failed|networkerror|connection dropped/i;
+async function fetchThroughDrops(url, opts, waits = [2000, 6000, 15000]) {
+  for (let k = 0; ; k++) {
+    try { return await fetch(url, opts); }
+    catch (e) {
+      if (k >= waits.length) throw new Error("the connection dropped");
+      await new Promise(r => setTimeout(r, waits[k]));
+    }
+  }
+}
+
+function Proposal({ p, onDecide, applyRef, compact = false, resend = false, retry = false, children }) {
   const [busy, setBusy] = useState(false);
   const list = Array.isArray(p.proposed);
   const cur = list ? (p.current || []) : [p.current];
@@ -350,7 +365,7 @@ function Proposal({ p, onDecide, applyRef, compact = false, resend = false }) {
           erp = true;
         }
       }
-      const r = await fetch(`/api/etsy?action=update_listing&listing_id=${p.listing_id}${p.channel === "etsy_ee" ? "&shop=earth" : ""}`, {
+      const r = await fetchThroughDrops(`/api/etsy?action=update_listing&listing_id=${p.listing_id}${p.channel === "etsy_ee" ? "&shop=earth" : ""}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [p.field]: p.proposed }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -361,7 +376,7 @@ function Proposal({ p, onDecide, applyRef, compact = false, resend = false }) {
     } catch (e) { await onDecide(p, "failed", e.message); }
     setBusy(false);
   };
-  if (applyRef && !resend) applyRef.current[p.id] = apply;
+  if (applyRef && !resend && !retry) applyRef.current[p.id] = apply;
   const changes = (
       <div style={{ marginTop: compact ? 4 : 8 }}>
         {list ? <>
@@ -376,6 +391,16 @@ function Proposal({ p, onDecide, applyRef, compact = false, resend = false }) {
     <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4, flexWrap: "wrap" }}>
       <span style={{ fontSize: 11.5, color: C.amber }}>Fixed in the ERP only; Etsy still has the old {p.field}</span>
       <button disabled={busy} onClick={apply} style={{ ...btn(C.ink, "#fff"), padding: "3px 9px", fontSize: 11.5 }}>{busy ? "Sending…" : "Send to Etsy"}</button>
+    </div>);
+  /* Approved, but it didn't go through: send the same fix again, no new draft. */
+  if (retry) return (
+    <div style={{ marginTop: 4 }}>
+      {changes}
+      <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 11.5, color: C.red }}>Not applied: {NO_ANSWER.test(p.error || "") ? "the connection dropped" : p.error || "error"}</span>
+        <button disabled={busy} onClick={apply} style={{ ...btn(C.ink, "#fff"), padding: "3px 9px", fontSize: 11.5 }}>{busy ? "Applying…" : "Try again"}</button>
+        {!busy && children}
+      </div>
     </div>);
   if (compact) return (
     <div style={{ marginTop: 4 }}>
@@ -497,9 +522,10 @@ function CheckRow({ c, props, onDrafted, onDecide, onSkip, applyRef, showToast }
                   if (p?.status === "pending") return <Proposal p={p} onDecide={onDecide} applyRef={applyRef} compact />;
                   if (p?.status === "applied_erp") return <Proposal p={p} onDecide={onDecide} resend />;
                   if (p?.status === "applied") return <div style={{ fontSize: 11.5, color: C.green, marginTop: 3 }}>✓ Fixed</div>;
-                  const said = p?.status === "rejected" ? "Denied" : p?.status === "skipped" ? "Skipped" : p?.status === "failed" ? `Not applied: ${p.error || "error"}` : "";
+                  if (p?.status === "failed") return <Proposal p={p} onDecide={onDecide} retry><button disabled={!!busy} onClick={one} style={small}>Draft again</button></Proposal>;
+                  const said = p?.status === "rejected" ? "Denied" : p?.status === "skipped" ? "Skipped" : "";
                   return <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 4, flexWrap: "wrap" }}>
-                    {said && <span style={{ fontSize: 11.5, color: p.status === "failed" ? C.red : C.inkFaint }}>{said}</span>}
+                    {said && <span style={{ fontSize: 11.5, color: C.inkFaint }}>{said}</span>}
                     <button disabled={!!busy} onClick={one} style={small}>{p ? "Draft again" : "Draft fix"}</button>
                     {!p && <button disabled={!!busy} onClick={() => onSkip(c, i)} style={small}>Skip</button>}
                   </div>;
@@ -525,7 +551,8 @@ function AuditTab({ showToast }) {
       .then(([a, p]) => { setRows(a); setProps(p); }).catch(e => { setRows([]); showToast("⚠ " + e.message); });
   }, [showToast]);
   const decide = async (p, status, error) => {
-    const item = { ...p, status, decided_at: new Date().toISOString(), ...(error ? { error } : {}) };
+    const { error: _old, ...rest } = p;   // an earlier failure's message doesn't outlive a success
+    const item = { ...rest, status, decided_at: new Date().toISOString(), ...(error ? { error } : {}) };
     const { error: e } = await supabase.rpc("app_rows_upsert", { p_key: RAJ_KEYS.proposals, p_item: item, p_prepend: false });
     if (e) return showToast("⚠ " + e.message);
     setProps(ps => ps.map(x => x.id === p.id ? item : x));
