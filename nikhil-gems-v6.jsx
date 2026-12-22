@@ -12889,6 +12889,8 @@ const persistInvoiceShipmentAttachments=async(inv,company)=>{
   return {...inv,attachments:next,hawbFile:"",hawbName:""};
 };
 const newBuyer=()=>({id:uid(),name:"",contactName:"",billingAddress:"",shippingAddress:"",shippingSameAsBilling:true,country:"",state:"",email:"",phone:"",port:""});
+// An export invoice on payment of IGST (any line with IGST > 0) carries no LUT ARN.
+const invPaysIgst=inv=>(inv?.items||[]).some(i=>+i.igst>0);
 // GST mode: "cgst_sgst" = same state (MH), "igst" = diff state, "none" = international
 function getGSTMode(buyer){
   if(!buyer) return "none";
@@ -15622,7 +15624,7 @@ function invoiceRuleChecks(draft,invoices=[],company){
     const weak=all.match(/\b(sand|grit|abrasive|powder|industrial|ore)\b/);
     if(weak&&(sand||/^71/.test(hsn)))add("Restricted export",where,`"${weak[1]}" in the description points customs to a mineral/industrial heading instead of ${hsn.slice(0,4)||"the one used"}.`,"Describe the actual lapidary form: rough, sawn, tumbled, polished, carved.");
     // GST
-    if(+it.igst>0&&draft.type!=="domestic")add("GST",where,`IGST is ${it.igst}% on an export invoice under LUT.`,"Set IGST to 0% for export under LUT.");
+    if(+it.igst>0&&draft.type!=="domestic"&&/letter of undertaking|\bLUT\b/i.test(`${draft.termsText||""} ${draft.notes||""}`))add("GST",where,`IGST is ${it.igst}% but the terms say export under LUT.`,"Set IGST to 0% for export under LUT, or change the terms to \"Supply meant for export on payment of Integrated Tax (IGST)\".");
     // Other legal: maths
     const q=+it.qty,r=+it.rate,amt=+it.amt;
     if(q&&r&&amt&&Math.abs(q*r-amt)>0.01*Math.max(1,amt))add("Other legal",where,`Quantity × rate (${(q*r).toFixed(2)}) doesn't match the amount (${amt.toFixed(2)}).`,"Correct the rate or the amount so they agree.");
@@ -15984,7 +15986,7 @@ ${gstMode!=="none"&&totalTax>0?`<table style="width:100%;margin-bottom:3px;font-
 <div style="font-size:11px;margin-bottom:8px">
 	  ${printableNotes?`<p><b>Notes</b><br/>${printableNotes.replace(/\n/g,"<br/>")}</p>`:""}
 	  ${inv.termsText?`<p><b>Terms &amp; Conditions</b><br/>${inv.termsText.replace(/\n/g,"<br/>")}</p>`:""}
-	  <p>IEC NO : ${co.iec} &nbsp;&nbsp;&nbsp; LUT ARN - ${inv.lutArn||co.lutArn}</p>
+	  <p>IEC NO : ${co.iec}${invPaysIgst(inv)?"":` &nbsp;&nbsp;&nbsp; LUT ARN - ${inv.lutArn||co.lutArn}`}</p>
 	  <p>GSTIN: ${co.gstin} &nbsp; STATE CODE: ${co.stateCode}</p>
   ${inv._noPriceDeclaration?"":`<p>We declare that invoice shows the actual price of the goods described and that all particulars are true and Correct.</p>`}
 </div>
@@ -16157,7 +16159,7 @@ async function buildInvoiceXlsx(inv,buyers,company="ng"){
   r++;
   if(f.notes){put(r++,0,L,"Notes",{b:true});put(r++,0,L,f.notes);r++;}
   if(inv.termsText){put(r++,0,L,"Terms & Conditions",{b:true});put(r++,0,L,inv.termsText);r++;}
-  put(r++,0,L,`IEC NO : ${co.iec}    LUT ARN - ${f.lutArn}`);
+  put(r++,0,L,`IEC NO : ${co.iec}${invPaysIgst(inv)?"":`    LUT ARN - ${f.lutArn}`}`);
   put(r++,0,L,`GSTIN: ${co.gstin}   STATE CODE: ${co.stateCode}`);
   if(!inv._noPriceDeclaration)put(r++,0,L,"We declare that invoice shows the actual price of the goods described and that all particulars are true and Correct.");
   r++;
@@ -16360,7 +16362,7 @@ async function renderBasicInvoicePacketPdf(inv,buyers,company){
   const printableNotes=cleanInvoiceNotes(inv.notes);
   if(printableNotes){y-=4;line("Notes",40,10,bold);wrapPdfText(printableNotes,92).forEach(t=>line(t,40,9));}
   y-=4;
-  line(`IEC: ${co.iec}   GSTIN: ${co.gstin}   LUT ARN: ${inv.lutArn||co.lutArn}`,40,9);
+  line(`IEC: ${co.iec}   GSTIN: ${co.gstin}${invPaysIgst(inv)?"":`   LUT ARN: ${inv.lutArn||co.lutArn}`}`,40,9);
   line(`Bank: ${co.bank}   A/C: ${co.bankAcc}   Swift: ${co.swift}   IFSC: ${co.ifsc}`,40,9);
   line(`For ${co.name}`,420,10,bold);
   line("AUTHORIZED SIGNATORY",420,9,bold);
@@ -17581,7 +17583,7 @@ function InvoicePreview({inv:savedInv,buyers,company="ng",onBack,onSave,onEdit,o
         <div style={{fontSize:11,lineHeight:1.7,borderTop:"1px solid #ddd",paddingTop:10,marginBottom:12}}>
 	          {printableNotes&&<p><b>Notes</b><br/>{printableNotes}</p>}
 	          {inv.termsText&&<p><b>Terms & Conditions</b><br/>{inv.termsText}</p>}
-	          <p>IEC NO : {co.iec} &nbsp;&nbsp; LUT ARN - {inv.lutArn||co.lutArn}</p>
+	          <p>IEC NO : {co.iec}{!invPaysIgst(inv)&&<> &nbsp;&nbsp; LUT ARN - {inv.lutArn||co.lutArn}</>}</p>
 	          <p>GSTIN: {co.gstin} &nbsp; STATE CODE: {co.stateCode}</p>
           {!inv._noPriceDeclaration&&<p style={{marginTop:8}}>We declare that invoice shows the actual price of the goods described and that all particulars are true and Correct.</p>}
         </div>
