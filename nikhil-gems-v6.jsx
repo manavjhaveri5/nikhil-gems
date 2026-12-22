@@ -14842,6 +14842,7 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
           <Field label="Due Date"><input type="date" value={draft.dueDate||""} onChange={e=>set("dueDate",e.target.value)} style={FI} title="Auto-set to 7 days after invoice date"/></Field>
           <Field label="Currency"><select value={draft.currency||"USD"} onChange={e=>set("currency",e.target.value)} style={{...FI,cursor:"pointer"}}>{CURRENCIES.map(c=><option key={c}>{c}</option>)}</select></Field>
           <Field label="Port of Discharge"><input value={draft.portDischarge||""} onChange={e=>set("portDischarge",e.target.value)} style={FI} placeholder="Auto-filled from buyer"/></Field>
+          {gstMode==="none"&&(draft.currency||"USD")!=="INR"&&invPaysIgst(draft)&&<Field label={`INR per ${draft.currency||"USD"} (customs rate)`}><input type="number" step="0.0001" min="0" value={draft.inrRate??""} onChange={e=>set("inrRate",e.target.value===""?"":+e.target.value)} style={{...FI,borderColor:+draft.inrRate>0?undefined:"#B3261E"}} placeholder="e.g. 0.5605" title="CBIC notified export rate for the shipping-bill date; the IGST table on the invoice is worked out in INR at this rate"/></Field>}
         </div>
         {/* Collapsible advanced fields */}
         <button onClick={()=>setShowAdvanced(o=>!o)} style={{background:"none",border:`1px solid ${C.border}`,borderRadius:5,cursor:"pointer",fontSize:11,color:C.inkMid,padding:"3px 10px",display:"flex",alignItems:"center",gap:5}}>
@@ -15642,6 +15643,7 @@ function invoiceRuleChecks(draft,invoices=[],company){
     if(!/letter of undertaking|\bLUT\b/i.test(terms))add("GST","Terms","No LUT endorsement on a 0% IGST export invoice.",`Add "Supply meant for export under Letter of Undertaking without payment of Integrated Tax (IGST)".`);
     if(!(draft.lutArn||co.lutArn))add("GST","LUT ARN","No LUT ARN for an export under LUT.","Add the LUT ARN in Show advanced.");
   }
+  if(invPaysIgst(draft)&&(draft.currency||"USD")!=="INR"&&!(+draft.inrRate>0))add("GST","INR rate","Export on payment of IGST, but no INR exchange rate, so the invoice can't show the IGST in rupees.",`Add the customs rate (INR per ${draft.currency||"USD"}) for the shipping-bill date next to Port of Discharge.`);
   if(!gstinValid(co.gstin))add("GST","Seller GSTIN",`GSTIN ${co.gstin||"(missing)"} isn't a valid GSTIN.`,"Correct the GSTIN on the company profile.");
   else if(co.stateCode&&co.gstin.slice(0,2)!==String(co.stateCode).padStart(2,"0"))add("GST","Seller GSTIN",`GSTIN state ${co.gstin.slice(0,2)} doesn't match state code ${co.stateCode}.`,"Correct the state code or the GSTIN.");
   if(!/^[0-9A-Z]{10}$/i.test(String(co.iec||"")))add("Other legal","Seller IEC",`IEC ${co.iec||"(missing)"} isn't a 10-character IEC.`,"Correct the IEC on the company profile.");
@@ -15871,8 +15873,8 @@ const printOrderInvItems=items=>[...(items||[])].sort((a,b)=>{
   if(!kb)return -1;
   return ka.localeCompare(kb)||String(a.customDesc||"").toLowerCase().localeCompare(String(b.customDesc||"").toLowerCase());
 });
-// ── Standalone invoice HTML builder (used by both InvoicePreview and bulk download) ──
-function buildInvBodyHTML(inv,buyers,company="ng"){
+// ── The old commercial-invoice layout, kept for inv.layout==="classic" ──
+function buildInvBodyHTMLClassic(inv,buyers,company="ng"){
   const co=companyProfileFromKey(company);
   const sigSrc=signatureForCompany(company);
   const buyer=effectiveBuyer(buyers.find(b=>b.id===inv.buyerId),inv);
@@ -15999,6 +16001,167 @@ ${gstMode!=="none"&&totalTax>0?`<table style="width:100%;margin-bottom:3px;font-
 </div>
 </td></tr></tbody>
 </table>`;
+}
+// ── Tally-style tax invoice (the default print, from 22 Dec 2026) ─────────────
+// One bordered sheet: seller + invoice facts, consignee + buyer, goods, the
+// amount in words, then the GST block. The GST block follows the invoice:
+//  • export, every line 0% IGST  → LUT endorsement + LUT ARN, no tax table;
+//  • export, any line with IGST  → "on payment of integrated tax", an HSN table
+//    in INR at the customs rate (inv.inrRate), IGST paid by us, not the buyer;
+//  • Indian buyer                → HSN table of IGST or CGST+SGST charged.
+// inv.layout==="classic" still prints the old commercial-invoice layout.
+const invEsc=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const invMoney=n=>(Math.round((+n||0)*100)/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
+const invInr=n=>(Math.round((+n||0)*100)/100).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});
+const invTallyDate=d=>{if(!d)return"";const t=new Date(String(d).slice(0,10)+"T00:00:00");if(isNaN(t))return String(d);return`${String(t.getDate()).padStart(2,"0")}-${t.toLocaleString("en-GB",{month:"short"})}-${t.getFullYear()}`;};
+const INV_LUT_LINE="SUPPLY MEANT FOR EXPORT UNDER LETTER OF UNDERTAKING WITHOUT PAYMENT OF INTEGRATED TAX (IGST)";
+const INV_IGST_LINE="SUPPLY MEANT FOR EXPORT ON PAYMENT OF INTEGRATED TAX (IGST)";
+// Terms that only repeat the endorsement printed under the title aren't printed twice.
+const invTermsIsEndorsement=t=>/export/i.test(t||"")&&/integrated tax|\bIGST\b|letter of undertaking|\bLUT\b/i.test(t||"")&&String(t).length<160;
+// The figures behind the GST block, shared by the print and the checker.
+function invGstFacts(inv,buyer){
+  const gstMode=getGSTMode(buyer);
+  const items=inv.items||[];
+  const paysIgst=invPaysIgst(inv);
+  const exportIgst=gstMode==="none"&&paysIgst;
+  const cur=inv.currency||"USD";
+  const rate=cur==="INR"?1:(+inv.inrRate||0);
+  const freight=+inv.shippingCost||0;
+  const freightRate=Math.max(0,...items.map(i=>+i.igst||0));
+  // HSN-wise: one row per HSN and rate, freight last at the goods' highest rate.
+  const groups=[];
+  for(const it of items){
+    const r=+it.igst||0,h=String(it.hsn||"").trim()||"—";
+    const g=groups.find(x=>x.hsn===h&&x.rate===r);
+    if(g)g.value+=+it.amt||0;else groups.push({hsn:h,rate:r,value:+it.amt||0});
+  }
+  if(exportIgst&&freight>0)groups.push({hsn:"Shipping & Freight",rate:freightRate,value:freight,freight:true});
+  const rows=groups.map(g=>{
+    const inrValue=exportIgst?(rate?Math.round(g.value*rate*100)/100:null):null;
+    const base=exportIgst?inrValue:g.value;
+    const tax=base==null?null:Math.round(base*g.rate)/100;
+    return{...g,inrValue,tax};
+  });
+  const sum=k=>rows.reduce((s,r)=>s+(+r[k]||0),0);
+  return{gstMode,exportIgst,paysIgst,cur,rate,rows,freightRate,
+    totalValue:sum("value"),totalInr:exportIgst&&rate?sum("inrValue"):null,
+    totalTax:exportIgst&&!rate?null:sum("tax")};
+}
+function buildInvBodyHTML(inv,buyers,company="ng"){
+  if(inv?.layout==="classic")return buildInvBodyHTMLClassic(inv,buyers,company);
+  const co=companyProfileFromKey(company);
+  const isAty=companySlugFromKey(company)==="atyahara";
+  const stamp=stampForCompany(company);
+  const buyer=effectiveBuyer(buyers.find(b=>b.id===inv.buyerId),inv);
+  const buyerAddr=buyer?.billingAddress||buyer?.address||"";
+  const shipAddr=buyer?.shippingSameAsBilling!==false?(buyer?.billingAddress||buyer?.address||""):(buyer?.shippingAddress||buyer?.billingAddress||buyer?.address||"");
+  const consignee=inv.consigneeSameAsBuyer?{name:buyer?.name,address:shipAddr,country:buyer?.country}:{name:inv.consigneeName,address:inv.consigneeAddress,country:inv.consigneeCountry};
+  const portDischarge=invoicePortDischarge(inv,buyer,consignee);
+  const g=invGstFacts(inv,buyer);
+  const cur=g.cur;
+  const items=printOrderInvItems(inv.items);
+  const subTotal=items.reduce((s,i)=>s+(+i.amt||0),0);
+  const freight=+inv.shippingCost||0;
+  const discount=+inv.discountAmt||0;
+  const total=inv.totalAmt||Math.max(0,subTotal+freight-discount);
+  const currWords={"USD":"United States Dollar","EUR":"Euro","JPY":"Japanese Yen","GBP":"British Pound","AUD":"Australian Dollar","INR":"Indian Rupee"};
+  const words=`${currWords[cur]||cur} ${numToWords(Math.round(total*100)/100)}`;
+  const domestic=g.gstMode!=="none";
+  const split=g.gstMode==="cgst_sgst";
+  const pctTxt=r=>`${+r||0} %`;
+  const nl=s=>invEsc(s).replace(/\n/g,"<br>");
+  const title=inv.type==="proforma"?"Proforma Invoice":"Tax Invoice";
+  const sub=domestic?"":(g.paysIgst?INV_IGST_LINE:INV_LUT_LINE);
+  // Country: the record's, else the last part of the port of discharge ("Tokyo, Japan"),
+  // else the last line of the buyer's address — some buyers only have it typed there.
+  const lastLine=a=>String(a||"").split("\n").map(x=>x.trim().replace(/[.,]+$/,"")).filter(Boolean).pop()||"";
+  const country=consignee?.country||buyer?.country||(domestic?"India":"")||String(portDischarge||"").split(",").map(x=>x.trim()).filter(Boolean).slice(1).pop()||(/^[A-Za-z .]{3,30}$/.test(lastLine(buyerAddr))?lastLine(buyerAddr):"");
+  const placeOfSupply=domestic?(buyer?.state?`${buyer.state}`:"India"):`Outside India${country?` (${country})`:""}`;
+  const pan=String(co.gstin||"").slice(2,12);
+  const lut=inv.lutArn||co.lutArn;
+  // Quantity totals by unit, as Tally prints them on the Total line.
+  const qtyByUnit=[];
+  for(const it of items){
+    const n=Number(String(it.qty??"").replace(/,/g,""));if(!Number.isFinite(n)||!n)continue;
+    const u=String(it.unit||"pcs").trim().toLowerCase().replace(/\.$/,"");
+    const unit=["pc","pcs","piece","pieces","nos","no",""].includes(u)?"pcs":["kg","kgs","kilo"].includes(u)?"kg":["g","gm","gms","gram","grams"].includes(u)?"gm":["ct","cts","carat","carats"].includes(u)?"ct":u;
+    const hit=qtyByUnit.find(x=>x.unit===unit);if(hit)hit.qty+=n;else qtyByUnit.push({unit,qty:n});
+  }
+  const qtyTotal=qtyByUnit.map(x=>`${formatInvQty(String(+x.qty.toFixed(3)))} ${invEsc(x.unit)}`).join("<br>");
+  const itemRows=items.map((it,i)=>`<tr><td class="c">${i+1}</td><td><b>${invEsc(it.acctDesc||it.desc||"—")}</b>${it.customDesc?`<br><i>${nl(it.customDesc)}</i>`:""}</td><td class="c">${invEsc(it.hsn||"")}</td><td class="c">${pctTxt(it.igst)}</td><td class="r b">${formatInvQty(it.qty)} ${invEsc(it.unit||"")}</td><td class="r">${invMoney(it.rate,cur)}</td><td class="c">${invEsc(it.unit||"")}</td><td class="r b">${invMoney(it.amt,cur)}</td></tr>`).join("");
+  const extraRows=[
+    freight>0?`<tr><td></td><td class="r"><i>Shipping &amp; Freight</i></td><td></td><td class="c">${g.exportIgst?pctTxt(g.freightRate):""}</td><td></td><td></td><td></td><td class="r b">${invMoney(freight,cur)}</td></tr>`:"",
+    domestic&&g.totalTax>0?(split
+      ?`<tr><td></td><td class="r"><i>Output CGST</i></td><td></td><td></td><td></td><td></td><td></td><td class="r b">${invMoney(g.totalTax/2,cur)}</td></tr><tr><td></td><td class="r"><i>Output SGST</i></td><td></td><td></td><td></td><td></td><td></td><td class="r b">${invMoney(g.totalTax/2,cur)}</td></tr>`
+      :`<tr><td></td><td class="r"><i>Output IGST</i></td><td></td><td></td><td></td><td></td><td></td><td class="r b">${invMoney(g.totalTax,cur)}</td></tr>`):"",
+    inv.showDiscount!==false&&discount>0?`<tr><td></td><td class="r"><i>Less: Discount</i></td><td></td><td></td><td></td><td></td><td></td><td class="r b">(-) ${invMoney(discount,cur)}</td></tr>`:"",
+  ].join("");
+  const gapH=Math.max(24,190-26*(items.length-1)-(freight>0?22:0));
+  // The GST block.
+  let taxBlock="";
+  if(g.exportIgst){
+    const inr=v=>v==null?"—":invInr(v);
+    taxBlock=`<div class="sec np"><table class="tx">
+<tr><th rowspan="2">HSN/SAC</th><th rowspan="2">Value (${invEsc(cur)})</th><th rowspan="2">Taxable Value (INR)</th><th colspan="2">Integrated Tax</th><th rowspan="2">Total Tax Amount (INR)</th></tr>
+<tr><th>Rate</th><th>Amount (INR)</th></tr>
+${g.rows.map(r=>`<tr><td>${invEsc(r.hsn)}</td><td class="r">${invMoney(r.value,cur)}</td><td class="r">${inr(r.inrValue)}</td><td class="c">${+r.rate}%</td><td class="r">${inr(r.tax)}</td><td class="r">${inr(r.tax)}</td></tr>`).join("")}
+<tr class="b"><td class="r">Total</td><td class="r">${invMoney(g.totalValue,cur)}</td><td class="r">${inr(g.totalInr)}</td><td></td><td class="r">${inr(g.totalTax)}</td><td class="r">${inr(g.totalTax)}</td></tr></table></div>
+<div class="sec">${g.totalTax!=null?`Tax Amount (in words) : &nbsp;<b>INR ${numToWords(Math.round(g.totalTax*100)/100)}</b><br>`:""}<span class="k">${g.rate?`Exchange rate: Rs ${+g.rate} per ${invEsc(cur)} (customs notified rate).`:`<span style="color:#B3261E">Exchange rate not set: add the customs rate (INR per ${invEsc(cur)}) on the invoice.</span>`} IGST is paid by the exporter and is not payable by the buyer.</span></div>`;
+  }else if(domestic&&g.totalTax>0){
+    taxBlock=`<div class="sec np"><table class="tx">
+<tr><th rowspan="2">HSN/SAC</th><th rowspan="2">Taxable Value</th>${split?`<th colspan="2">Central Tax</th><th colspan="2">State Tax</th>`:`<th colspan="2">Integrated Tax</th>`}<th rowspan="2">Total Tax Amount</th></tr>
+<tr>${split?"<th>Rate</th><th>Amount</th><th>Rate</th><th>Amount</th>":"<th>Rate</th><th>Amount</th>"}</tr>
+${g.rows.map(r=>`<tr><td>${invEsc(r.hsn)}</td><td class="r">${invMoney(r.value,cur)}</td>${split?`<td class="c">${+r.rate/2}%</td><td class="r">${invMoney(r.tax/2,cur)}</td><td class="c">${+r.rate/2}%</td><td class="r">${invMoney(r.tax/2,cur)}</td>`:`<td class="c">${+r.rate}%</td><td class="r">${invMoney(r.tax,cur)}</td>`}<td class="r">${invMoney(r.tax,cur)}</td></tr>`).join("")}
+<tr class="b"><td class="r">Total</td><td class="r">${invMoney(g.totalValue,cur)}</td>${split?`<td></td><td class="r">${invMoney(g.totalTax/2,cur)}</td><td></td><td class="r">${invMoney(g.totalTax/2,cur)}</td>`:`<td></td><td class="r">${invMoney(g.totalTax,cur)}</td>`}<td class="r">${invMoney(g.totalTax,cur)}</td></tr></table></div>
+<div class="sec">Tax Amount (in words) : &nbsp;<b>${invEsc(currWords[cur]||cur)} ${numToWords(Math.round(g.totalTax*100)/100)}</b></div>`;
+  }
+  const notes=cleanInvoiceNotes(inv.notes);
+  const terms=inv.termsText&&!invTermsIsEndorsement(inv.termsText)?inv.termsText:"";
+  const remarks=[notes,terms].filter(Boolean).join("\n");
+  const sigImg=isAty?`<img src="${stamp}" style="height:72px;max-width:190px;object-fit:contain;margin:4px 0 14px">`:`<img src="${stamp}" style="width:165px;margin:-40px -8px -48px 0">`;
+  return`<style>
+.tl{font-family:Arial,Helvetica,sans-serif;font-size:8.8pt;color:#000;line-height:1.3}
+.tl *{box-sizing:border-box}.tl p{margin:0}
+.tl .t1{text-align:center;font-size:13pt;font-weight:bold}.tl .t2{text-align:center;font-size:7.6pt;margin-bottom:3px}
+.tl .f{border:1px solid #000}.tl table{width:100%;border-collapse:collapse}.tl td,.tl th{vertical-align:top}
+.tl .hd>tbody>tr>td{border-bottom:1px solid #000}.tl .lft{border-right:1px solid #000;width:52%;padding:4px 6px;line-height:1.4}
+.tl .meta td{border-bottom:1px solid #000;border-right:1px solid #000;padding:2px 5px;width:50%;height:30px}.tl .meta td:last-child{border-right:none}
+.tl .meta tr:last-child td{border-bottom:none}.tl .k{font-size:7.6pt}.tl .v{font-weight:bold}
+.tl .it th{border-bottom:1px solid #000;border-right:1px solid #000;font-weight:normal;padding:3px 4px;font-size:8pt;text-align:center}
+.tl .it td{border-right:1px solid #000;padding:3px 5px}.tl .it th:last-child,.tl .it td:last-child{border-right:none}
+.tl .r{text-align:right}.tl .c{text-align:center}.tl .b{font-weight:bold}
+.tl .it .tot td{border-top:1px solid #000;padding:4px 5px}
+.tl .tx th,.tl .tx td{border:1px solid #000;padding:2px 5px;font-size:8.3pt}.tl .tx th{font-weight:normal}
+.tl .tx tr>:first-child{border-left:none}.tl .tx tr>:last-child{border-right:none}.tl .tx tr:last-child>*{border-bottom:none}
+.tl .sec{padding:4px 6px;border-top:1px solid #000}.tl .sec.np{padding:0}
+.tl .ft td{padding:4px 6px;vertical-align:top}
+</style><div class="tl">
+<div class="t1">${title}</div>
+${sub?`<div class="t2">(${sub})</div>`:""}
+${invCancelled(inv)?`<div style="margin:0 auto 4px;width:160px;border:2px solid #B3261E;color:#B3261E;font-size:13px;font-weight:700;letter-spacing:2px;text-align:center;padding:2px 8px">CANCELLED</div>`:""}
+<div class="f">
+<table class="hd"><tr><td class="lft"><b>${invEsc(co.name)}</b><br>${nl(co.address)}<br>Tel: ${invEsc(co.tel)}<br>E-Mail: ${invEsc(co.email)}<br>GSTIN/UIN: ${invEsc(co.gstin)}<br>State Name : Maharashtra, Code : ${invEsc(co.stateCode)}</td>
+<td style="padding:0"><table class="meta">
+<tr><td><div class="k">Invoice No.</div><div class="v">${invEsc(inv.invNo)}</div></td><td><div class="k">Dated</div><div class="v">${invTallyDate(inv.date)}</div></td></tr>
+<tr><td><div class="k">Mode/Terms of Payment</div><div class="v">${invEsc(inv.terms||"")}</div></td><td><div class="k">Due Date</div><div class="v">${invTallyDate(inv.dueDate)}</div></td></tr>
+${domestic?"":`<tr><td><div class="k">Port of Lading</div><div class="v">${invEsc(inv.portLading||"")}</div></td><td><div class="k">Port of Discharge</div><div class="v">${invEsc(portDischarge)}</div></td></tr>`}
+<tr><td><div class="k">Country</div><div class="v">${invEsc(country)}</div></td><td><div class="k">Place of Supply</div><div class="v">${invEsc(placeOfSupply)}</div></td></tr></table></td></tr>
+<tr><td class="lft"><div class="k">Consignee (Ship to)</div><b>${invEsc(consignee?.name||"")}</b><br>${nl(consignee?.address||"")}${consignee?.country?`<br>${invEsc(consignee.country)}`:""}</td>
+<td style="padding:4px 6px;line-height:1.4"><div class="k">Buyer (Bill to)</div><b>${invEsc(buyer?.name||"")}</b><br>${nl(buyerAddr)}${buyer?.country?`<br>${invEsc(buyer.country)}`:""}${buyer?.gstin?`<br>GSTIN/UIN: ${invEsc(buyer.gstin)}`:""}</td></tr></table>
+<table class="it"><tr><th style="width:5%">Sl<br>No.</th><th>Description of Goods</th><th style="width:10%">HSN/SAC</th><th style="width:7%">GST<br>Rate</th><th style="width:10%">Quantity</th><th style="width:11%">Rate (${invEsc(cur)})</th><th style="width:5%">per</th><th style="width:15%">Amount (${invEsc(cur)})</th></tr>
+${itemRows}${extraRows}
+<tr><td style="height:${gapH}px"></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+<tr class="tot"><td></td><td class="r">Total</td><td></td><td></td><td class="r b">${qtyTotal}</td><td></td><td></td><td class="r b">${invEsc(cur)} ${invMoney(total,cur)}</td></tr></table>
+<div class="sec"><span class="k">Amount Chargeable (in words)</span><span style="float:right" class="k">E. &amp; O.E</span><br><b>${invEsc(words)}</b></div>
+${taxBlock}
+${remarks?`<div class="sec"><span class="k">Remarks:</span><br>${nl(remarks)}</div>`:""}
+<div class="sec" style="line-height:1.4">Company's PAN : <b>${invEsc(pan)}</b> &nbsp;&nbsp; IEC Code : <b>${invEsc(co.iec)}</b>${!domestic&&!g.paysIgst&&lut?` &nbsp;&nbsp; LUT ARN : <b>${invEsc(lut)}</b>`:""}<br>
+<span class="k">Company's Bank Details</span><br>${invEsc(co.bank)}, ${invEsc(String(co.bankBranch||"").replace(/\s*\n\s*/g," ").replace(/,\s*,/g,","))}<br>A/C No. ${invEsc(co.bankAcc)} &nbsp; Swift Code: ${invEsc(co.swift)} &nbsp; IFSC: ${invEsc(co.ifsc)}</div>
+<table class="ft" style="border-top:1px solid #000"><tr><td style="width:52%;border-right:1px solid #000">${inv._noPriceDeclaration?"":`<u>Declaration</u><br>We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.`}</td>
+<td style="text-align:right;height:105px;position:relative"><b>for ${invEsc(co.name)}</b><br>${sigImg}<br><span style="position:absolute;right:6px;bottom:4px">Authorised Signatory</span></td></tr></table>
+</div>
+<div class="c" style="margin-top:3px;font-size:8pt">This is a Computer Generated Invoice</div>
+</div>`;
 }
 const INV_DOC_STYLES=`<style>
   body{font-family:Arial,sans-serif;font-size:11px;margin:0;padding:12px;color:#000;}
@@ -17395,6 +17558,16 @@ function PackingListBuilder({inv,buyers,company="ng",onBack,onSave,showToast}){
   );
 }
 
+// The invoice on screen is the printed document itself, so the two can't drift.
+function InvoiceSheetFrame({html}){
+  const ref=useRef(null);
+  const [h,setH]=useState(1123);
+  const fit=()=>{try{const d=ref.current?.contentDocument;if(d)setH(Math.max(400,d.documentElement.scrollHeight+4));}catch{}};
+  useEffect(()=>{const t=setTimeout(fit,400);return()=>clearTimeout(t);},[html]);
+  return <div style={{background:"#fff",border:"1px solid #ddd",maxWidth:820}}>
+    <iframe ref={ref} srcDoc={html} onLoad={fit} title="Invoice" style={{width:"100%",height:h,border:0,display:"block"}}/>
+  </div>;
+}
 function InvoicePreview({inv:savedInv,buyers,company="ng",onBack,onSave,onEdit,onChange}){
   const twoCopies=!!savedInv.twoCopies;
   const [copyView,setCopyView]=useState("customs");
@@ -17461,140 +17634,22 @@ function InvoicePreview({inv:savedInv,buyers,company="ng",onBack,onSave,onEdit,o
         </div>}
         {twoCopies&&<span style={{color:C.inkFaint,fontSize:11}}>{showCustomer?"Edit the customer copy beside the form (✏ Edit). Print / Share / Excel use this copy.":"Print / Share / Excel use the copy shown."}</span>}
       </div>}
-      <div style={{background:"#fff",border:"1px solid #ddd",padding:"28px 32px",fontFamily:"Arial,sans-serif",fontSize:12}}>
-        {/* Header */}
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:14}}>
-          <div>
-	            <div style={{fontSize:18,fontWeight:700,marginBottom:4}}>{co.name}</div>
-	            <div style={{lineHeight:1.7,fontSize:11,color:"#444",whiteSpace:"pre-line"}}>{co.address}{"\n"}TEL: {co.tel}{"\n"}E.Mail: {co.email}</div>
-          </div>
-          <div style={{textAlign:"right"}}>
-            <div style={{fontSize:18,fontWeight:700}}>{inv.type==="proforma"?"PROFORMA INVOICE":"COMMERCIAL INVOICE"}</div>
-            <div style={{fontSize:13,marginTop:4,color:"#444"}}>Invoice# {inv.invNo}</div>
-            {invCancelled(inv)&&<div style={{marginTop:5,border:"2px solid #B3261E",color:"#B3261E",fontSize:13,fontWeight:700,letterSpacing:2,textAlign:"center",padding:"3px 8px"}}>CANCELLED</div>}
-          </div>
-        </div>
-
-        {/* Meta row */}
-        <table style={{width:"100%",borderCollapse:"collapse",marginBottom:10,fontSize:12}}>
-          <tbody>
-            <tr style={{borderTop:"1px solid #ccc",borderBottom:"1px solid #ccc"}}>
-              <td style={{width:"50%",borderRight:"1px solid #ccc",padding:"5px 8px"}}><b>Invoice Date</b> : {fmtDate(inv.date)}</td>
-              <td style={{padding:"5px 8px"}}><b>Port of Lading</b> : {inv.portLading}</td>
-            </tr>
-            <tr style={{borderBottom:"1px solid #ccc"}}>
-              <td style={{borderRight:"1px solid #ccc",padding:"5px 8px"}}><b>Terms</b> : {inv.terms}</td>
-              <td style={{padding:"5px 8px"}}><b>Port of Discharge</b> : {portDischarge}</td>
-            </tr>
-            {inv.dueDate&&<tr style={{borderBottom:"1px solid #ccc"}}>
-              <td style={{borderRight:"1px solid #ccc",padding:"5px 8px"}}><b>Due Date</b> : {fmtDate(inv.dueDate)}</td>
-              <td style={{padding:"5px 8px"}}></td>
-            </tr>}
-          </tbody>
-        </table>
-
-        {/* Buyer / Consignee */}
-        <table style={{width:"100%",borderCollapse:"collapse",marginBottom:10}}>
-          <tbody>
-            <tr>
-              <td style={{width:"50%",borderRight:"1px solid #ccc",border:"1px solid #ccc",background:"#f5f5f5",padding:"5px 8px",fontWeight:700}}>Buyer</td>
-              <td style={{border:"1px solid #ccc",background:"#f5f5f5",padding:"5px 8px",fontWeight:700}}>Consignee</td>
-            </tr>
-            <tr>
-              <td style={{borderRight:"1px solid #ccc",border:"1px solid #ccc",padding:"8px",lineHeight:1.8,verticalAlign:"top",whiteSpace:"pre-line"}}>
-                <b>{buyer?.name||"—"}</b>{"\n"}{buyerAddr}{"\n"}{buyer?.country||""}
-              </td>
-              <td style={{border:"1px solid #ccc",padding:"8px",lineHeight:1.8,verticalAlign:"top",whiteSpace:"pre-line"}}>
-                <b>{consignee?.name||"—"}</b>{"\n"}{consignee?.address||""}{"\n"}{consignee?.country||""}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Items */}
-        <table style={{width:"100%",borderCollapse:"collapse",marginBottom:12,fontSize:12}}>
-          <thead>
-            <tr style={{background:"#f0f0f0"}}>
-              {["#","Item & Description","HSN","Qty","Rate",
-                ...(gstMode==="cgst_sgst"?["CGST%","CGST Amt","SGST%","SGST Amt"]:["IGST%","IGST Amt"]),
-                "Amount"].map(h=>(
-                <th key={h} style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:["Qty","Rate","CGST Amt","SGST Amt","IGST Amt","Amount"].includes(h)?"right":"left",fontSize:11}}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {printOrderInvItems(inv.items).map((item,i)=>{
-              const taxAmt=(+item.amt||0)*(+item.igst||0)/100;
-              return(
-              <tr key={i}>
-                <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"center"}}>{i+1}</td>
-                <td style={{border:"1px solid #ccc",padding:"6px 8px"}}>
-                  {showCustomer&&onChange&&item.id&&!savedInv.customerCopy?(()=>{const orig=(savedInv.items||[]).find(x=>x.id===item.id)||item;return(
-                    <textarea value={orig.customerDesc||""} onChange={e=>setCustomerDesc(item.id,e.target.value)} rows={2}
-                      placeholder={[orig.acctDesc||orig.desc,orig.customDesc].filter(Boolean).join(" — ")||"Customer description"}
-                      style={{width:"100%",fontFamily:"inherit",fontSize:12,border:"1px dashed #bbb",padding:"3px 5px",resize:"vertical",boxSizing:"border-box"}}/>);})():<>
-                  <div>{item.acctDesc||item.desc||"—"}</div>
-                  {item.customDesc&&<div style={{fontStyle:"italic",fontSize:10,color:"#555",marginTop:2}}>{item.customDesc}</div>}
-                  </>}
-                </td>
-                <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"center"}}>{item.hsn}</td>
-                <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"right"}}>{formatInvQty(item.qty)}<br/><small style={{color:"#888"}}>{item.unit}</small></td>
-                <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"right"}}>{(+item.rate||0).toFixed(2)}</td>
-                {gstMode==="cgst_sgst"
-                  ?<><td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"center"}}>{(item.igst||0)/2}%</td>
-                     <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"right"}}>{(taxAmt/2).toFixed(2)}</td>
-                     <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"center"}}>{(item.igst||0)/2}%</td>
-                     <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"right"}}>{(taxAmt/2).toFixed(2)}</td></>
-                  :<><td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"center"}}>{item.igst||0}%</td>
-                     <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"right"}}>{taxAmt.toFixed(2)}</td></>}
-                <td style={{border:"1px solid #ccc",padding:"6px 8px",textAlign:"right",fontWeight:600}}>{(+item.amt||0).toFixed(2)}</td>
-              </tr>);
-            })}
-          </tbody>
-        </table>
-        {gstMode!=="none"&&totalTax>0&&<div style={{display:"flex",justifyContent:"flex-end",gap:24,fontSize:12,marginBottom:8,marginTop:-8}}>
-          {gstMode==="cgst_sgst"
-            ?<><span>CGST: {inv.currency} {(totalTax/2).toFixed(2)}</span><span>SGST: {inv.currency} {(totalTax/2).toFixed(2)}</span></>
-            :<span>IGST: {inv.currency} {totalTax.toFixed(2)}</span>}
-        </div>}
-
-        {/* Totals + payment */}
-        <div style={{display:"flex",justifyContent:"space-between",marginBottom:14}}>
-          <div style={{flex:1,paddingRight:24,fontSize:11,lineHeight:1.8}}>
-            <div><b>Total In Words</b></div>
-            <div style={{fontStyle:"italic"}}>{currWords[inv.currency]||inv.currency} {totalWords}</div>
-            <div style={{marginTop:10}}><b>{co.bankNote||"Payment in advance ONLY in:"}</b><br/>
-	            {co.bank}<br/>{co.bankBranch.split("\n").join(", ")}<br/>
-	            A/C No. - {co.bankAcc}<br/>
-	            Swift Code - {co.swift}; IFSC Code - {co.ifsc}</div>
-          </div>
-          <div style={{textAlign:"right",fontSize:12}}>
-            <div style={{display:"flex",justifyContent:"space-between",gap:32,marginBottom:3}}><span>Sub Total</span><span>{subTotal.toFixed(2)}</span></div>
-            {freight>0&&<div style={{display:"flex",justifyContent:"space-between",gap:32,marginBottom:3}}><span>Shipping &amp; Freight</span><span>{freight.toFixed(2)}</span></div>}
-            {/* Same condition as the print/PDF renderers, so the preview matches what
-                actually prints. Unticking "Show on invoice" hides the line but the
-                discount stays in the total. */}
-            {inv.showDiscount!==false&&discount>0&&<div style={{display:"flex",justifyContent:"space-between",gap:32,marginBottom:3}}><span>Discount</span><span>- {discount.toFixed(2)}</span></div>}
-            <div style={{display:"flex",justifyContent:"space-between",gap:32,fontWeight:700,fontSize:14,borderTop:"2px solid #000",paddingTop:4}}><span>Total</span><span>{inv.currency} {total.toFixed(2)}</span></div>
-          </div>
-        </div>
-
-        {/* Notes + terms */}
-        <div style={{fontSize:11,lineHeight:1.7,borderTop:"1px solid #ddd",paddingTop:10,marginBottom:12}}>
-	          {printableNotes&&<p><b>Notes</b><br/>{printableNotes}</p>}
-	          {inv.termsText&&<p><b>Terms & Conditions</b><br/>{inv.termsText}</p>}
-	          <p>IEC NO : {co.iec}{!invPaysIgst(inv)&&<> &nbsp;&nbsp; LUT ARN - {inv.lutArn||co.lutArn}</>}</p>
-	          <p>GSTIN: {co.gstin} &nbsp; STATE CODE: {co.stateCode}</p>
-          {!inv._noPriceDeclaration&&<p style={{marginTop:8}}>We declare that invoice shows the actual price of the goods described and that all particulars are true and Correct.</p>}
-        </div>
-
-        {/* Signature */}
-        <div style={{textAlign:"right",marginTop:16}}>
-	          <div style={{fontSize:9,letterSpacing:1,fontWeight:700,marginBottom:2}}>FOR {co.name.toUpperCase()}</div>
-	          <img src={sigSrc} style={{height:80,maxWidth:240,objectFit:"contain"}}/>
-          <div style={{fontSize:11,color:"#666",marginTop:4}}>Authorized Signature</div>
-        </div>
-      </div>
+      {onChange&&<div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10,fontSize:12,color:C.inkMid}}>
+        Layout
+        <select value={savedInv.layout==="classic"?"classic":"tally"} onChange={e=>{const v=e.target.value;onChange(d=>({...d,layout:v==="classic"?"classic":undefined}));}} style={{...FI,width:"auto",padding:"4px 8px",fontSize:12,cursor:"pointer"}}>
+          <option value="tally">Tax invoice (Tally) — default</option>
+          <option value="classic">Commercial invoice (old)</option>
+        </select>
+      </div>}
+      {showCustomer&&onChange&&!savedInv.customerCopy&&<div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:8,padding:"12px 14px",marginBottom:10}}>
+        <div style={{fontSize:10,fontWeight:700,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.6,marginBottom:8}}>Customer copy descriptions</div>
+        {printOrderInvItems(savedInv.items).filter(it=>it.id).map(orig=>(
+          <textarea key={orig.id} value={orig.customerDesc||""} onChange={e=>setCustomerDesc(orig.id,e.target.value)} rows={2}
+            placeholder={[orig.acctDesc||orig.desc,orig.customDesc].filter(Boolean).join(" — ")||"Customer description"}
+            style={{width:"100%",fontFamily:"inherit",fontSize:12,border:"1px dashed #bbb",padding:"4px 6px",resize:"vertical",boxSizing:"border-box",marginBottom:6}}/>
+        ))}
+      </div>}
+      <InvoiceSheetFrame html={generateHTML()}/>
     </div>
   );
 }
