@@ -67,7 +67,7 @@ import EtsyQueuePanel, { enqueueEtsy, markQueueLive, chooseEtsyPublish, loadQueu
 import { eeBestSection } from "../lib/eeSections.js";
 import { createEeInvoiceFromOrder } from "./EarthEditionsInvoices.jsx";
 import { sbThumb } from "./photoUrls.js";
-import { CHANNELS, OTHER_CHANNELS, isEtsyKey, channel, titleFor, descFor, titleSource, linkOf, parseRef, connectPatch, readiness, readyScore, locationOf, needsLocation, knownLocations, withLocationLog, tradeRowOf, tradeRefOnly, defaultPieces, defaultUnit, shapeFromTitle, tradeTitleFor, nextLocation, statusShort } from "./listingChannels.js";
+import { CHANNELS, OTHER_CHANNELS, isEtsyKey, channel, titleFor, descFor, titleSource, linkOf, parseRef, connectPatch, readiness, readyScore, badRetailTitle, locationOf, needsLocation, knownLocations, withLocationLog, tradeRowOf, tradeRefOnly, defaultPieces, defaultUnit, shapeFromTitle, tradeTitleFor, nextLocation, statusShort } from "./listingChannels.js";
 const now   = () => new Date().toISOString();
 
 /* ─── storage keys ───────────────────────────────────────────────────────── */
@@ -2312,9 +2312,21 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     // Every one-of-a-kind piece that can still sell has to be findable on the shelf.
     // "Exception: no stock card or shelf" (ticked on The piece step) waives it.
     if (needsLocation(f, sold) && !locationOf(f, stock) && !f.stock_exception) e.location = "Where is it? A one-of-a-kind piece needs a location before it's saved.";
+    /* A title a customer will read has to read like one: the note typed on the
+       piece ("Madagascar blue sapphire aaa blue") was going out as the name. */
+    const badT = !e.title && badRetailTitle(f, CHANNELS.map(c => c.key).filter(k => { const pl = plan(k); return pl.linked || pl.action === "add"; }));
+    if (badT) e.titleCheck = `${channel(badT.key)?.label || badT.key} title “${badT.title.slice(0, 70)}”: ${badT.why}.`;
     setErrors(e);
     if (e.title) goTab("overview");
     else if (e.location) setSteps("where");
+    else if (e.titleCheck) {
+      goTab(badT.key);
+      const hint = "Write it as a customer should read it, e.g. “38mm Madagascar Blue Sapphire Sphere”.";
+      // A title that was already up, untouched, can still be saved over (a price or count fix shouldn't wait on it); a new or changed one cannot.
+      const old = initial && plan(badT.key).linked && titleFor(initial, badT.key) === badT.title;
+      if (old && window.confirm(`${e.titleCheck}\n\n${hint}\n\nIt is already up like this. OK saves your other changes anyway; Cancel goes back to fix the title.`)) { delete e.titleCheck; setErrors(e); }
+      else if (!old) window.alert(`Not saved.\n\n${e.titleCheck}\n\n${hint}`);
+    }
     return Object.keys(e).length === 0;
   };
 
@@ -11939,6 +11951,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     return run;
   };
   const handlePublishNow = async (listing, pkey, { syncOnly = false, allowCreate = !syncOnly, storeOverride = [], forcePhotos = false, goLiveNow = false, tradeAsk = null } = {}) => {
+    // A first post never goes out under a note for a title. Price and photo syncs of what is already up are left alone.
+    if (!syncOnly && listing.platforms?.[pkey]?.status !== "active") { const badT = badRetailTitle(listing, [pkey]); if (badT) throw new Error(`its title “${badT.title.slice(0, 60)}” isn't ready: ${badT.why}`); }
     /* What says "this already exists over there" is the platform's own id, and
        it is written onto the stored listing at the END of this function. Anything
        holding an older copy of the listing — a form opened before the last

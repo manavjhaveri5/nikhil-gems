@@ -204,6 +204,33 @@ export function connectPatch(key, id) {
 
 /* What's missing before this looks right on the platform. `blocking` issues
    stop a good listing; the rest are advice. */
+/* Is this a title a customer should see, or the note typed on the piece?
+   "Madagascar blue sapphire aaa blue" went live on eartheditions.co as a title
+   (Sir, 23 Dec 2026: "there should be a checker"). Returns what is wrong with
+   it in a few words, or "" when it reads as a title. Deliberately plain rules,
+   no AI: it runs on every keystroke and before every publish. */
+const SMALL = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with", "x", "per", "vs"]);
+export function titleProblem(title, { shortOk = false } = {}) {
+  const t = String(title || "").replace(/&[a-z#0-9]+;/gi, " ").trim();
+  if (!t) return "No title";
+  const words = t.split(/[^\p{L}\p{N}'’]+/u).filter(Boolean);
+  const real = words.filter(w => /\p{L}/u.test(w) && !SMALL.has(w.toLowerCase()) && !/^\d/.test(w));
+  if (/\b(aaa+|aa|a\+{1,3}|a grade|b grade)\b/.test(t) && !/\bAAA\b/.test(t)) return "grade shorthand (“aaa”) left in it";
+  if (/\b(test|untitled|asdf|xxx|tbd|todo)\b/i.test(t)) return "a placeholder, not a title";
+  const lower = real.filter(w => w[0] === w[0].toLowerCase() && w[0] !== w[0].toUpperCase());
+  if (real.length >= 2 && lower.length > real.length / 2) return "written like a note: most words have no capital";
+  // Our own site names a piece in two or three words ("Seraphinite Sphere") and prints its size beside it.
+  if (real.length < 2 || (!shortOk && (real.length < 3 || t.length < 20))) return "too short to tell a customer what it is";
+  return "";
+}
+// The shops a customer reads the title on. The trade site's are short lot names on purpose.
+/* The first retail title on a listing that fails, for the places it is (or is about to be) on. */
+export function badRetailTitle(l, keys) {
+  for (const k of keys) { if (!RETAIL_TITLES.has(k)) continue; const t = titleFor(l, k), why = titleProblem(t, { shortOk: k === "store" }); if (why) return { key: k, title: t, why }; }
+  return null;
+}
+const RETAIL_TITLES = new Set(["etsy", "etsy_ee", "ebay", "store"]);
+
 export function readiness(l, key, tags = l?.tags || []) {
   const out = [];
   const add = (ok, text, blocking = false) => out.push({ ok: !!ok, text, blocking });
@@ -212,6 +239,7 @@ export function readiness(l, key, tags = l?.tags || []) {
   const title = titleFor(l, key);
   if (c?.priceField) add(+l?.[c.priceField] > 0 || (key === "store" && +l?.price_etsy > 0), key === "store" && !(+l?.price_store > 0) && +l?.price_etsy > 0 ? "Price (from the Etsy price)" : "Price set", true);
   add(photos > 0, photos ? `${photos} photo${photos === 1 ? "" : "s"}` : "At least one photo", true);
+  if (RETAIL_TITLES.has(key)) { const why = titleProblem(title, { shortOk: key === "store" }); add(!why, why ? `Title: ${why}` : "Title reads well", true); }
   if (c?.titleMax) add(title && title.length <= c.titleMax, title.length > c.titleMax ? `Title is ${title.length}/${c.titleMax}: too long` : "Title fits", true);
   if (isEtsyKey(key)) {
     add(photos >= 5, "5+ photos (Etsy ranks these higher)");
