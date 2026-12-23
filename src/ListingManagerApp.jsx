@@ -3223,7 +3223,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         ? <div style={{ fontSize: 13, color: C.inkMid }}><b style={{ color: C.ink }}>{cardPcs} for sale</b> — the count on {linkedCard.sku || "its stock card"}. Change it on the card.</div>
         : <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <span style={{ fontSize: 13, fontWeight: 700, color: C.ink }}>How many?</span>
-          <input type="number" min={1} value={form.qty} onChange={e => set("qty", e.target.value)} style={FI({ width: 100 })} />
+          <input type="number" min={0} title="0 = out of stock: saving takes it off sale everywhere" value={form.qty} onChange={e => set("qty", e.target.value)} style={FI({ width: 100 })} />
           {linkedCard && <span style={{ fontSize: 11.5, color: C.inkFaint }}>Its stock card counts {linkedCard.unit || "weight"}, not pieces</span>}
         </div>)}
     </>
@@ -3680,7 +3680,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
               {form.type === "repeatable" && (
                 <div style={{ maxWidth: 180 }}>
                   <Label>Quantity</Label>
-                  <input type="number" min={1} value={form.qty} onChange={e => set("qty", e.target.value)} style={FI()} />
+                  <input type="number" min={0} title="0 = out of stock: saving takes it off sale everywhere" value={form.qty} onChange={e => set("qty", e.target.value)} style={FI()} />
                 </div>
               )}
             </Section>
@@ -4316,7 +4316,7 @@ function ListingCard({ listing, stock, orders, onEdit, onDelete, onPublish, onSa
                 Mark Sold
               </button>
             )}
-            {liveOn.length > 0 && onOutOfStock && (
+            {liveOn.length > 0 && listing.type === "unique" && onOutOfStock && (
               <button onClick={() => onOutOfStock(listing)} title="Takes it off sale everywhere. No sale is recorded."
                 style={{ padding: "5px 10px", background: C.surface, border: `1.5px solid ${C.border}`,
                   borderRadius: 6, fontSize: 11, cursor: "pointer", color: C.inkMid, fontWeight: 600 }}>
@@ -11586,6 +11586,11 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     setShowForm(false); setEditing(null); setFormSteps(null); setFormPick(null);
     showToast(exists ? "✓ Listing updated" : "✓ Listing created");
 
+    /* Quantity 0 means out of stock: it comes off sale everywhere, no sale
+       recorded (Sir, 23 Dec 2026). It used to sync on, and every place took it
+       as 1 and kept selling it. */
+    if (exists && savedListing.type !== "unique" && String(savedListing.qty ?? "").trim() !== "" && +savedListing.qty === 0 && await handleOutOfStock(savedListing)) return;
+
     // Auto-sync any platform already linked (draft or active) + any newly checked ones
     const liveTargets = exists
       ? PLATFORMS.filter(p => {
@@ -12367,8 +12372,9 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
       if (p.key === "store") return !!pd.product_id && (storeFacts.map ? storeFacts.map[listing.id]?.status === "active" : pd.status === "active");
       return pd.status === "active" && !!(pd.listing_id || pd.item_id);   // the Shopify shops can only delete, so they are left out
     });
+    if (!live.length) { showToast("It isn't on sale anywhere now"); return false; }
     const names = live.map(p => p.label).join(", ");
-    if (!confirm(`Mark "${listing.title}" out of stock?\n\n${live.length ? `Takes it off sale on ${names}.` : "It isn't on sale anywhere now."} No sale is recorded and the listing stays here. To sell it again, set the quantity and publish it.${live.some(p => p.key === "ebay") ? "\n\neBay has no pause: its listing ends, and publishing makes a new one." : ""}`)) return;
+    if (!confirm(`Mark "${listing.title}" out of stock?\n\nTakes it off sale on ${names}. No sale is recorded and the listing stays here. To sell it again, set the quantity and publish it.${live.some(p => p.key === "ebay") ? "\n\neBay has no pause: its listing ends, and publishing makes a new one." : ""}`)) return false;
     showToast("Taking it off sale…", 60000);
     const done = {}, failed = [];
     await Promise.all(live.map(async p => {
@@ -12395,7 +12401,8 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
         ...(current.type === "unique" ? {} : { qty: 0 }), platforms: { ...current.platforms, ...done } }));
     } catch (e) { failed.push(`saving it here: ${e.message}`); }
     refreshStoreFacts(); refreshTradeFacts();
-    showToast(failed.length ? `⚠ Not everything went through — ${failed.join(" · ")}` : `✓ Out of stock${live.length ? `: off sale on ${names}` : ""}. No sale recorded`, failed.length ? 14000 : 6000);
+    showToast(failed.length ? `⚠ Not everything went through — ${failed.join(" · ")}` : `✓ Out of stock: off sale on ${names}. No sale recorded`, failed.length ? 14000 : 6000);
+    return true;
   };
 
   /* mark sold */

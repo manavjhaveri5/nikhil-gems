@@ -383,7 +383,7 @@ function Drawer({ l, where, sold, onStory, tab, setTab, store, onClose, onPrice,
         </div>
         <div style={{ display: "flex", gap: 8, padding: "12px 16px", borderTop: `1px solid ${C.border}`, background: C.surface, alignItems: "center" }}>
           <button onClick={() => { onClose(); onMarkSold(l); }} style={{ ...btn(), flex: "none", padding: "8px 14px", background: C.greenBg, color: C.green, borderColor: C.green + "40" }}>Mark sold</button>
-          {onOutOfStock && !sold && <button onClick={() => { onClose(); onOutOfStock(l); }} title="Takes it off sale everywhere. No sale is recorded."
+          {onOutOfStock && l.type === "unique" && isLive(l) && <button onClick={() => { onClose(); onOutOfStock(l); }} title="Takes it off sale everywhere. No sale is recorded."
             style={{ ...btn(), flex: "none", padding: "8px 14px" }}>Out of stock</button>}
           <button onClick={() => setStory(true)} disabled={!imgs.length} title={imgs.length ? "Just listed / Sold story for Instagram" : "Add a photo first"}
             style={{ ...btn(), flex: "none", padding: "8px 14px", opacity: imgs.length ? 1 : .5 }}>Story</button>
