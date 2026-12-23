@@ -4537,6 +4537,19 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
   const [payeeDraft,setPayeeDraft]=useState("");
   const [notesDraft,setNotesDraft]=useState("");
   useEffect(()=>{setPayeeDraft(selected?.payee||"");setNotesDraft(selected?.notes||"");},[selected?.id]);
+  // Payee dropdown: saved vendors and customers first, then names used on past entries.
+  // Bank narrations ("UNAWBNEFT/…", UPI ids) are not names and stay out of the list.
+  const payeeOptions=useMemo(()=>{
+    const by=new Map();const key=n=>String(n||"").trim().toLowerCase().replace(/\s+/g," ");
+    const add=(name,kind)=>{const n=String(name||"").trim().replace(/\s+/g," ");if(!n)return;const k=key(n);if(!by.has(k))by.set(k,{name:n,kind,n:0});};
+    (vendors||[]).forEach(v=>add(v.name,"Vendor"));
+    (buyers||[]).forEach(b=>add(b.name,"Customer"));
+    for(const t of txns||[]){
+      const n=String(t?.payee||"").trim();if(!n||n.length>60||/[\/@]|\d{6,}/.test(n))continue;
+      add(n,"Used before");by.get(key(n)).n++;
+    }
+    return [...by.values()].sort((a,b)=>(b.n-a.n)||a.name.localeCompare(b.name));
+  },[vendors,buyers,txns]);
   const payeeDraftDebounced=useDebounce(payeeDraft,500);
   const notesDraftDebounced=useDebounce(notesDraft,500);
   useEffect(()=>{if(selected&&payeeDraftDebounced!==(selected.payee||""))updatePayee(payeeDraftDebounced);},[payeeDraftDebounced]);
@@ -5121,7 +5134,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
                 </>
               ):(
                 <>
-                  <Field label="Payee / source"><input value={manual.payee} onChange={e=>setManual(m=>({...m,payee:e.target.value}))} style={{...inputS,padding:"10px 11px",fontSize:13}} placeholder={manual.type==="credit"?"Buyer, bank, show...":"Vendor, bank, show..."}/></Field>
+                  <Field label="Payee / source"><PayeePickerField value={manual.payee} options={payeeOptions} onPick={v=>setManual(m=>({...m,payee:v}))} style={{...inputS,padding:"10px 11px",fontSize:13}} placeholder={manual.type==="credit"?"Pick buyer, bank, show…":"Pick vendor, bank, show…"}/></Field>
                   <Field label="Currency">
                     <select value={manual.currency} onChange={e=>setManual(m=>({...m,currency:e.target.value}))} style={{...inputS,padding:"10px 11px",fontSize:13,cursor:"pointer"}}>{CURRENCIES.map(c=><option key={c}>{c}</option>)}</select>
                   </Field>
@@ -5313,7 +5326,7 @@ function AccountingFinanceLedger({showToast,onViewBill,isAdmin=false,onOpenModul
                       {(hideCash?visibleAccounts:accounts).map(a=><option key={a.id} value={a.id}>{a.name}{a.type==="credit_card"?" · card":""}</option>)}
                     </select>
                   </Field>}
-                  <Field label="Payee / source"><input value={payeeDraft} onChange={e=>setPayeeDraft(e.target.value)} style={inputS} placeholder="Who paid / who was paid"/></Field>
+                  <Field label="Payee / source"><PayeePickerField value={payeeDraft} options={payeeOptions} onPick={v=>{setPayeeDraft(v);updatePayee(v);}} style={inputS} placeholder="Pick who paid / who was paid"/></Field>
                   <Field label="Classification"><input value={displayClassification(selected)} readOnly style={{...inputS,color:transfer?C.blue:isUnclassified(selected)?C.red:C.green,fontWeight:850}}/></Field>
                   {!transfer&&<Field label="Type"><div style={{display:"flex",gap:6}}>
                     {[["debit","Debit",C.red,C.redBg],["credit","Credit",C.green,C.greenBg]].map(([id,label,col,bg])=>(
@@ -6507,6 +6520,56 @@ async function extractPanFromImage(dataUrl){
 // ─── VendorPickerField ────────────────────────────────────────────────────────
 // Strict vendor selector: only existing vendors allowed. If typed name doesn't
 // match, surfaces a "Create new vendor" dialog before the value can be saved.
+/* Payee / source in the Accounting Journal: pick from saved vendors, customers and
+   names already used, so one party has one spelling. A new name is used only when
+   it is picked on purpose ("Use new payee"); typing alone saves nothing. */
+function PayeePickerField({value,onPick,options,style,placeholder}){
+  const [query,setQuery]=useState(value||"");
+  const [open,setOpen]=useState(false);
+  const [hi,setHi]=useState(0);
+  const ref=useRef(null);
+  useEffect(()=>{setQuery(value||"");},[value]);
+  useEffect(()=>{
+    const h=e=>{if(ref.current&&!ref.current.contains(e.target)){setOpen(false);setQuery(value||"");}};
+    document.addEventListener("mousedown",h);return()=>document.removeEventListener("mousedown",h);
+  },[value]);
+  const q=(query||"").trim().toLowerCase();
+  const typing=open&&q&&q!==(value||"").trim().toLowerCase();
+  const list=(typing?options.filter(o=>o.name.toLowerCase().includes(q)).sort((a,b)=>(b.name.toLowerCase().startsWith(q)-a.name.toLowerCase().startsWith(q))||(b.n-a.n)):options).slice(0,12);
+  const exact=options.some(o=>o.name.toLowerCase()===q);
+  const rows=[...list.map(o=>({...o,pick:o.name})),...(typing&&!exact?[{name:query.trim(),kind:"new",pick:query.trim()}]:[])];
+  const pick=name=>{setQuery(name);setOpen(false);if(name!==(value||""))onPick(name);};
+  const known=!value||options.some(o=>o.name===value);
+  return(
+    <div ref={ref} style={{position:"relative"}}>
+      <div style={{position:"relative"}}>
+        <input value={query} placeholder={placeholder}
+          onFocus={e=>{setOpen(true);setHi(0);e.target.select();}}
+          onChange={e=>{setQuery(e.target.value);setOpen(true);setHi(0);}}
+          onKeyDown={e=>{
+            if(e.key==="ArrowDown"){e.preventDefault();setOpen(true);setHi(h=>Math.min(h+1,rows.length-1));}
+            else if(e.key==="ArrowUp"){e.preventDefault();setHi(h=>Math.max(h-1,0));}
+            else if(e.key==="Enter"){e.preventDefault();if(rows[hi]&&rows[hi].kind!=="new")pick(rows[hi].pick);}
+            else if(e.key==="Escape"){setOpen(false);setQuery(value||"");e.target.blur();}
+          }}
+          style={{...style,paddingRight:26,cursor:"pointer",borderColor:!known?C.amber:style?.borderColor}}/>
+        <span onMouseDown={e=>{e.preventDefault();setOpen(o=>!o);}} style={{position:"absolute",right:9,top:"50%",transform:"translateY(-50%)",fontSize:10,color:C.inkFaint,cursor:"pointer"}}>▼</span>
+      </div>
+      {!known&&!open&&<div style={{fontSize:10,color:C.amber,marginTop:3}}>Not a saved vendor or customer</div>}
+      {open&&rows.length>0&&(
+        <div style={{position:"absolute",top:"100%",left:0,right:0,zIndex:300,background:C.surface,border:`1.5px solid ${C.border}`,borderRadius:8,boxShadow:"0 6px 20px rgba(0,0,0,.12)",marginTop:3,maxHeight:300,overflowY:"auto"}}>
+          {rows.map((o,i)=>(
+            <div key={o.kind+o.name} onMouseDown={e=>{e.preventDefault();pick(o.pick);}} onMouseEnter={()=>setHi(i)}
+              style={{display:"flex",gap:8,alignItems:"center",padding:"8px 12px",cursor:"pointer",fontSize:12.5,color:o.kind==="new"?C.green:C.ink,fontWeight:o.kind==="new"?700:500,background:i===hi?(o.kind==="new"?C.greenBg:C.card):"transparent",borderBottom:`1px solid ${C.border}`}}>
+              <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{o.kind==="new"?<>➕ Use new payee: <strong>"{o.name}"</strong></>:o.name}</span>
+              {o.kind!=="new"&&<span style={{fontSize:9.5,fontWeight:800,color:C.inkFaint,textTransform:"uppercase",letterSpacing:.4,flexShrink:0}}>{o.kind}{o.n?` · ${o.n}×`:""}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 function VendorPickerField({value,onChange,vendors,onVendorCreated,allowFreeText=false}){
   const [query,setQuery]=useState(value||"");
   const [open,setOpen]=useState(false);

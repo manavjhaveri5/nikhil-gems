@@ -32,14 +32,22 @@ const STOP = new Set([
   "axi", "kkbk", "kotak", "pytm", "paytm", "ybl", "phonepe", "apl", "ibl", "idfb",
   "idfc", "barb", "pnb", "cnrb", "ubin", "fdrl", "rbl", "ratn", "indb", "induslnd",
   "okhdfcbank", "oksbi", "okaxis", "okicici", "okhdfc", "gpay", "okbizaxis", "jupiteraxis",
+  // BOI's own transfer codes, on nearly every NEFT/IMPS line — not a name.
+  "unawbneft", "unawb", "impsuaib", "uaibbill",
+  // Trade words half the suppliers share ("Hurmath Gems", "King Gems", "Asia Gems"):
+  // matching on them alone put Hurmath's payments under Gemstones Infinity (23 Dec 2026).
+  "gems", "gem", "stone", "stones", "enterprises", "enterprise", "traders", "trading", "exports", "export", "impex", "jewels", "jewellers",
 ]);
 
+const keepTok = t => t.length >= 3 && !STOP.has(t) && !/^\d+$/.test(t) && !/^bkid\d+$/.test(t) && !/^[a-z]{0,4}\d{6,}$/.test(t);
 const tokenize = s =>
   String(s || "")
     .toLowerCase()
     .replace(/[^a-z0-9 ]+/g, " ")
     .split(/\s+/)
-    .filter(t => t.length >= 3 && !STOP.has(t) && !/^\d+$/.test(t));
+    .filter(keepTok);
+// History saved before a word was ruled out still carries it; it's dropped on reading too.
+const histToks = r => (r?.toks || []).filter(keepTok);
 
 // A transaction's identity: meaningful tokens from the ORIGINAL bank narration
 // (rawPayee/rawNotes preserved on first edit, else the current payee/notes), so a new
@@ -64,7 +72,12 @@ const isRawNote = s => { const v = String(s || ""); return !v.trim() || /importe
 
 // Two tokens match if equal, or one is a prefix of the other (≥4 chars) — so a bank
 // narration abbreviation like "swig" connects to the cleaned name "swiggy".
-const tokenMatch = (x, y) => x === y || (x.length >= 4 && y.length >= 4 && (x.startsWith(y) || y.startsWith(x)));
+// The shorter must be most of the longer: "swig"→"swiggy" yes, "gems"→"gemstones" no.
+const tokenMatch = (x, y) => {
+  if (x === y) return true;
+  const [a, b] = x.length <= y.length ? [x, y] : [y, x];
+  return a.length >= 4 && b.startsWith(a) && a.length / b.length >= 0.6;
+};
 // Similarity that still fires when a short cleaned name ("swiggy") appears inside a noisy
 // raw narration ("…/swig/…"): blend Jaccard with how fully the SHORTER token set is covered.
 const jaccard = (a, b) => {
@@ -199,7 +212,7 @@ export const matchLearned = (memory, txn) => {
   const matched = [];       // ALL matched records (incl. payee/notes-only) for field voting
   for (const r of memory) {
     if (r.dir !== dir) continue;
-    const score = jaccard(toks, r.toks || []);
+    const score = jaccard(toks, histToks(r));
     if (score < MATCH_FLOOR) continue;
     const w = score * score * (r.corrected ? CORRECTION_WEIGHT : 1);
     matched.push({ r, w });
@@ -296,7 +309,7 @@ export const retrieveSimilar = (memory, embMap, txn, queryEmb, { k = RETRIEVAL_K
   const scored = [];
   for (const r of memory) {
     if (r.dir !== dir || !r.classifiedAs) continue;
-    const score = (useEmb && r.id && embMap[r.id]) ? cosine(queryEmb, embMap[r.id]) : jaccard(toks, r.toks || []);
+    const score = (useEmb && r.id && embMap[r.id]) ? cosine(queryEmb, embMap[r.id]) : jaccard(toks, histToks(r));
     if (score < RETRIEVAL_FLOOR) continue;
     const ageDays = (Date.now() - (r.ts || 0)) / 86400000;
     const recency = 1 + (ageDays < 30 ? 0.3 : 0);
