@@ -214,6 +214,7 @@ function Tile({ l, store, facts, orders, stock, sales, etsy, etsyAt, onOpen, onE
         {/* Sold reads at a glance across the grid: a red stamp, not another dark chip. */}
         {sold && <span style={{ position: "absolute", bottom: 10, left: 10, fontSize: 12.5, fontWeight: 900, letterSpacing: 1.4, color: "#fff", background: "#E0362C",
           padding: "4px 11px", borderRadius: 6, boxShadow: "0 2px 8px rgba(224,54,44,.45)", textTransform: "uppercase" }}>✓ Sold</span>}
+        {!sold && l.out_of_stock_at && !isLive(l, facts) && <span style={{ position: "absolute", bottom: 10, left: 10, ...pill("#fff", "rgba(20,15,8,.75)") }}>Out of stock</span>}
         {imgs.length > 1 && hover && <>
           <button onClick={e => { e.stopPropagation(); stopVid(); setI(x => (x - 1 + imgs.length) % imgs.length); }} style={arrow("left")}>‹</button>
           <button onClick={e => { e.stopPropagation(); stopVid(); setI(x => (x + 1) % imgs.length); }} style={arrow("right")}>›</button>
@@ -299,7 +300,7 @@ const btn = (dark = false) => ({ flex: 1, padding: "7px 0", borderRadius: 7, fon
   border: `1px solid ${dark ? C.ink : C.border}`, background: dark ? C.ink : C.surface, color: dark ? "#FAF0DC" : C.ink });
 
 /* ── the drawer: photos, platforms, every price ────────────────────────── */
-function Drawer({ l, where, sold, onStory, tab, setTab, store, onClose, onPrice, onSavePhotos, onEdit, onMarkSold, onDelete, renderManage }) {
+function Drawer({ l, where, sold, onStory, tab, setTab, store, onClose, onPrice, onSavePhotos, onEdit, onMarkSold, onOutOfStock, onDelete, renderManage }) {
   const [imgs, setImgs] = useState(() => (l.images || []).filter(u => typeof u === "string"));
   const [editIdx, setEditIdx] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -382,6 +383,8 @@ function Drawer({ l, where, sold, onStory, tab, setTab, store, onClose, onPrice,
         </div>
         <div style={{ display: "flex", gap: 8, padding: "12px 16px", borderTop: `1px solid ${C.border}`, background: C.surface, alignItems: "center" }}>
           <button onClick={() => { onClose(); onMarkSold(l); }} style={{ ...btn(), flex: "none", padding: "8px 14px", background: C.greenBg, color: C.green, borderColor: C.green + "40" }}>Mark sold</button>
+          {onOutOfStock && !sold && <button onClick={() => { onClose(); onOutOfStock(l); }} title="Takes it off sale everywhere. No sale is recorded."
+            style={{ ...btn(), flex: "none", padding: "8px 14px" }}>Out of stock</button>}
           <button onClick={() => setStory(true)} disabled={!imgs.length} title={imgs.length ? "Just listed / Sold story for Instagram" : "Add a photo first"}
             style={{ ...btn(), flex: "none", padding: "8px 14px", opacity: imgs.length ? 1 : .5 }}>Story</button>
           {/* The asking belongs with the deleting: handleDelete knows which
@@ -456,7 +459,7 @@ function Check({ checked, onChange, label, count, color }) {
   );
 }
 
-export default function ListingGrid({ listings, orders, stock = [], loadStoreFacts, tradeFacts: trade = null, onEdit, onPrice, onLocation, onBulkMove, onBulkTopOfNew, onSavePhotos, onMarkSold, onDelete, onBulkDelete, onBulkMarkSold, renderManage, onBulkPrice, onBulkPricePost, onBulkTradePost, onDetectOrigin }) {
+export default function ListingGrid({ listings, orders, stock = [], loadStoreFacts, tradeFacts: trade = null, onEdit, onPrice, onLocation, onBulkMove, onBulkTopOfNew, onSavePhotos, onMarkSold, onOutOfStock, onDelete, onBulkDelete, onBulkMarkSold, renderManage, onBulkPrice, onBulkPricePost, onBulkTradePost, onDetectOrigin }) {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState(new Set());   // live | notlive | sold
   const [liveOn, setLiveOn] = useState(new Set());   // platform keys: live on any of these
@@ -702,7 +705,7 @@ export default function ListingGrid({ listings, orders, stock = [], loadStoreFac
       {openL && (
         <Drawer l={openL} where={whereOf.get(openL.id)} sold={soldOut(openL, orders, facts)} onStory={(k, x) => stories.mark(k, x, "posted")} tab={open.tab} setTab={t => setOpen(o => ({ ...o, tab: t }))} store={store}
           onClose={() => setOpen(null)} onPrice={price} onEdit={x => { setOpen(null); onEdit(x); }}
-          onSavePhotos={onSavePhotos} onMarkSold={onMarkSold} onDelete={onDelete} renderManage={renderManage} />
+          onSavePhotos={onSavePhotos} onMarkSold={onMarkSold} onOutOfStock={onOutOfStock && (l => onOutOfStock(l).finally(refreshStore))} onDelete={onDelete} renderManage={renderManage} />
       )}
     </div>
   );

@@ -1543,6 +1543,21 @@ async function unpublishEtsy(listingId) {
   return { listing_id: listingId, status: "deleted" };
 }
 
+/* Out of stock, no sale: Etsy's own Deactivate. The listing, its photos and
+   its reviews stay, it just stops selling; publishing it again puts it back.
+   (Etsy won't take a quantity of 0 on a listing with no variations.) */
+async function pauseEtsy(listingId) {
+  const hdrs = await etsyHeaders();
+  const r = await etsyFetch(`https://openapi.etsy.com/v3/application/shops/${etsyShop().id}/listings/${listingId}`,
+    { method: "PATCH", headers: hdrs, body: JSON.stringify({ state: "inactive" }) });
+  const d = await r.json().catch(() => ({}));
+  // What Etsy says it is now settles it: already off sale is what was asked.
+  const back = await etsyFetch(`https://openapi.etsy.com/v3/application/listings/${listingId}`, { headers: hdrs }).catch(() => null);
+  const state = back?.ok ? (await back.json().catch(() => ({}))).state : "";
+  if (state === "active" || (!r.ok && !state)) throw new Error(`Etsy didn't take it off sale: ${d.error || (r.ok ? "still active" : `HTTP ${r.status}`)}`);
+  return { listing_id: listingId, status: "draft", state: state || "inactive" };
+}
+
 /* ── Shopify: publish product ──────────────────────────────────────────────── */
 function shopifyImageUrls(images = []) {
   return [...new Set(images.filter(url => typeof url === "string" && /^https?:\/\//i.test(url)))].slice(0, 10);
@@ -2541,6 +2556,13 @@ Answer with JSON only: {"pays_inr": number, "reason": "one plain sentence, under
       if (!listingId) return res.status(400).json({ error: "No Etsy listing_id on this listing" });
       const result = await unpublishEtsy(listingId);
       return res.json({ ok: true, platform: "etsy", result });
+    }
+
+    /* ── OUT OF STOCK ON ETSY (deactivated, never deleted) ───────────────── */
+    if (action === "pause_etsy") {
+      const listingId = listing?.platforms?.etsy?.listing_id;
+      if (!listingId) return res.status(400).json({ error: "No Etsy listing_id on this listing" });
+      return res.json({ ok: true, platform: "etsy", result: await pauseEtsy(listingId) });
     }
 
     /* ── PUBLISH TO SHOPIFY ──────────────────────────────────────────────── */

@@ -4108,7 +4108,7 @@ function TradeAskModal({ listing, initial, onDone }) {
   );
 }
 
-function ListingCard({ listing, stock, orders, onEdit, onDelete, onPublish, onSaveAsDraft, onUnpublish, onMarkSold, onRefreshShopifyVideo, startExpanded = false }) {
+function ListingCard({ listing, stock, orders, onEdit, onDelete, onPublish, onSaveAsDraft, onUnpublish, onMarkSold, onOutOfStock, onRefreshShopifyVideo, startExpanded = false }) {
   const [expanded,   setExpanded]   = useState(startExpanded);
   const [dl,         setDl]         = useState("");   // media download progress, "3/11"
   const [publishing, setPublishing] = useState({});
@@ -4314,6 +4314,13 @@ function ListingCard({ listing, stock, orders, onEdit, onDelete, onPublish, onSa
                 style={{ padding: "5px 10px", background: C.greenBg, border: `1px solid ${C.green}40`,
                   borderRadius: 6, fontSize: 11, cursor: "pointer", color: C.green, fontWeight: 700 }}>
                 Mark Sold
+              </button>
+            )}
+            {liveOn.length > 0 && onOutOfStock && (
+              <button onClick={() => onOutOfStock(listing)} title="Takes it off sale everywhere. No sale is recorded."
+                style={{ padding: "5px 10px", background: C.surface, border: `1.5px solid ${C.border}`,
+                  borderRadius: 6, fontSize: 11, cursor: "pointer", color: C.inkMid, fontWeight: 600 }}>
+                Out of stock
               </button>
             )}
             <button onClick={() => onEdit(listing)}
@@ -12348,6 +12355,49 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     if (!d.ok) console.warn(`Auto-unpublish failed for ${p.key}:`, d.error);
   };
 
+  /* Out of stock with no sale (Madiha, 23 Dec 2026: Etsy won't take a quantity
+     of 0 and the ERP could only record a sale). Nothing is deleted: Etsy is
+     deactivated, the store and trade site hidden, eBay ended. The listing stays
+     here; putting it back is the usual Publish. */
+  const handleOutOfStock = async listing => {
+    const live = PLATFORMS.filter(p => {
+      const pd = listing.platforms?.[p.key];
+      if (!pd || pd.status === "deleted") return false;
+      if (p.key === "trade") return !tradeRefOnly(listing) && !!pd.product_id && (tradeMap ? !!tradeMap[listing.id]?.live : pd.status === "active");
+      if (p.key === "store") return !!pd.product_id && (storeFacts.map ? storeFacts.map[listing.id]?.status === "active" : pd.status === "active");
+      return pd.status === "active" && !!(pd.listing_id || pd.item_id);   // the Shopify shops can only delete, so they are left out
+    });
+    const names = live.map(p => p.label).join(", ");
+    if (!confirm(`Mark "${listing.title}" out of stock?\n\n${live.length ? `Takes it off sale on ${names}.` : "It isn't on sale anywhere now."} No sale is recorded and the listing stays here. To sell it again, set the quantity and publish it.${live.some(p => p.key === "ebay") ? "\n\neBay has no pause: its listing ends, and publishing makes a new one." : ""}`)) return;
+    showToast("Taking it off sale…", 60000);
+    const done = {}, failed = [];
+    await Promise.all(live.map(async p => {
+      try {
+        const pd = listing.platforms[p.key];
+        if (p.key === "store") { await hideStoreProduct(pd.product_id); done.store = { ...pd, status: "draft" }; }
+        else if (p.key === "trade") { await hideTradeProduct(pd.product_id); done.trade = { ...pd, status: "draft" }; }
+        else if (p.key === "ebay") {
+          const d = await (await fetch(`/api/ebay?action=end_item&item_id=${pd.item_id}`, { method: "POST" })).json();
+          if (!d.ok) throw new Error(d.error || "eBay didn't end it");
+          done.ebay = { status: "deleted", ended_at: now(), ended_item_id: String(pd.item_id) };
+        } else {
+          const d = await lmJson(await fetch("/api/listing-manager", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "pause_etsy", listing, etsy_shop: p.key === "etsy_ee" ? "earth" : undefined }),
+          }));
+          if (!d.ok) throw new Error(d.error || "Failed");
+          done[p.key] = { ...pd, status: "draft" };
+        }
+      } catch (e) { failed.push(`${p.label}: ${e.message}`); }
+    }));
+    try {
+      await patchListingItem(listing, current => ({ ...current, out_of_stock_at: now(), updated_at: now(),
+        ...(current.type === "unique" ? {} : { qty: 0 }), platforms: { ...current.platforms, ...done } }));
+    } catch (e) { failed.push(`saving it here: ${e.message}`); }
+    refreshStoreFacts(); refreshTradeFacts();
+    showToast(failed.length ? `⚠ Not everything went through — ${failed.join(" · ")}` : `✓ Out of stock${live.length ? `: off sale on ${names}` : ""}. No sale recorded`, failed.length ? 14000 : 6000);
+  };
+
   /* mark sold */
   const handleMarkSold = async saleForm => {
     const listing = soldModal;
@@ -12616,7 +12666,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
                 onEdit={l => { setEditing(l); setShowForm(true); }}
                 onPrice={quickPrice}
                 onSavePhotos={(l, images) => handleSave({ ...l, images })}
-                onMarkSold={setSoldModal}
+                onOutOfStock={handleOutOfStock} onMarkSold={setSoldModal}
                 onDelete={handleDelete}
                 onBulkDelete={handleBulkDelete}
                 onBulkMarkSold={(rows, skipped) => new Promise(done => setBulkSold({ rows, skipped, done }))}
@@ -12630,7 +12680,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
                     onPublish={handlePublish}
                     onSaveAsDraft={(listing, pkey) => handlePublish(listing, pkey, { syncOnly: true, allowCreate: true })}
                     onUnpublish={handleUnpublish}
-                    onMarkSold={setSoldModal}
+                    onOutOfStock={handleOutOfStock} onMarkSold={setSoldModal}
                     onRefreshShopifyVideo={handleRefreshShopifyVideo} />
                 )} />
             ) : (<>
@@ -12714,7 +12764,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
                     onPublish={handlePublish}
                     onSaveAsDraft={(listing, pkey) => handlePublish(listing, pkey, { syncOnly: true, allowCreate: true })}
                     onUnpublish={handleUnpublish}
-                    onMarkSold={setSoldModal}
+                    onOutOfStock={handleOutOfStock} onMarkSold={setSoldModal}
                     onRefreshShopifyVideo={handleRefreshShopifyVideo}
                   />
                 ))}
