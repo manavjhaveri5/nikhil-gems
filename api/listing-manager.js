@@ -1197,7 +1197,7 @@ export async function publishEtsy(listing, ai, { activate = true } = {}) {
 const ETSY_CUSTOM_PROPS = [513, 514];
 function etsyVariationAxes(listing) {
   return (Array.isArray(listing.variations) ? listing.variations : [])
-    .map(v => ({ name: String(v.name || "").trim().slice(0, 45), per: !!v.perVariantPricing,
+    .map(v => ({ name: String(v.name || "").trim().slice(0, 45), per: !!v.perVariantPricing, shared: !!v.shared_stock,
       options: (v.options || []).filter(o => String(o.label || "").trim()) }))
     .filter(v => v.name && v.options.length)
     .slice(0, 2);
@@ -1252,7 +1252,8 @@ async function applyEtsyVariations(listingId, listing, hdrs, readinessId) {
   const body = {
     products,
     price_on_property: axes.map((a, k) => a.per ? ETSY_CUSTOM_PROPS[k] : null).filter(Boolean),
-    quantity_on_property: axes.length === 1 ? onProps : [],
+    // shared_stock (src/etsyOptions.js): one count for all the options, as the piece had on Atyahara, so 4 in stock isn't sold as 4 of each.
+    quantity_on_property: axes.length === 1 && !(axes[0].shared && axes[0].options.every(o => String(o.qty ?? "").trim() === "")) ? onProps : [],
     sku_on_property: sku ? onProps : [],
     ...(readinessId ? { readiness_state_on_property: [] } : {}),
   };

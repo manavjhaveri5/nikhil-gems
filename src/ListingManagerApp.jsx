@@ -67,6 +67,7 @@ import EtsyQueuePanel, { enqueueEtsy, markQueueLive, chooseEtsyPublish, loadQueu
 import { eeBestSection } from "../lib/eeSections.js";
 import { createEeInvoiceFromOrder } from "./EarthEditionsInvoices.jsx";
 import { sbThumb } from "./photoUrls.js";
+import { optionsFromEtsy } from "./etsyOptions.js";
 import { CHANNELS, OTHER_CHANNELS, isEtsyKey, channel, titleFor, descFor, titleSource, linkOf, parseRef, connectPatch, readiness, readyScore, badRetailTitle, locationOf, needsLocation, knownLocations, withLocationLog, tradeRowOf, tradeRefOnly, defaultPieces, defaultUnit, shapeFromTitle, tradeTitleFor, nextLocation, statusShort } from "./listingChannels.js";
 const now   = () => new Date().toISOString();
 
@@ -11403,13 +11404,32 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
      save on an "active" one as renewed. updated_at is left alone here. */
   const publishFromQueue = async (row, pkey, { price = 0, etsyPrice = 0, qty = 0 } = {}) => {
     const c = channel(pkey), base = await erpFromQueue(row);
+    /* Going onto the EE Etsy shop with options (Size, Weight…): the choices,
+       their prices and stock are read from the Atyahara listing first. The
+       ERP often doesn't have them, and the piece would go up at one flat
+       price. Options that can't be carried stop it here, before anything is
+       made on Etsy. One that sells by the piece in numbers is a repeatable,
+       whatever its copy says: a "unique" one is sent with a count of 1. */
+    const toEE = pkey === "etsy_ee" && !["active", "draft"].includes(base.platforms?.etsy_ee?.status);
+    let opts = null;
+    if (toEE && row.variations) {
+      const tok = await getEtsyToken();
+      const r = await fetch(`/api/etsy?action=get_inventory&listing_id=${row.id}&_=${Date.now()}`, { headers: tok ? { "X-Etsy-Token": tok } : {}, cache: "no-store" });
+      const inv = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(`Etsy didn't give its options (${inv.error || r.status})`);
+      try { opts = optionsFromEtsy(inv, base.variations, uid); }
+      catch (e) { throw new Error(`${e.message}. Set its options up in the full listing first`); }
+      etsyPrice = opts.price; qty = opts.qty;
+    }
+    const setOpts = opts ? { variations: opts.variations } : {};
+    if (toEE && base.type !== "repeatable" && (opts || +qty > 1)) setOpts.type = "repeatable";
     const stale = row.state === "expired" && base.platforms?.etsy?.status === "active";
     const setPrice = +price > 0 && !!c?.priceField && c.priceField !== "price_etsy" && String(base[c.priceField] ?? "") !== String(price);
     // A new Etsy price from the sheet is put on the listing first: the EE Etsy shop takes it, and a store price with none of its own is worked out from it.
     const setEtsy = +etsyPrice > 0 && String(base.price_etsy ?? "") !== String(etsyPrice);
     // The count on the sheet is the count everywhere: it goes on the listing, so each place is given the same one.
     const setQty = +qty > 0 && String(base.qty ?? "") !== String(qty);
-    const l = setPrice || setEtsy || setQty || stale ? await patchListingItem(base, cur => ({ ...cur, ...(setPrice ? { [c.priceField]: String(price) } : {}), ...(setEtsy ? { price_etsy: String(etsyPrice) } : {}), ...(setQty ? { qty: String(qty) } : {}),
+    const l = setPrice || setEtsy || setQty || stale || Object.keys(setOpts).length ? await patchListingItem(base, cur => ({ ...cur, ...setOpts, ...(setPrice ? { [c.priceField]: String(price) } : {}), ...(setEtsy ? { price_etsy: String(etsyPrice) } : {}), ...(setQty ? { qty: String(qty) } : {}),
       ...(stale ? { platforms: { ...(cur.platforms || {}), etsy: { ...(cur.platforms?.etsy || {}), status: "expired" } } } : {}) })) : await latestListing(base);
     const miss = readiness(l, pkey, l.tags || []).filter(x => !x.ok && x.blocking).map(x => x.text === "Price set" ? "it has no price there" : x.text.charAt(0).toLowerCase() + x.text.slice(1));
     if (needsLocation(l) && !locationOf(l, stock) && !l.stock_exception) miss.push("it has no shelf place (link its stock card first)");

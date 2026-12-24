@@ -44,6 +44,13 @@ const handedBack = p => remark(p) && !!p.ready;
 const teamWork = p => !!(p?.link || p?.dims || p?.reshoot || String(p?.note || "").trim());
 // Where Manav wants it on sale: Etsy alone unless he chose more.
 const channelsOf = p => { const c = (Array.isArray(p?.channels) ? p.channels : []).filter(k => k !== "etsy_ee"); return c.length ? c : ["etsy"]; };
+/* Can go up on the EarthEditions Etsy shop instead of being renewed on
+   Atyahara: an expired one there is more than one of, not on that shop yet
+   (Sir's plan: repeatables sell on EE, exact pieces on Atyahara). */
+const canGoEE = (row, erp) => {
+  const ee = erp?.platforms?.etsy_ee;
+  return row.state === "expired" && !(ee?.listing_id && ee.status !== "deleted") && (erp?.type === "repeatable" || +row.qty > 1 || !!row.variations);
+};
 const channelName = k => CHANNELS.find(c => c.key === k)?.label || k;
 // A stock card's count in pieces, whichever of its two measures holds it.
 const PCS = ["pcs", "pc", "piece", "pieces"];
@@ -917,19 +924,26 @@ export default function RenewalQueue({ listings = [], stock = [], getToken, onRe
      saved, the piece put up or updated): if one refuses, nothing is renewed,
      so no fee is spent, and the message says which and why. Etsy is renewed
      last, at the price and count on the sheet. */
-  const listOne = async (j, { price = 0, qty = 0, others = [], auto = false } = {}) => {
+  const listOne = async (j, { price = 0, qty = 0, others = [], auto = false, ee = false } = {}) => {
     const up = [];
+    let warn = "";
     if (alive.current) setGoing(j.row.id);
     try {
-      for (const o of others) {
+      // On the EE shop instead: that one goes last, in the renewal's place, and Atyahara's stays expired.
+      for (const o of ee ? [...others, { key: "etsy_ee", price: 0 }] : others) {
         try {
           if (!onPublish) throw new Error("publishing isn't available here");
-          const out = await onPublish(j.row, o.key, { price: o.price, etsyPrice: price, qty });
+          const out = await onPublish(j.row, o.key, { price: o.price, etsyPrice: price || (o.key === "etsy_ee" ? Math.round(+j.row.price || 0) : 0), qty });
+          if (out?.warning && o.key === "etsy_ee") warn = String(out.warning);
           up.push(`${channelName(o.key)}${out?.queued ? " (as a draft, live from the queue)" : ""}`);
         } catch (e) {
-          showToast?.(`⚠ ${channelName(o.key)} didn't take it: ${e.message}. Nothing was renewed on Etsy${up.length ? `; ${up.join(" and ")} went through` : ""}.`, 12000);
+          showToast?.(`⚠ ${channelName(o.key)} didn't take it: ${String(e.message).replace(/\.$/, "")}. ${ee ? "It isn't on the EE Etsy shop" : "Nothing was renewed on Etsy"}${up.length ? `; ${up.join(" and ")} went through` : ""}.`, 12000);
           return false;
         }
+      }
+      if (ee) {
+        showToast?.(warn ? `⚠ On ${up.join(" and ")}, but check it: ${warn}` : `✓ On ${up.join(" and ")}. It leaves this list, and Atyahara's stays expired.`, warn ? 12000 : 7000);
+        return true;
       }
       if (!(await renewNow(j, { price, qty, auto, quiet: up.length > 0, also: up.join(" and ") }))) return false;   // not renewed: its own message says why
       if (up.length) showToast?.(`✓ ${j.row.state === "expired" ? `Renewed on Etsy${auto ? " (it renews itself from now on)" : ""}` : "Auto-renew on"}, and ${up.join(" and ")}`, 7000);
@@ -1898,7 +1912,7 @@ const knownDims = (row, erp) => (!!erp && (["width", "height", "depth"].some(k =
    be ticked and given a price. "List it" does all of it: the other places
    first, then the renewal. startOn: places to start ticked (Manav's choice
    when he gave it to the team). startQty: the count the team put on the card. */
-function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, startQty = 0, stockBy = "", busy, opening, onGo, onCancel, onFull }) {
+function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, startQty = 0, stockBy = "", busy, opening, onGo, onCancel, onFull, startEE = false }) {
   const { row, erp, plan, card } = j;
   const phone = mob();
   const expired = row.state === "expired";
@@ -1915,6 +1929,9 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
   const [add, setAdd] = useState(() => new Set((startOn || []).filter(k => k !== "etsy" && k !== "etsy_ee" && !liveOn(k))));
   const [qty, setQty] = useState(String(+startQty > 0 ? startQty : row.qty || 1));
   const [auto, setAuto] = useState(false);   // an expired one: renewed now, and by Etsy itself from then on
+  const eeOk = canGoEE(row, erp);
+  const [eePick, setEE] = useState(startEE);   // the EE Etsy shop instead of renewing on Atyahara
+  const ee = eeOk && eePick;
   const foot = useRef(null);
   // On a phone the button is a screen below the row's own: brought into view when the sheet opens.
   useEffect(() => { if (phone && onCancel) foot.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1943,7 +1960,7 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
   const noPlace = !!erp && erp.type !== "repeatable" && !String(erp.officeLocation || linkedLoc || "").trim() && !erp.stock_exception;
   const others = rows.filter(x => x.go).map(x => ({ key: x.c.key, price: x.changed && x.c.key !== "etsy_ee" ? +x.val : 0 }));
   const qtyOk = row.variations || +qty > 0;
-  const go = () => onGo({ price: etsyNew, qty: row.variations ? 0 : +qty, others, auto: expired && auto });
+  const go = () => onGo({ price: etsyNew, qty: row.variations ? 0 : +qty, others, auto: expired && auto && !ee, ee });
   /* A price that lands far from the old one (under half, or over double) is
      usually a slipped digit, and one press would put it on sale: the button
      asks once more, naming the change. Changing a figure asks afresh. */
@@ -1955,7 +1972,7 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
   const armed = jumps.length > 0 && sure === jumpKey;
   const press = () => { if (jumps.length && !armed) setSure(jumpKey); else go(); };
   const does = [
-    expired ? `renews on Etsy ($${RENEW_USD.toFixed(2)})${auto ? " and keeps renewing it" : ""}` : "turns on auto-renew on Etsy",
+    ee ? `lists on the EarthEditions Etsy shop ($${RENEW_USD.toFixed(2)}), Atyahara's stays expired` : expired ? `renews on Etsy ($${RENEW_USD.toFixed(2)})${auto ? " and keeps renewing it" : ""}` : "turns on auto-renew on Etsy",
     etsyNew && `Etsy price ${inr(was)} → ${inr(etsyNew)}`,
     qtyNew && `${qtyNew} to sell${rows.some(x => x.live) ? ", the same on every place it is live" : ""}`,
     ...rows.filter(x => x.go).map(x => `${x.live ? "updates" : "adds"} ${x.c.label}${x.changed && x.c.key !== "etsy_ee" ? ` at ${money(x.c, x.val)}` : ""}`),
@@ -1975,8 +1992,17 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
     <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}`, ...(busy || lined ? { opacity: 0.6, pointerEvents: "none" } : {}) }} onClick={e => e.stopPropagation()}>
       {/* Once pressed, what was typed is what goes: the sheet holds still while it waits or runs. */}
       <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 6 }}>Where it sells, and at what price. Tap a price to change it.</div>
+      {eeOk && <div style={cell}>
+        <span style={name}>Which Etsy shop</span>
+        <span style={{ display: "inline-flex", border: `1.5px solid ${C.border}`, borderRadius: 9, overflow: "hidden", flex: "none" }}>
+          {[[false, "Atyahara"], [true, "EarthEditions"]].map(([k, l]) => (
+            <button key={l} type="button" onClick={() => setEE(k)} style={{ border: "none", padding: "8px 14px", fontSize: 13, fontWeight: 800, cursor: "pointer", background: ee === k ? (k ? "#9C3D0A" : C.ink) : C.surface, color: ee === k ? "#FAF0DC" : C.ink }}>{l}</button>
+          ))}
+        </span>
+        <span style={note}>{ee ? "Goes up there as a new listing, with its photos, tags and description. Not renewed on Atyahara." : "Renews the listing it already has."}</span>
+      </div>}
       <div style={cell}>
-        <span style={name}>Etsy{tag(expired ? "expired" : "live", expired ? C.amber : C.green, expired ? C.amberBg : C.greenBg)}</span>
+        <span style={name}>{ee ? "Etsy · EarthEditions" : "Etsy"}{ee ? tag("new", C.blue, C.blueBg) : tag(expired ? "expired" : "live", expired ? C.amber : C.green, expired ? C.amberBg : C.greenBg)}</span>
         {row.variations ? <span style={{ fontSize: 14, fontWeight: 700 }}>from {inr(was)}</span> : <>
           {box("₹", etsy, setEtsy, !!etsyNew)}
           {onSale && <>
@@ -1985,7 +2011,7 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
           </>}
         </>}
         <span style={note}>
-          {row.variations ? "It has options, each with its own price: change those in the full listing."
+          {row.variations ? (ee ? "Its options go across with their own prices and stock." : "It has options, each with its own price: change those in the full listing.")
             : etsyNew ? `was ${inr(was)}${onSale ? ` → ${inr(pays(was))}` : ""}` : onSale ? "what the buyer pays" : ""}
         </span>
       </div>
@@ -2012,7 +2038,7 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
         <span style={note}>Etsy has {row.qty}{+startQty > 0 ? ` · ${byName(stockBy)} put ${startQty} on the stock card` : pcs > 0 ? ` · stock card has ${pcs}` : ""}
           {pcs > 0 && pcs !== +qty && <button type="button" onClick={() => setQty(String(pcs))} style={{ marginLeft: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, borderRadius: 8, padding: "4px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Use {pcs}</button>}</span>
       </div>}
-      {expired && <label style={{ ...cell, cursor: "pointer" }}>
+      {expired && !ee && <label style={{ ...cell, cursor: "pointer" }}>
         <span style={name}><input type="checkbox" checked={auto} onChange={e => setAuto(e.target.checked)} style={{ marginRight: 7, width: 16, height: 16, verticalAlign: "-3px" }} />Keep it renewing</span>
         <span style={note}>Etsy renews it by itself every four months (${RENEW_USD.toFixed(2)} each time), so it doesn't come back to this list.{j.st?.u365 > 0 ? ` It sold ${j.st.u365} in the last year.` : ""}</span>
       </label>}
@@ -2021,7 +2047,7 @@ function LiveSheet({ j, salePct = 25, storeFrom, lined = false, startOn = null, 
       <div ref={foot} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 12, scrollMarginBottom: 12 }}>
         <button type="button" disabled={busy || lined || opening || !qtyOk || lacking.length > 0} onClick={press}
           style={{ padding: "12px 26px", borderRadius: 10, border: "none", background: armed ? C.amber : C.ink, color: "#FAF0DC", fontWeight: 800, fontSize: 15, cursor: busy || lined ? "wait" : "pointer", opacity: !qtyOk || lacking.length ? 0.4 : 1, width: phone ? "100%" : "auto" }}>
-          {busy ? "Listing…" : lined ? "Waiting its turn…" : opening ? "Opening…" : armed ? "Yes, that's right" : expired ? "List it" : "Turn on auto-renew"}</button>
+          {busy ? "Listing…" : lined ? "Waiting its turn…" : opening ? "Opening…" : armed ? "Yes, that's right" : ee ? "List on EE Etsy" : expired ? "List it" : "Turn on auto-renew"}</button>
         {onCancel && <button type="button" onClick={onCancel} disabled={busy || lined} style={{ padding: "11px 16px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface, color: C.ink, fontWeight: 700, fontSize: 13, cursor: "pointer", width: phone ? "100%" : "auto" }}>Cancel</button>}
         <span style={{ fontSize: 12.5, color: C.inkMid, flex: 1, minWidth: 180, lineHeight: 1.45 }}>{does.join(" · ").replace(/^./, m => m.toUpperCase())}.</span>
         {onFull && <button type="button" onClick={onFull} style={{ border: "none", background: "none", padding: 0, color: C.inkMid, fontSize: 12, cursor: "pointer", textDecoration: "underline" }}>Open the full listing</button>}
@@ -2109,7 +2135,8 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
   const tone = TONE[v] || TONE[""];
   const expired = row.state === "expired";
   const no = !!hard || v === "skip";   // the suggestion is not to renew
-  const [panel, setPanel] = useState("");   // "" | "live" | "send" | "numbers"
+  const [panel, setPanel] = useState("");   // "" | "live" | "ee" | "send" | "numbers"
+  const eeOk = canGoEE(row, erp);
   const touched = useRef(false);
   const [saving, setSaving] = useState(false);
   // What is missing starts ticked: no stock card, no size written anywhere.
@@ -2172,6 +2199,9 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
           <button type="button" onClick={onAsIs} disabled={busy || lined || opening || locked}
             title={expired ? `One press: back on Etsy exactly as it is, at ${inr(row.price)}. $${RENEW_USD.toFixed(2)}.` : "One press: Etsy renews it by itself when it ends."}
             style={{ ...btn(false), ...(phone ? { gridColumn: "span 3" } : {}) }}>⚡ As is</button>
+          {eeOk && <button type="button" onClick={() => setPanel(p => p === "ee" ? "" : "ee")} disabled={busy || lined || opening || locked}
+            title="It's a repeatable: put it on the EarthEditions Etsy shop instead of renewing it on Atyahara"
+            style={{ ...btn(false), ...(phone ? { gridColumn: "span 6" } : {}), color: "#9C3D0A", ...(panel === "ee" ? { borderColor: "#9C3D0A", background: C.card } : {}) }}>List on EE Etsy</button>}
           <button type="button" onClick={() => setPanel(p => p === "send" ? "" : "send")} disabled={busy || lined || locked} title="Choose what the team fixes first, and leave them a comment"
             style={{ ...btn(false), ...(phone ? { gridColumn: "span 2", padding: "11px 4px" } : {}), ...(panel === "send" ? { borderColor: C.blue, background: C.blueBg } : {}) }}>Give to team</button>
           <button type="button" onClick={onSkip} disabled={busy || lined || locked} title="Leaves the queue. It can be brought back from Done."
@@ -2181,7 +2211,7 @@ function DecideRow({ j, nowMs, fee, usdRate, briefs, simReady, busy, lined, open
         </div>
       </div>
       {fail && <div style={{ marginTop: 8, background: C.amberBg, color: C.amber, borderRadius: 8, padding: "6px 10px", fontSize: 12.5, fontWeight: 700, lineHeight: 1.4 }}>⚠ {fail}</div>}
-      {panel === "live" && <LiveSheet j={j} salePct={salePct} storeFrom={storeFrom} lined={lined} busy={busy} opening={opening} onGo={onRenewNow} onCancel={() => setPanel("")} onFull={onFull} />}
+      {(panel === "live" || panel === "ee") && <LiveSheet key={panel} startEE={panel === "ee"} j={j} salePct={salePct} storeFrom={storeFrom} lined={lined} busy={busy} opening={opening} onGo={onRenewNow} onCancel={() => setPanel("")} onFull={onFull} />}
       {panel === "send" && <div style={{ marginTop: 12, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
         <div style={{ fontSize: 13, fontWeight: 800, color: C.ink, marginBottom: 8 }}>What should the team do first? It comes back to you to make live.</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
