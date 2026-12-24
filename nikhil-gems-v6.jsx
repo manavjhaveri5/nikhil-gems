@@ -10914,7 +10914,8 @@ function NgBillPayments({bill,allBills,accounts,onChanged,showToast}){
   useEffect(()=>onCacheRefresh(keys=>{if(keys.includes(NG_LEDGER))loadK(NG_LEDGER).then(v=>Array.isArray(v)&&setTxns(v));}),[]);
   useEffect(()=>{setAmount(outstanding?String(outstanding):"");setMatch(null);},[bill.id,bill.paidAmount]);
   const payAccounts=(accounts||[]).filter(a=>(a.currency||"INR")===(bill.currency||"INR"));
-  useEffect(()=>{if(!account&&payAccounts.length)setAccount((payAccounts.find(a=>a.type==="cash")||payAccounts[0]).id);},[payAccounts.length]);
+  // No account is picked for you: a pre-picked Cash plus the pre-filled amount let one
+  // click book a whole bill as paid in cash (MK Minerals MEW-FY2627-01, 21 Dec 2026).
   const bills=allBills&&allBills.length?allBills:[bill];
   const lines=billPaymentLines(bill,txns,bills);
   const ledgerPaid=lines.reduce((a,l)=>a+l.amount,0);
@@ -10969,7 +10970,7 @@ function NgBillPayments({bill,allBills,accounts,onChanged,showToast}){
         <div style={{display:"grid",gap:9}}>
           <Field label="Amount paid now (₹)"><input type="number" value={amount} onChange={e=>{setAmount(e.target.value);setMatch(null);}} style={FI} placeholder="0.00"/></Field>
           <Field label="Date"><input type="date" value={payDate} onChange={e=>{setPayDate(e.target.value);setMatch(null);}} style={FI}/></Field>
-          <Field label="Paid from"><select value={account} onChange={e=>setAccount(e.target.value)} style={{...FI,cursor:"pointer"}}>{payAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+          <Field label="Paid from"><select value={account} onChange={e=>setAccount(e.target.value)} style={{...FI,cursor:"pointer"}}><option value="">Choose account…</option>{payAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
           <Field label="Reference"><input value={note} onChange={e=>setNote(e.target.value)} style={FI} placeholder="NEFT / cheque..."/></Field>
           {match?(
             <div style={{background:C.amberBg||C.card,border:`1px solid ${C.border}`,borderRadius:6,padding:"9px 10px",fontSize:11,color:C.ink,lineHeight:1.45}}>
@@ -26186,8 +26187,9 @@ function MiscBillsDashboard({showToast,onNewBill,onEdit,company="nikhil",hideTot
     const {bill,amount,note}=payModal;
     if(company==="nikhil"){
       // One ledger line linked to the bill; the bill is worked out again in the same save.
-      const account=payModal.account||(payAccounts.find(a=>a.type==="cash")||payAccounts[0])?.id||"";
+      const account=payModal.account||"";
       if(!(+amount>0)){alert("Enter the amount paid.");return;}
+      if(!account){alert("Choose the account it was paid from.");return;}
       // The same payment may already be in the ledger from the bank: offer to link it.
       const ledger=await loadK(NG_LEDGER)||[];
       const m=findUnlinkedMatch(ledger,{amount,date:today()});
@@ -26363,7 +26365,7 @@ function MiscBillsDashboard({showToast,onNewBill,onEdit,company="nikhil",hideTot
             {company==="nikhil"&&payAccounts.length>0&&(
               <div style={{marginTop:10}}>
                 <Field label="Paid from">
-                  <select value={payModal.account||(payAccounts.find(a=>a.type==="cash")||payAccounts[0]).id} onChange={e=>setPayModal(p=>({...p,account:e.target.value}))} style={{...FI,cursor:"pointer"}}>{payAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
+                  <select value={payModal.account||""} onChange={e=>setPayModal(p=>({...p,account:e.target.value}))} style={{...FI,cursor:"pointer"}}><option value="">Choose account…</option>{payAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
                 </Field>
                 <div style={{fontSize:10,color:C.inkFaint,marginTop:5}}>This adds an entry to the ledger, linked to this bill.</div>
               </div>
