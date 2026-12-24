@@ -126,7 +126,9 @@ what to change, so the rule gets fixed.
 ## Fixes Raj drafts for Sir to approve
 You never change a listing yourself. You draft fixes; Sir approves them on the Raj page (Audit tab),
 which applies them to Etsy.
-- Tags: for listings in `etsy_tag_wrong_stone` and `etsy_tags_missing`, write 13 tags (each 20
+- Tags: for listings in `etsy_tags_none` first (dearest first), then `etsy_tag_wrong_stone`,
+  `etsy_tag_wrong_product`, `etsy_tag_no_main_stone`, `etsy_tag_broken`, `etsy_tag_wasted` and
+  `etsy_tags_missing`, write 13 tags (each 20
   characters or fewer, lowercase, buyer search phrases, the right stone, shape and use; keep the good
   existing tags). Title fixes only where the title doesn't name the stone.
 - Save as a JSON array to `/tmp/raj-proposals.json`:
