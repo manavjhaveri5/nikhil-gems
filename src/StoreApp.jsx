@@ -15,6 +15,7 @@ import { ETSY_SHOP_SECTIONS } from "../lib/listingCategories.js";
 import { withStandLine } from "../lib/standLine.js";
 import { withoutAtyAbout } from "../lib/houseDescription.js";
 import { retailTitle } from "../lib/retailTitle.js";
+import { storeName } from "../lib/storeName.js";
 const PhotoEditor = lazy(() => import("./PhotoEditor.jsx"));
 const VisitorsTab = lazy(() => import("./StoreVisitors.jsx"));
 const esc = s => s.replace(/[%_]/g, m => "\\" + m);
@@ -113,7 +114,7 @@ function storeVariants(l, fx, rounding, discount) {
   }).filter(v => v.price > 0);
 }
 
-function rowFromListing(l, { fx, rounding, discount, existing, live }) {
+function rowFromListing(l, { fx, rounding, discount, existing, live, taken = [] }) {
   const variants = storeVariants(l, fx, rounding, discount);
   const images = (l.images || []).filter(u => typeof u === "string" && /^https?:/.test(u));
   // The store's own short name: "Ruby in Matrix Specimen #3", size on its own line.
@@ -123,20 +124,18 @@ function rowFromListing(l, { fx, rounding, discount, existing, live }) {
      without one ("Sunstone Mini Hearts") falls back to the piece's own size
      and weight, so the site still shows how big it is. */
   const ownSize = [String(l.size || "").trim().replace(/\s*mm\b/i, "mm").replace(/\s*MM\b/, "mm"), String(l.weight || "").trim()].filter(Boolean).join(" · ");
-  const size = rt.size || retailTitle(l.title).size || ownSize;
-  const derived = rt.number ? `${rt.title} #${rt.number}` : rt.title || String(l.title || "").trim();
+  const written = rt.size || retailTitle(l.title).size || ownSize;
+  /* The name: what the piece is, its weight, its longest side
+     (lib/storeName.js). The size line says the same, unless the listing gives
+     all three sides or the figures don't agree. */
+  const named = storeName(l, { taken, existing: existing?.title });
+  const size = !named.line || named.clash || /\d\s*(?:mm|cm)?\s*[x×]\s*\d/i.test(written) ? written : named.line;
   return {
     id: `lm-${l.id}`, listing_id: l.id,
     handle: existing?.handle || handleFrom(l),
-    /* A title set for Earth Editions in Listing Manager is meant as written;
-       everything else is derived from the Etsy title, and derived means
-       re-derived. Carrying `existing.title` across unconditionally meant a
-       piece first published under its full Etsy name — "50mm Hypersthene
-       Sphere - Polished Black and Silver Crystal Orb" — wore it for good, while
-       the size line beside it was rebuilt on every sync. A name actually typed
-       in the store's editor is kept by keepManual below, which is what
-       source.manual is for. */
-    title: own || derived,
+    /* Worked out again on every sync, so a better Etsy title reaches the site.
+       A name typed in the store's own editor is kept by keepManual below. */
+    title: named.title || rt.title || String(l.title || "").trim(),
     subtitle: size,
     description: withStandLine(withoutAtyAbout(String(l.store_description || l.shopify_description || l.description || "").replace(/<[^>]+>/g, "").trim()), "store", l.title),
     images, videos: l.video && /^https?:/.test(l.video) ? [l.video] : (existing?.videos || []),
@@ -194,16 +193,11 @@ export async function publishListingToStore(listing, { syncOnly = false, overrid
   if (/\b(bulk|wholesale)\b|\b1\s*kg\b|\bper\s*kg\b/i.test(title) && (!existing || !syncOnly))
     throw new Error("Bulk / wholesale lots don't go on eartheditions.co — post them to the trade site instead");
   if (existing && override.length) existing = { ...existing, source: { ...(existing.source || {}), manual: (existing.source?.manual || []).filter(k => !override.includes(k)) } };
-  let row = keepManual(rowFromListing(listing, { fx: +s.fx_inr_per_usd || 84, rounding: s.price_rounding, discount: s.etsy_discount_pct, existing, live: !syncOnly }), existing);
+  // Titles other pieces already wear, so two never read the same.
+  const base = storeName(listing).name;
+  const alike = await q(supabase.from("store_products").select("title").ilike("title", `${esc(base)}%`).neq("id", id).limit(1000));
+  let row = keepManual(rowFromListing(listing, { fx: +s.fx_inr_per_usd || 84, rounding: s.price_rounding, discount: s.etsy_discount_pct, existing, live: !syncOnly, taken: alike.map(x => x.title) }), existing);
   if (!existing) {
-    // Another piece already has this name: this one takes the next number.
-    if (!/ #\d+$/.test(row.title)) {
-      const same = await q(supabase.from("store_products").select("title").or(`title.eq.${row.title.replace(/[,()]/g, "")},title.like.${esc(row.title.replace(/[,()]/g, ""))} #*`));
-      if (same.length) {
-        const nums = same.map(x => +(x.title.match(/ #(\d+)$/) || [0, 1])[1]);
-        row = { ...row, title: `${row.title} #${Math.max(...nums) + 1}` };
-      }
-    }
     const clash = await q(supabase.from("store_products").select("id").eq("handle", row.handle).maybeSingle());
     if (clash) row = { ...row, handle: `${row.handle}-${String(listing.id).slice(-4)}` };
   }
@@ -217,8 +211,8 @@ export async function publishListingToStore(listing, { syncOnly = false, overrid
     row = { ...row, _noVariants: true };
   }
   refreshSitePages(row.handle, existing?.handle);
-  const base = String(s.site_url || "https://eartheditions.co").replace(/\/+$/, "");
-  return { product_id: id, url: `${base}/products/${row.handle}`, status: row.status === "active" ? "active" : "draft",
+  const site = String(s.site_url || "https://eartheditions.co").replace(/\/+$/, "");
+  return { product_id: id, url: `${site}/products/${row.handle}`, status: row.status === "active" ? "active" : "draft",
     ...(row._noVariants && row.variants?.length ? { warning: "Its sizes/options didn't go up yet — the store's database needs its update (supabase migration store_variants)." } : {}) };
 }
 /* What Listing Manager's grid shows for the store: the live $ and ₹ prices and
@@ -728,12 +722,12 @@ function ImportFromListings({ settings, existing, onClose, onDone }) {
   const go = async () => {
     const chosen = (listings || []).filter(l => picked.has(l.id) && !have.has(l.id));
     const handles = new Set(existing.map(p => p.handle));
-    const rows = [];
+    const rows = [], taken = new Set(existing.map(p => p.title));
     for (const l of chosen) {
-      const r = rowFromListing(l, { fx, rounding: settings.price_rounding, discount: settings.etsy_discount_pct, existing: null, live: true });
+      const r = rowFromListing(l, { fx, rounding: settings.price_rounding, discount: settings.etsy_discount_pct, existing: null, live: true, taken });
       if (!r.price || !r.images.length) continue;
       if (handles.has(r.handle)) r.handle = `${r.handle}-${String(l.id).slice(-4)}`;
-      handles.add(r.handle);
+      handles.add(r.handle); taken.add(r.title);
       rows.push(r);
     }
     setBusy(`Adding ${rows.length}…`);
