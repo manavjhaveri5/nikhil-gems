@@ -65,6 +65,7 @@ import RenewalQueue, { RENEWALS_KEY } from "./RenewalQueue.jsx";
 import { markStockFromListing } from "./stockMarks.js";
 import EtsyQueuePanel, { enqueueEtsy, markQueueLive, chooseEtsyPublish, loadQueueSettings, queuesOnEtsy, whenLabel, QUEUE_KEY as ETSY_QUEUE_KEY } from "./etsyQueue.jsx";
 import { eeBestSection } from "../lib/eeSections.js";
+import { bareName } from "../lib/storeName.js";
 import { createEeInvoiceFromOrder } from "./EarthEditionsInvoices.jsx";
 import { sbThumb } from "./photoUrls.js";
 import { optionsFromEtsy } from "./etsyOptions.js";
@@ -2748,7 +2749,7 @@ JSON: {"simple_title":"...","size":"...","pieces_per_kg":"...","location":"..."}
     const tr = c.key === "trade" && pl.ref ? tradeRowOf(tradeFactsMap, form) : null;
     const cover = tr?.image || (form.images || []).find(u => typeof u === "string");
     const liveStoreTitle = c.key === "store" && storeLive && !String(form.store_title || "").trim()
-      ? [storeLive.title, storeLive.subtitle].filter(Boolean).join(" · ") : "";
+      ? [bareName(storeLive.title), storeLive.subtitle].filter(Boolean).join(" · ") : "";
     const shownTitle = tr?.title || liveStoreTitle || titleFor({ ...form, tags }, c.key);
     return (
       <div style={{ background: C.surface, border: `1.5px solid ${c.color}40`, borderRadius: 12, overflow: "hidden", flexShrink: 0 }}>
