@@ -5547,7 +5547,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
       const msg = d.emailed ? `Shipped · email sent to ${d.to}`
         : d.already ? "Shipped · the buyer already has this tracking number"
         : d.notConfigured ? "Shipped · sending from the ERP isn't set up yet, so the email opened as a draft in your mail app. Press Send there."
-        : `Shipped · but the email failed: ${d.error || "unknown error"}`;
+        : `Shipped · but the email failed: ${d.error || "unknown error"}${isAtySiteOrder(o) && d.to ? ". It will be tried again by itself within 30 minutes." : ""}`;
       const good = d.emailed || d.already || d.notConfigured;
       updateTrackingDraft(o, { loading: false, error: good ? "" : msg, success: good ? msg : "", tracking_code: tracking, carrier_name: carrier });
       return true;

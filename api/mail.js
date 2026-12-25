@@ -4,12 +4,13 @@ import { requireUser, adminClient, cronKeyOk, hasStoreSecret } from "../lib/auth
 import { runInboxScan, SCAN_KEY } from "../lib/inbox-scan.js";
 import { outreachSend, outreachCheck, outreachCounts, outreachScan, outreachTick, autoStatus, setAutoSettings, outreachJoinList, outreachDigest } from "../lib/outreach.js";
 import { leadTick, leadStatus } from "../lib/leadFinder.js";
-import { tradeApproved, checkoutFollowup, orderShipped, atyOrderShipped } from "../lib/mailTemplates.js";
+import { tradeApproved, checkoutFollowup, orderShipped } from "../lib/mailTemplates.js";
 import { approveBuyer, inviteSweep } from "../lib/tradeInvite.js";
 import * as list from "../lib/mailList.js";
 import * as mstats from "../lib/mailStats.js";
 import { sirTelegram } from "../lib/girton.js";
 import * as weekly from "../lib/weekly.js";
+import { shippedMail, shippedSweep, wasMailed } from "../lib/atyShipped.js";
 import { reviewTick, buildMail as reviewMail, dueOrders as reviewsDue } from "../lib/reviewAsk.js";
 import { buildCampaignHtml } from "../lib/campaignHtml.js";
 
@@ -91,6 +92,8 @@ export default async function handler(req, res) {
     // Gmail campaigns Sir started keep going with the page closed (lib/mailList.js driveSends).
     try { out.campaigns = await list.driveSends({ bridge, budgetMs: Math.min(150_000, Math.max(0, 250_000 - (Date.now() - t0))) }); } catch (e) { console.error("campaign drive", e.message); out.campaigns = { error: e.message }; }
     try { out.outreach = await outreachTick({ bridge, budgetMs: Math.max(0, 280_000 - (Date.now() - t0)) }); } catch (e) { console.error("outreach tick", e.message); out.outreach = { error: e.message }; }
+    // atyahara.com orders with a tracking number whose buyer hasn't been told yet (lib/atyShipped.js).
+    try { out.shipped = await shippedSweep({ send: sendTx, linkFor: trackingLink, tell: sirTelegram }); } catch (e) { console.error("shipped sweep", e.message); out.shipped = { error: e.message }; }
     // Thank-you + review email a day after an eartheditions.co order is delivered (lib/reviewAsk.js).
     try { out.reviews = await reviewTick({ send: sendTx }); } catch (e) { console.error("review tick", e.message); out.reviews = { error: e.message }; }
     // The daily outreach note to Sir on Telegram (09:00 IST, once a day).
@@ -391,7 +394,7 @@ async function shipStoreOrder(req, res) {
   if (!["paid", "packed", "shipped", "delivered"].includes(o.status) && !(cod && o.status === "pending")) return res.status(409).json({ error: `${number} is ${o.status}, so it can't be shipped` });
   const url = /^https:\/\//i.test(String(b.tracking_url || "")) ? String(b.tracking_url) : trackingLink(carrier, tracking);
   const day = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
-  const already = o.tracking === tracking && /Shipped email sent/.test(o.notes || "");
+  const already = aty ? wasMailed(o.notes, tracking) : o.tracking === tracking && /Shipped email sent/.test(o.notes || "");
   let notes = o.notes || "";
   const status = o.status === "delivered" ? "delivered" : "shipped";
   const { error: uerr } = await db.from("store_orders").update({ status, tracking, updated_at: new Date().toISOString() }).eq("id", o.id);
@@ -403,8 +406,7 @@ async function shipStoreOrder(req, res) {
   if (already) return res.json({ ok: true, emailed: false, already: true, to, tracking_url: url, notes });
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.json({ ok: true, emailed: false, error: "The order has no valid buyer email", tracking_url: url, notes });
   const pieces = (o.lines || []).map(l => `${l.title}${(+l.qty || 1) > 1 ? ` × ${l.qty}` : ""}`);
-  const mail = aty ? atyOrderShipped({ name: o.name, number: o.number, pieces, carrier, tracking, trackingUrl: url, note: String(b.note || "").slice(0, 300),
-    cod: cod ? `₹${Math.round(+o.total || 0).toLocaleString("en-IN")}` : "", siteUrl: "https://atyahara.com", logoUrl: "https://atyahara.com/img/logo-gold.png" }) : orderShipped({ name: o.name, number: o.number, pieces, ddp, carrier, tracking, trackingUrl: url, note: String(b.note || "").slice(0, 300), siteUrl: STORE, logoUrl: process.env.MAIL_LOGO_URL || `${STORE}/logo.png` });
+  const mail = aty ? shippedMail(o, { carrier, tracking, trackingUrl: url, note: String(b.note || "").slice(0, 300) }) : orderShipped({ name: o.name, number: o.number, pieces, ddp, carrier, tracking, trackingUrl: url, note: String(b.note || "").slice(0, 300), siteUrl: STORE, logoUrl: process.env.MAIL_LOGO_URL || `${STORE}/logo.png` });
   const d = await sendTx({ to, ...mail, ...(aty ? { aty: true, replyTo: process.env.ATY_MAIL_REPLY_TO || "shop.atyahara@outlook.com" } : {}) });
   if (d.error) return res.json({ ok: true, emailed: false, error: d.error, to, tracking_url: url, notes });
   notes = [notes, `Shipped email sent ${day} (${carrier || "carrier"} ${tracking}).`].filter(Boolean).join(" ");

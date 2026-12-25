@@ -418,7 +418,7 @@ function OrdersTab({ showToast }) {
                   ) : (
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                     <select value={o.status} onChange={e => patch(o.id, { status: e.target.value })} style={FI({ width: "auto", padding: "6px 10px" })}>{STATUS.map(s => <option key={s}>{s}</option>)}</select>
-                    <input defaultValue={o.tracking} placeholder="Tracking number" onBlur={e => e.target.value !== o.tracking && patch(o.id, { tracking: e.target.value.trim() })} style={FI({ width: 220 })} />
+                    <input defaultValue={o.tracking} placeholder="Tracking number" title={/^ATY-/i.test(o.number) ? "The buyer is emailed this number by itself, 10 to 30 minutes after you enter it" : undefined} onBlur={e => e.target.value !== o.tracking && patch(o.id, { tracking: e.target.value.trim() })} style={FI({ width: 220 })} />
                     {o.stripe_payment && (o.gateway === "razorpay"
                       ? <a href={`https://dashboard.razorpay.com/app/payments/${o.stripe_payment}`} target="_blank" rel="noreferrer" style={{ ...btn(), textDecoration: "none" }}>Razorpay ↗</a>
                       : <a href={`https://dashboard.stripe.com/payments/${o.stripe_payment}`} target="_blank" rel="noreferrer" style={{ ...btn(), textDecoration: "none" }}>Stripe ↗</a>)}
