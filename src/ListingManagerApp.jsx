@@ -5322,7 +5322,11 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
   // back to platform_order_id, so it doubles as the stable invoice key for these too.
   const isAtyahOrder  = o => o.platform === "shopify_aty";
   const isEbayOrder   = o => o.platform === "ebay" || String(o.order_number || "").startsWith("EBAY-");
-  const isEeStoreOrder = o => o.platform === "store";
+  /* atyahara.com takes its orders through the store's checkout, so they arrive as
+     "store" orders numbered ATY-2001 up. They are Atyahara's: its own invoice and
+     stock, and its own name on the shipped email (ATY-2003, 25 Dec 2026). */
+  const isAtySiteOrder = o => o.platform === "store" && /^ATY-/i.test(String(o.platform_order_id || o.order_number || ""));
+  const isEeStoreOrder = o => o.platform === "store" && !isAtySiteOrder(o);
   // eartheditions.co sales are billed by Earth Editions (USD), not Atyahara.
   const salesInvNo = o => isEeStoreOrder(o) ? o._eeInvoiceNo : o._atInvoiceNo;
   /* Step 4. Atyahara now buys from Nikhil Gems in bulk (Sir, 26 Nov 2026), so an
@@ -5331,12 +5335,14 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
      invoice keep it; Earth Editions store orders keep the NG step. */
   const usesAtyStock = o => !isEeStoreOrder(o) && !o._ngInvoiceNo;
   const stockStepDone = o => !!o._ngInvoiceNo || (usesAtyStock(o) && !!o._atStockCatId);
-  const isFulfilOrder = o => isEtsyOrder(o) || isAtyahOrder(o) || isEbayOrder(o) || isEeStoreOrder(o);
+  const isFulfilOrder = o => isEtsyOrder(o) || isAtyahOrder(o) || isEbayOrder(o) || isEeStoreOrder(o) || isAtySiteOrder(o);
   // Marketplace label used on invoices and buyer records ("… via Etsy" / "… via eBay").
   const orderChannel  = o => isEtsyOrder(o) ? "Etsy" : isEbayOrder(o) ? "eBay" : isEeStoreOrder(o) ? "eartheditions.co" : "";
   // Per-platform step-1 wording and accent, so one set of panels serves all three.
   const shipMeta = o => isEeStoreOrder(o)
     ? { name: "eartheditions.co", color: "#2F5D50", verb: "Ship & email buyer", done: "Shipped from eartheditions.co" }
+    : isAtySiteOrder(o)
+    ? { name: "atyahara.com", color: PLATFORMS.find(x => x.key === "shopify_aty")?.color || "#6B3FA0", verb: "Ship & email buyer", done: "Shipped from atyahara.com" }
     : isAtyahOrder(o)
     ? { name: "Shopify", color: PLATFORMS.find(x => x.key === "shopify_aty")?.color || "#6B3FA0", verb: "Fulfil & notify buyer", done: "Fulfilled on Shopify" }
     : isEbayOrder(o)
@@ -5534,8 +5540,9 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
         const body = [`Hello${first ? ` ${first}` : ""},`, "", `Your order ${number} has been packed and shipped from our studio in India.`, pieces ? `In the parcel: ${pieces}.` : "",
           `Carrier: ${carrier}. Tracking number: ${tracking}. Tracking can take a day or two to show the first scan.`, d.tracking_url ? `Track your parcel: ${d.tracking_url}` : "",
           d.ddp ? "It ships DDP (Delivered Duty Paid): customs duties and import taxes are already paid, so there is nothing to pay when it reaches you." : "",
-          draft.note_to_buyer || "", "", "For any questions, please feel free to email us, or WhatsApp me personally on +91 96192 48797.", "", "Earth Editions", "eartheditions.co"].filter((l, i, a) => l !== "" || a[i - 1] !== "").join("\n");
-        window.location.href = `mailto:${d.to || o.buyer_email}?subject=${encodeURIComponent(`Your Earth Editions order ${number} has shipped`)}&body=${encodeURIComponent(body)}`;
+          draft.note_to_buyer || "", "", ...(isAtySiteOrder(o) ? ["For anything about your order, write to shop.atyahara@outlook.com.", "", "Atyahara", "atyahara.com"]
+            : ["For any questions, please feel free to email us, or WhatsApp me personally on +91 96192 48797.", "", "Earth Editions", "eartheditions.co"])].filter((l, i, a) => l !== "" || a[i - 1] !== "").join("\n");
+        window.location.href = `mailto:${d.to || o.buyer_email}?subject=${encodeURIComponent(`Your ${isAtySiteOrder(o) ? "Atyahara" : "Earth Editions"} order ${number} has shipped`)}&body=${encodeURIComponent(body)}`;
       }
       const msg = d.emailed ? `Shipped · email sent to ${d.to}`
         : d.already ? "Shipped · the buyer already has this tracking number"
@@ -6727,7 +6734,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
               );
             }
             const order = row.order;
-            const p = PLATFORMS.find(x => x.key === order.platform) || { label: "Manual", icon: "✏️", color: C.inkMid };
+            const p = isAtySiteOrder(order) ? { ...PLATFORMS.find(x => x.key === "shopify_aty"), label: "atyahara.com" } : PLATFORMS.find(x => x.key === order.platform) || { label: "Manual", icon: "✏️", color: C.inkMid };
             const isExp = expanded === order.id;
             const shipped = isShipped(order);
             const cancelled = isCancelled(order);
@@ -6869,7 +6876,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                         <div style={{ background: C.surface, border: `1.5px solid ${done ? C.green : C.ink}`, borderLeft: `4px solid ${done ? C.green : C.ink}`, borderRadius: 10, padding: 14, marginBottom: 10 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
                             <div style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: 15, fontWeight: 850, color: C.ink }}>{done ? "Shipped" : "Ship this eartheditions.co order"}</div>
+                              <div style={{ fontSize: 15, fontWeight: 850, color: C.ink }}>{done ? "Shipped" : `Ship this ${shipMeta(order).name} order`}</div>
                               <div style={{ fontSize: 12, color: C.inkMid, marginTop: 3, lineHeight: 1.4 }}>
                                 {done ? `${order.carrier_name || ""} ${order.tracking_code || order.tracking_number}${order.buyer_notified_at ? ` · buyer emailed ${new Date(order.buyer_notified_at).toLocaleDateString("en-GB")}` : " · buyer not emailed yet"}`
                                   : `Add the carrier, tracking number and tracking link. Every piece of ${order.platform_order_id} is marked shipped and ${order.buyer_email || "the buyer"} gets a shipped email with that link.`}
@@ -6881,7 +6888,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                             <label style={lbl}>Carrier
                               <select value={d.carrier_name === "other" ? "" : d.carrier_name} onChange={e => updateTrackingDraft(order, { carrier_name: e.target.value })} style={{ ...inp, cursor: "pointer" }}>
                                 <option value="">Pick…</option>
-                                {["India Post", "USPS", "DHL", "FedEx", "UPS", "Aramex", "Other"].map(c => <option key={c} value={c}>{c}</option>)}
+                                {(isAtySiteOrder(order) ? ["Delhivery", "Blue Dart", "DTDC", "Xpressbees", "Ekart", "India Post", "Other"] : ["India Post", "USPS", "DHL", "FedEx", "UPS", "Aramex", "Other"]).map(c => <option key={c} value={c}>{c}</option>)}
                               </select>
                             </label>
                             <label style={lbl}>Tracking number
@@ -6904,7 +6911,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                         </div>
                       );
                     })()}
-                    {!cancelled && order.platform === "store" && <div style={{ marginBottom: 12 }}>{renderDelist(order)}</div>}
+                    {!cancelled && isEeStoreOrder(order) && <div style={{ marginBottom: 12 }}>{renderDelist(order)}</div>}
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
                       {!cancelled ? <button onClick={() => cancelOrder(order)} style={{ border: "none", background: "transparent", color: C.red, fontSize: 11, fontWeight: 800, cursor: "pointer", padding: 0 }}>Cancel order</button> : <span />}
                       <button onClick={() => setDetailsOpen(s => ({ ...s, [order.id]: !s[order.id] }))} style={{ border: "none", background: "transparent", color: C.inkMid, fontSize: 11, fontWeight: 750, cursor: "pointer", padding: 0 }}>{detailsOpen[order.id] ? "Hide order details" : "Order details"}</button>

@@ -4,7 +4,7 @@ import { requireUser, adminClient, cronKeyOk, hasStoreSecret } from "../lib/auth
 import { runInboxScan, SCAN_KEY } from "../lib/inbox-scan.js";
 import { outreachSend, outreachCheck, outreachCounts, outreachScan, outreachTick, autoStatus, setAutoSettings, outreachJoinList, outreachDigest } from "../lib/outreach.js";
 import { leadTick, leadStatus } from "../lib/leadFinder.js";
-import { tradeApproved, checkoutFollowup, orderShipped } from "../lib/mailTemplates.js";
+import { tradeApproved, checkoutFollowup, orderShipped, atyOrderShipped } from "../lib/mailTemplates.js";
 import { approveBuyer, inviteSweep } from "../lib/tradeInvite.js";
 import * as list from "../lib/mailList.js";
 import * as mstats from "../lib/mailStats.js";
@@ -202,18 +202,18 @@ export default async function handler(req, res) {
 /* One transactional email to one person (shipped, checkout follow-up, trade
    approval): Resend if it's ever set up, otherwise from team@eartheditions.co
    through the Gmail bridge. Runs on the server, so nobody's laptop is needed. */
-async function sendTx({ to, subject, html, text, replyTo }) {
+async function sendTx({ to, subject, html, text, replyTo, aty = false }) {
   const key = process.env.RESEND_API_KEY;
   try {
     if (key) {
       const r = await fetch("https://api.resend.com/emails", {
         method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: process.env.MAIL_FROM || "Earth Editions <hello@eartheditions.co>", to: [to], reply_to: replyTo || process.env.MAIL_REPLY_TO || "team@eartheditions.co", subject, html, text }),
+        body: JSON.stringify({ from: aty ? (process.env.ATY_MAIL_FROM || "Atyahara <hello@eartheditions.co>") : (process.env.MAIL_FROM || "Earth Editions <hello@eartheditions.co>"), to: [to], reply_to: replyTo || process.env.MAIL_REPLY_TO || "team@eartheditions.co", subject, html, text }),
       });
       const d = await r.json().catch(() => ({}));
       return r.ok ? { id: d.id, via: "resend" } : { error: d?.message || `Resend ${r.status}` };
     }
-    const r = await bridgeCall()({ action: "send_raw", messages: [{ raw: list.raw(list.simpleMime({ to, subject, html, senderName: "Earth Editions" })) }] });
+    const r = await bridgeCall()({ action: "send_raw", messages: [{ raw: list.raw(list.simpleMime({ to, subject, html, senderName: aty ? "Atyahara" : "Earth Editions", ...(aty ? { replyTo } : {}) })) }] });
     const x = (r.results || [])[0] || {};
     return x.error ? { error: x.error } : { id: x.id || "", via: "gmail" };
   } catch (e) { return { error: e.message }; }
@@ -383,10 +383,12 @@ async function shipStoreOrder(req, res) {
   if (!number) return res.status(400).json({ error: "Missing order number" });
   if (!tracking) return res.status(400).json({ error: "Add a tracking number first" });
   const db = adminClient();
-  const { data: o, error } = await db.from("store_orders").select("id,number,name,email,lines,status,tracking,notes,shipping").eq("number", number).maybeSingle();
+  const { data: o, error } = await db.from("store_orders").select("id,number,name,email,lines,status,tracking,notes,shipping,gateway,total").eq("number", number).maybeSingle();
   if (error) return res.status(500).json({ error: error.message });
   if (!o) return res.status(404).json({ error: `${number} isn't in the store's orders` });
-  if (!["paid", "packed", "shipped", "delivered"].includes(o.status)) return res.status(409).json({ error: `${number} is ${o.status}, so it can't be shipped` });
+  // Cash on delivery isn't paid until it arrives, so those orders ship while still "pending".
+  const cod = o.gateway === "cod", aty = /^ATY-/i.test(o.number);
+  if (!["paid", "packed", "shipped", "delivered"].includes(o.status) && !(cod && o.status === "pending")) return res.status(409).json({ error: `${number} is ${o.status}, so it can't be shipped` });
   const url = /^https:\/\//i.test(String(b.tracking_url || "")) ? String(b.tracking_url) : trackingLink(carrier, tracking);
   const day = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
   const already = o.tracking === tracking && /Shipped email sent/.test(o.notes || "");
@@ -401,8 +403,9 @@ async function shipStoreOrder(req, res) {
   if (already) return res.json({ ok: true, emailed: false, already: true, to, tracking_url: url, notes });
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.json({ ok: true, emailed: false, error: "The order has no valid buyer email", tracking_url: url, notes });
   const pieces = (o.lines || []).map(l => `${l.title}${(+l.qty || 1) > 1 ? ` × ${l.qty}` : ""}`);
-  const mail = orderShipped({ name: o.name, number: o.number, pieces, ddp, carrier, tracking, trackingUrl: url, note: String(b.note || "").slice(0, 300), siteUrl: STORE, logoUrl: process.env.MAIL_LOGO_URL || `${STORE}/logo.png` });
-  const d = await sendTx({ to, ...mail });
+  const mail = aty ? atyOrderShipped({ name: o.name, number: o.number, pieces, carrier, tracking, trackingUrl: url, note: String(b.note || "").slice(0, 300),
+    cod: cod ? `₹${Math.round(+o.total || 0).toLocaleString("en-IN")}` : "", siteUrl: "https://atyahara.com", logoUrl: "https://atyahara.com/img/logo-gold.png" }) : orderShipped({ name: o.name, number: o.number, pieces, ddp, carrier, tracking, trackingUrl: url, note: String(b.note || "").slice(0, 300), siteUrl: STORE, logoUrl: process.env.MAIL_LOGO_URL || `${STORE}/logo.png` });
+  const d = await sendTx({ to, ...mail, ...(aty ? { aty: true, replyTo: process.env.ATY_MAIL_REPLY_TO || "shop.atyahara@outlook.com" } : {}) });
   if (d.error) return res.json({ ok: true, emailed: false, error: d.error, to, tracking_url: url, notes });
   notes = [notes, `Shipped email sent ${day} (${carrier || "carrier"} ${tracking}).`].filter(Boolean).join(" ");
   await db.from("store_orders").update({ notes }).eq("id", o.id);
