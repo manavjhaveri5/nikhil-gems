@@ -6734,7 +6734,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
               );
             }
             const order = row.order;
-            const p = isAtySiteOrder(order) ? { ...PLATFORMS.find(x => x.key === "shopify_aty"), label: "atyahara.com" } : PLATFORMS.find(x => x.key === order.platform) || { label: "Manual", icon: "✏️", color: C.inkMid };
+            const p = isAtySiteOrder(order) ? { ...PLATFORMS.find(x => x.key === "shopify_aty"), label: /EXPRESS DELIVERY: ₹/.test(order.notes || "") ? "atyahara.com · ⚡ EXPRESS" : "atyahara.com" } : PLATFORMS.find(x => x.key === order.platform) || { label: "Manual", icon: "✏️", color: C.inkMid };
             const isExp = expanded === order.id;
             const shipped = isShipped(order);
             const cancelled = isCancelled(order);

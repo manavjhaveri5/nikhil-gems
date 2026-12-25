@@ -2390,8 +2390,10 @@ Answer with JSON only: {"pays_inr": number, "reason": "one plain sentence, under
       const amt = n => inr ? `₹${Math.round(+n || 0).toLocaleString("en-IN")}` : `$${(+n || 0).toFixed(2).replace(/\.00$/, "")}`;
       const a = order.shipping || {};
       const aty = /^ATY-/.test(order.number || "");
+      const express = aty ? +(/EXPRESS DELIVERY: ₹([\d,]+)/.exec(order.notes || "")?.[1] || "0").replace(/,/g, "") : 0;   // written by the store when the buyer pays for express
       const text = [`🛒 New ${aty ? "Atyahara" : "Earth Editions"} order ${order.number || ""}, Sir — ${amt(order.total)} ${order.gateway === "cod" ? "CASH ON DELIVERY, not paid yet" : `via ${order.gateway === "razorpay" ? "Razorpay" : "Stripe"}`}`,
-        ...(order.gateway === "cod" ? [`Book it as a COD shipment: collect ${amt(order.total)} (includes ${amt(order.shipping_cost)} COD charge)`] : []),
+        ...(express ? [`⚡ EXPRESS DELIVERY, ${amt(express)} charged: ship today by the fastest courier (1 to 2 days)`] : []),
+        ...(order.gateway === "cod" ? [`Book it as a COD shipment: collect ${amt(order.total)}${(+order.shipping_cost || 0) > express ? ` (includes ${amt(order.shipping_cost - express)} COD charge)` : ""}`] : []),
         `${order.name || order.email || "Buyer"} · ${[a.city, a.country].filter(Boolean).join(", ")}`,
         ...(order.lines || []).map(l => `• ${l.title}${(+l.qty || 1) > 1 ? ` × ${l.qty}` : ""} — ${amt(l.price)}`),
         ...(+order.discount ? [`Code ${order.discount_code || ""} took ${amt(order.discount)} off`] : []),
