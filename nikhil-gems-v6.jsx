@@ -39,6 +39,7 @@ import { loadLearnMemory, recordDecision, matchLearned, matchRecurring, loadEmbM
 const FinanceApp        = React.lazy(() => import("./src/FinanceApp.jsx"));
 const AccountingApp     = React.lazy(() => import("./src/AccountingApp.jsx"));
 const ListingManagerApp = React.lazy(() => import("./src/ListingManagerApp.jsx"));
+import { isIndia, isMaharashtra, gstInsidePrice } from "./src/indiaGst.js";
 const EarthEditionsInvoices = React.lazy(() => import("./src/EarthEditionsInvoices.jsx"));
 const DatasetsApp       = React.lazy(() => import("./src/DatasetsApp.jsx"));
 const TeamBoard         = React.lazy(() => import("./src/TeamBoard.jsx"));
@@ -12702,7 +12703,7 @@ const effectiveBuyer=(rec,inv={})=>{
   if(!name&&!inv.consigneeAddress&&!inv.buyerAddress)return null;
   const addr=inv.buyerAddress||inv.consigneeAddress||"";
   const country=inv.buyerCountry||inv.consigneeCountry||"";
-  return{id:inv.buyerId||"",name,contactName:inv.buyerContactName||"",billingAddress:addr,address:addr,shippingAddress:inv.consigneeAddress||addr,shippingSameAsBilling:true,country,email:inv.buyerEmail||"",port:inv.portDischarge||country,_synthetic:true};
+  return{id:inv.buyerId||"",name,contactName:inv.buyerContactName||"",billingAddress:addr,address:addr,shippingAddress:inv.consigneeAddress||addr,shippingSameAsBilling:true,country,state:inv.buyerState||"",email:inv.buyerEmail||"",port:inv.portDischarge||country,_synthetic:true};
 };
 // Internal breadcrumbs: stored on the invoice so the record keeps its provenance,
 // but stripped from anything a customer sees. Filtering happens at print time, so
@@ -12958,10 +12959,8 @@ const invPaysIgst=inv=>(inv?.items||[]).some(i=>+i.igst>0);
 // GST mode: "cgst_sgst" = same state (MH), "igst" = diff state, "none" = international
 function getGSTMode(buyer){
   if(!buyer) return "none";
-  const country=(buyer.country||"").toLowerCase().trim();
-  if(country!=="india") return "none";
-  const state=(buyer.state||"").toLowerCase().trim();
-  return(state==="maharashtra"||state==="mh")?"cgst_sgst":"igst";
+  if(!isIndia(buyer.country)) return "none";
+  return isMaharashtra(buyer.state)?"cgst_sgst":"igst";
 }
 
 function invRowColor(inv){
@@ -14643,6 +14642,12 @@ function InvoiceForm({draft,setDraft,buyers,company="ng",accStock=[],stock,purch
   useEffect(()=>{
     if(!buyer)return;
     setDraft(d=>{
+      // A marketplace or website sale saved without its GST: the buyer has already paid
+      // the total, so the tax comes out of it instead of going on top.
+      if(d._etsyReceiptId&&getGSTMode(buyer)!=="none"&&(d.items||[]).every(it=>!(+it.igst))){
+        const g=gstInsidePrice(d.items);
+        return{...d,items:g.items,totalAmt:g.total};
+      }
       let changed=false;
       const items=(d.items||[]).map(it=>{
         const defaultGst=invoiceDefaultGstRate(it.hsn,buyer);
@@ -16129,7 +16134,8 @@ function buildInvBodyHTML(inv,buyers,company="ng"){
   const discount=+inv.discountAmt||0;
   const total=inv.totalAmt||Math.max(0,subTotal+freight-discount);
   const currWords={"USD":"United States Dollar","EUR":"Euro","JPY":"Japanese Yen","GBP":"British Pound","AUD":"Australian Dollar","INR":"Indian Rupee"};
-  const words=`${currWords[cur]||cur} ${numToWords(Math.round(total*100)/100)}`;
+  const inWords=n=>{const w=numToWords(Math.round(n*100)/100);return cur==="INR"?w.replace(" and Cents "," and Paise "):w;};
+  const words=`${currWords[cur]||cur} ${inWords(total)}`;
   const domestic=g.gstMode!=="none";
   const split=g.gstMode==="cgst_sgst";
   const pctTxt=r=>`${+r||0} %`;
@@ -16139,7 +16145,13 @@ function buildInvBodyHTML(inv,buyers,company="ng"){
   // Country: the record's, else the last part of the port of discharge ("Tokyo, Japan"),
   // else the last line of the buyer's address — some buyers only have it typed there.
   const lastLine=a=>String(a||"").split("\n").map(x=>x.trim().replace(/[.,]+$/,"")).filter(Boolean).pop()||"";
-  const country=consignee?.country||buyer?.country||(domestic?"India":"")||String(portDischarge||"").split(",").map(x=>x.trim()).filter(Boolean).slice(1).pop()||(/^[A-Za-z .]{3,30}$/.test(lastLine(buyerAddr))?lastLine(buyerAddr):"");
+  const country=domestic?"India":consignee?.country||buyer?.country||String(portDischarge||"").split(",").map(x=>x.trim()).filter(Boolean).slice(1).pop()||(/^[A-Za-z .]{3,30}$/.test(lastLine(buyerAddr))?lastLine(buyerAddr):"");
+  // Address with its country once: website addresses already end in "IN".
+  const addrCountry=(addr,c)=>{
+    const lines=String(addr||"").split("\n").map(x=>x.trim()).filter(Boolean),same=x=>domestic?isIndia(x):x.toLowerCase()===String(c||"").trim().toLowerCase();
+    while(lines.length&&c&&same(lines[lines.length-1]))lines.pop();
+    return[...lines,c?(domestic?"India":c):""].filter(Boolean).map(invEsc).join("<br>");
+  };
   const placeOfSupply=domestic?(buyer?.state?`${buyer.state}`:"India"):`Outside India${country?` (${country})`:""}`;
   const pan=String(co.gstin||"").slice(2,12);
   const lut=inv.lutArn||co.lutArn;
@@ -16177,7 +16189,7 @@ ${g.rows.map(r=>`<tr><td>${invEsc(r.hsn)}</td><td class="r">${invMoney(r.value,c
 <tr>${split?"<th>Rate</th><th>Amount</th><th>Rate</th><th>Amount</th>":"<th>Rate</th><th>Amount</th>"}</tr>
 ${g.rows.map(r=>`<tr><td>${invEsc(r.hsn)}</td><td class="r">${invMoney(r.value,cur)}</td>${split?`<td class="c">${+r.rate/2}%</td><td class="r">${invMoney(r.tax/2,cur)}</td><td class="c">${+r.rate/2}%</td><td class="r">${invMoney(r.tax/2,cur)}</td>`:`<td class="c">${+r.rate}%</td><td class="r">${invMoney(r.tax,cur)}</td>`}<td class="r">${invMoney(r.tax,cur)}</td></tr>`).join("")}
 <tr class="b"><td class="r">Total</td><td class="r">${invMoney(g.totalValue,cur)}</td>${split?`<td></td><td class="r">${invMoney(g.totalTax/2,cur)}</td><td></td><td class="r">${invMoney(g.totalTax/2,cur)}</td>`:`<td></td><td class="r">${invMoney(g.totalTax,cur)}</td>`}<td class="r">${invMoney(g.totalTax,cur)}</td></tr></table></div>
-<div class="sec">Tax Amount (in words) : &nbsp;<b>${invEsc(currWords[cur]||cur)} ${numToWords(Math.round(g.totalTax*100)/100)}</b></div>`;
+<div class="sec">Tax Amount (in words) : &nbsp;<b>${invEsc(currWords[cur]||cur)} ${inWords(g.totalTax)}</b></div>`;
   }
   const notes=cleanInvoiceNotes(inv.notes);
   const terms=inv.termsText&&!invTermsIsEndorsement(inv.termsText)?inv.termsText:"";
@@ -16210,8 +16222,8 @@ ${invCancelled(inv)?`<div style="margin:0 auto 4px;width:160px;border:2px solid 
 <tr><td><div class="k">Mode/Terms of Payment</div><div class="v">${invEsc(inv.terms||"")}</div></td><td><div class="k">Due Date</div><div class="v">${invTallyDate(inv.dueDate)}</div></td></tr>
 ${domestic?"":`<tr><td><div class="k">Port of Lading</div><div class="v">${invEsc(inv.portLading||"")}</div></td><td><div class="k">Port of Discharge</div><div class="v">${invEsc(portDischarge)}</div></td></tr>`}
 <tr><td><div class="k">Country</div><div class="v">${invEsc(country)}</div></td><td><div class="k">Place of Supply</div><div class="v">${invEsc(placeOfSupply)}</div></td></tr></table></td></tr>
-<tr><td class="lft"><div class="k">Consignee (Ship to)</div><b>${invEsc(consignee?.name||"")}</b><br>${nl(consignee?.address||"")}${consignee?.country?`<br>${invEsc(consignee.country)}`:""}</td>
-<td style="padding:4px 6px;line-height:1.4"><div class="k">Buyer (Bill to)</div><b>${invEsc(buyer?.name||"")}</b><br>${nl(buyerAddr)}${buyer?.country?`<br>${invEsc(buyer.country)}`:""}${buyer?.gstin?`<br>GSTIN/UIN: ${invEsc(buyer.gstin)}`:""}</td></tr></table>
+<tr><td class="lft"><div class="k">Consignee (Ship to)</div><b>${invEsc(consignee?.name||"")}</b><br>${addrCountry(consignee?.address,consignee?.country)}</td>
+<td style="padding:4px 6px;line-height:1.4"><div class="k">Buyer (Bill to)</div><b>${invEsc(buyer?.name||"")}</b><br>${addrCountry(buyerAddr,buyer?.country)}${buyer?.gstin?`<br>GSTIN/UIN: ${invEsc(buyer.gstin)}`:""}</td></tr></table>
 <table class="it"><tr><th style="width:5%">Sl<br>No.</th><th>Description of Goods</th><th style="width:10%">HSN/SAC</th><th style="width:7%">GST<br>Rate</th><th style="width:10%">Quantity</th><th style="width:11%">Rate (${invEsc(cur)})</th><th style="width:5%">per</th><th style="width:15%">Amount (${invEsc(cur)})</th></tr>
 ${itemRows}${extraRows}
 <tr><td style="height:${gapH}px"></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>

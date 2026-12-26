@@ -67,6 +67,8 @@ import EtsyQueuePanel, { enqueueEtsy, markQueueLive, chooseEtsyPublish, loadQueu
 import { eeBestSection } from "../lib/eeSections.js";
 import { bareName } from "../lib/storeName.js";
 import { createEeInvoiceFromOrder } from "./EarthEditionsInvoices.jsx";
+import { supabase } from "./supabase.js";
+import { isIndia, isMaharashtra, gstInsidePrice, INDIA_GST } from "./indiaGst.js";
 import { sbThumb } from "./photoUrls.js";
 import { optionsFromEtsy } from "./etsyOptions.js";
 import { CHANNELS, OTHER_CHANNELS, isEtsyKey, channel, titleFor, descFor, titleSource, linkOf, parseRef, connectPatch, readiness, readyScore, badRetailTitle, locationOf, needsLocation, knownLocations, withLocationLog, tradeRowOf, tradeRefOnly, defaultPieces, defaultUnit, shapeFromTitle, tradeTitleFor, nextLocation, statusShort } from "./listingChannels.js";
@@ -338,6 +340,7 @@ async function ensureAtyaharaEtsyBuyer({ buyer = {}, address = {}, viaEtsy = tru
       name: channel ? (buyerChannelOf(existing.name) === channel ? existing.name : displayName) : (existing.name || displayName),
       email: existing.email || email,
       country: existing.country || country,
+      state: existing.state || cleanInvoiceText(address.state || ""),
       billingAddress: existing.billingAddress || existing.address || addressText,
       address: existing.address || existing.billingAddress || addressText,
       shippingAddress: existing.shippingAddress || addressText,
@@ -453,8 +456,13 @@ async function upsertAtyaharaInvoiceFromEtsy({ receiptId, orderDate, buyer = {},
   const buyerRecord = await ensureAtyaharaEtsyBuyer({ buyer, address, channel });
   const displayBuyerName = buyerRecord?.name || marketplaceBuyerName(buyer.name || address.name || "", channel);
   const shapeTokens = await loadCustomsShapeTokens();
-  const invoiceItems = await aiEnhanceInvoiceItems(items, { receiptId: sourceReceiptId, buyerCountry: buyer.country || address.country || "" }, shapeTokens);
-  const totalAmt = Number(invoiceItems.reduce((s, item) => s + (+item.qty || 0) * (+item.rate || 0), 0).toFixed(2));
+  let invoiceItems = await aiEnhanceInvoiceItems(items, { receiptId: sourceReceiptId, buyerCountry: buyer.country || address.country || "" }, shapeTokens);
+  let totalAmt = Number(invoiceItems.reduce((s, item) => s + (+item.qty || 0) * (+item.rate || 0), 0).toFixed(2));
+  // Sold inside India: 0.25% GST, already in the price the buyer paid.
+  if (isIndia(address.country || buyer.country)) {
+    const g = gstInsidePrice(invoiceItems);
+    invoiceItems = g.items; totalAmt = g.total;
+  }
   const nowIso = new Date().toISOString();
   const invoice = {
     ...(existingInv || {}),
@@ -467,6 +475,7 @@ async function upsertAtyaharaInvoiceFromEtsy({ receiptId, orderDate, buyer = {},
     buyerName: displayBuyerName || existingInv?.buyerName || (channel ? `${channel} Buyer via ${channel}` : "Buyer"),
     buyerEmail: buyer.email || buyerRecord?.email || existingInv?.buyerEmail || "",
     buyerCountry: buyer.country || address.country || buyerRecord?.country || existingInv?.buyerCountry || "",
+    buyerState: cleanInvoiceText(address.state || "") || buyerRecord?.state || existingInv?.buyerState || "",
     consigneeSameAsBuyer: true,
     consigneeName: displayBuyerName || address.name || buyer.name || existingInv?.consigneeName || "",
     consigneeAddress: [address.line1, address.line2, [address.city, address.state, address.postcode].filter(Boolean).join(", "), address.country].filter(Boolean).join("\n"),
@@ -5327,13 +5336,17 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
      stock, and its own name on the shipped email (ATY-2003, 25 Dec 2026). */
   const isAtySiteOrder = o => o.platform === "store" && /^ATY-/i.test(String(o.platform_order_id || o.order_number || ""));
   const isEeStoreOrder = o => o.platform === "store" && !isAtySiteOrder(o);
-  // eartheditions.co sales are billed by Earth Editions (USD), not Atyahara.
-  const salesInvNo = o => isEeStoreOrder(o) ? o._eeInvoiceNo : o._atInvoiceNo;
+  /* Who bills an eartheditions.co sale: Earth Editions (USD) when it goes abroad,
+     Atyahara when it is delivered in India (Sir, 26 Dec 2026: "EE india order is an
+     atyahara order"). The buyer still hears from Earth Editions, where they bought. */
+  const isEeIndiaOrder = o => isEeStoreOrder(o) && isIndia(o.ship_country || o.buyer_country) && !o._eeInvoiceNo;
+  const isEeBilled = o => isEeStoreOrder(o) && !isEeIndiaOrder(o);
+  const salesInvNo = o => isEeBilled(o) ? o._eeInvoiceNo : o._atInvoiceNo;
   /* Step 4. Atyahara now buys from Nikhil Gems in bulk (Sir, 26 Nov 2026), so an
      Atyahara sale no longer adds a line to an NG invoice: it is linked to a stock
      category and comes out of Atyahara's accounting stock. Orders already on an NG
-     invoice keep it; Earth Editions store orders keep the NG step. */
-  const usesAtyStock = o => !isEeStoreOrder(o) && !o._ngInvoiceNo;
+     invoice keep it; orders Earth Editions bills keep the NG step. */
+  const usesAtyStock = o => !isEeBilled(o) && !o._ngInvoiceNo;
   const stockStepDone = o => !!o._ngInvoiceNo || (usesAtyStock(o) && !!o._atStockCatId);
   const isFulfilOrder = o => isEtsyOrder(o) || isAtyahOrder(o) || isEbayOrder(o) || isEeStoreOrder(o) || isAtySiteOrder(o);
   // Marketplace label used on invoices and buyer records ("… via Etsy" / "… via eBay").
@@ -5592,8 +5605,16 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
       const sourceRows = rows.length ? rows : [order];
       const currency = sourceRows.find(o => o.currency)?.currency || order.currency || "USD";
       const productDesc = cleanInvoiceText(productDescOverride || productDescDraft[order.id] || order._atProductDesc || suggestEtsyProductDesc(order));
-      const receiptEarned = orderEarnedValue(order);
       const receiptSaleTotal = sourceRows.reduce((sum, row) => sum + Math.max(0, +row.sale_price || 0), 0);
+      // A website order is invoiced at what the buyer paid: every piece in it, and
+      // the delivery charge spread over them (order rows don't carry the charge).
+      let receiptEarned = orderEarnedValue(order), delivery = 0;
+      if (isStoreOrder(order)) {
+        const { data: so, error: soErr } = await supabase.from("store_orders").select("shipping_cost").eq("number", receiptId).maybeSingle();
+        if (soErr || !so) throw new Error(soErr?.message || `${receiptId} isn't in the store's orders`);
+        delivery = +so.shipping_cost || 0;
+        receiptEarned = receiptSaleTotal + delivery;
+      }
       const items = sourceRows.map((row, i) => {
         // ATY invoices for Etsy orders use the net earned amount, allocated across
         // receipt lines by sale value, so the invoice matches Etsy earnings.
@@ -5639,10 +5660,10 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
         },
         currency,
         items,
-        notes: `Created from Listing Manager ${orderChannel(order) ? `${orderChannel(order)} order` : "Atyahara order"} #${receiptId}`,
+        notes: [`Created from Listing Manager ${orderChannel(order) ? `${orderChannel(order)} order` : "Atyahara order"} #${receiptId}`, delivery > 0 ? `Price includes delivery of ${money(delivery, currency)}` : ""].filter(Boolean).join("\n"),
         shippingCost: 0,
         invNoOverride,
-        channel: orderChannel(order),
+        channel: isStoreOrder(order) ? "" : orderChannel(order),   // our own websites: plain buyer name
       });
       // The invoice covers every line of the receipt, so mark step 3 done on all
       // sibling rows — one click completes the sales invoice for the whole order.
@@ -6831,7 +6852,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                         const stages = [
                           [`Ship on ${shipMeta(order).name}`, "Send carrier + tracking", shipped],
                           ["Allocate stock", "Choose item & quantity", !!order.linked_stock_id],
-                          ["Sales invoice", isEeStoreOrder(order) ? "Earth Editions invoice (USD)" : orderChannel(order) ? `Invoice the ${orderChannel(order)} buyer` : "Invoice the buyer", !!salesInvNo(order)],
+                          ["Sales invoice", isEeBilled(order) ? "Earth Editions invoice (USD)" : isEeIndiaOrder(order) ? "Atyahara invoice (India sale)" : orderChannel(order) ? `Invoice the ${orderChannel(order)} buyer` : "Invoice the buyer", !!salesInvNo(order)],
                           usesAtyStock(order) ? ["Stock category", "Take it out of Atyahara stock", stockStepDone(order)] : ["NG invoice", "Record stock at cost", !!order._ngInvoiceNo],
                         ];
                         const firstOpen = stages.findIndex(stage => !stage[2]);
@@ -6888,7 +6909,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                             <label style={lbl}>Carrier
                               <select value={d.carrier_name === "other" ? "" : d.carrier_name} onChange={e => updateTrackingDraft(order, { carrier_name: e.target.value })} style={{ ...inp, cursor: "pointer" }}>
                                 <option value="">Pick…</option>
-                                {(isAtySiteOrder(order) ? ["Delhivery", "Blue Dart", "DTDC", "Xpressbees", "Ekart", "India Post", "Other"] : ["India Post", "USPS", "DHL", "FedEx", "UPS", "Aramex", "Other"]).map(c => <option key={c} value={c}>{c}</option>)}
+                                {(isAtySiteOrder(order) || isEeIndiaOrder(order) ? ["Delhivery", "Blue Dart", "DTDC", "Xpressbees", "Ekart", "India Post", "Other"] : ["India Post", "USPS", "DHL", "FedEx", "UPS", "Aramex", "Other"]).map(c => <option key={c} value={c}>{c}</option>)}
                               </select>
                             </label>
                             <label style={lbl}>Tracking number
@@ -7238,7 +7259,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                         {renderDelist(order)}
                       </div>
                     )}
-                    {!cancelled && isEeStoreOrder(order) && selStep === 2 && (() => {
+                    {!cancelled && isEeBilled(order) && selStep === 2 && (() => {
                       const no = String(order.platform_order_id || "").trim();
                       const st = eeInvBusy[order.id] || {};
                       const make = async () => {
@@ -7269,7 +7290,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                         </div>
                       );
                     })()}
-                    {!cancelled && isFulfilOrder(order) && !isEeStoreOrder(order) && selStep === 2 && (() => {
+                    {!cancelled && isFulfilOrder(order) && !isEeBilled(order) && selStep === 2 && (() => {
                       const invFy = fiscalYearFull(orderDate(order));
                       const invNumVal = invNoDraft[order.id] != null ? invNoDraft[order.id] : String(maxAtyaharaInvoiceNo(atInvoices, orderDate(order)) + 1);
                       const composedInvNo = `ATY-${String(invNumVal).trim()}-${invFy}`;
@@ -7289,6 +7310,7 @@ const defaultNgDraft = o => ({ qty: String(o._ngAllocatedQty || o._ngDeductedQty
                           <div style={{ minWidth: 0 }}>
                             <div style={{ fontSize: 15, fontWeight: 850, color: C.ink }}>{order._atInvoiceNo ? "Sales invoice created" : "Create sales invoice"}</div>
                             <div style={{ fontSize: 12, color: C.inkMid, marginTop: 3, lineHeight: 1.4 }}>{order._atInvoiceNo ? `Atyahara invoice ${order._atInvoiceNo} bills the ${orderChannel(order) || ""} buyer.`.replace("  ", " ") : `Bill the ${orderChannel(order) || ""} buyer from Atyahara. Pick the customs shape if auto-detect is off.`.replace("  ", " ")}</div>
+                            {isIndia(order.ship_country || order.buyer_country) && <div style={{ fontSize: 12, color: C.inkMid, marginTop: 3, lineHeight: 1.4 }}>India sale: {INDIA_GST}% GST ({isMaharashtra(order.ship_state) ? "CGST + SGST" : "IGST"}) is taken out of the price.{isStoreOrder(order) ? " The invoice totals what the buyer paid, delivery and every piece included." : ""}</div>}
                             <div style={{ marginTop: 10, border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden", background: C.card }}>
                               <div style={{ display: "grid", gridTemplateColumns: mob() ? "1fr" : "1.6fr 1.1fr .62fr .55fr .55fr .7fr .8fr", gap: 0, alignItems: "stretch" }}>
                                 {[
